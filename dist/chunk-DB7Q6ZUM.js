@@ -7,6 +7,15 @@ import crypto from "crypto";
 
 // src/core/version.ts
 import { createHash } from "crypto";
+function normalizeBuildExternal(value) {
+  const raw = typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
+  const out = Array.from(
+    new Set(
+      raw.filter((item) => typeof item === "string").map((item) => item.trim()).filter((item) => item.length > 0)
+    )
+  ).sort();
+  return out.length > 0 ? out : void 0;
+}
 function normalizeTreeshake(treeshake) {
   if (treeshake === false || treeshake === void 0 || treeshake === null) {
     return null;
@@ -127,7 +136,8 @@ function computeCanonicalVersionInputs(config) {
     resolveOptions,
     cssOptions,
     assetOptions,
-    runtimeContracts
+    runtimeContracts,
+    buildExternal: normalizeBuildExternal(config.buildExternal)
   };
 }
 function stableStringify(value) {
@@ -437,6 +447,7 @@ function clearCache() {
 }
 
 export {
+  normalizeBuildExternal,
   native,
   getDepsOptimizerOutputVersion,
   tryParseImports,

@@ -251,7 +251,9 @@ function createFederationHostRuntime() {
         }
         const manifest = await response.json();
         if (!isIonifyBuildManifest(manifest)) {
-          throw new Error("Remote manifest is not a valid Ionify federation manifest");
+          throw new Error(
+            `Remote manifest is not a valid Ionify federation manifest (${entryUrl}). Load the remote's routing manifest at <remote base>/ionify.manifest.json; <remote base>/manifest.json may be the application's own web app manifest.`
+          );
         }
         const manifestUrl = response.url || entryUrl;
         return {

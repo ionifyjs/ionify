@@ -225,6 +225,9 @@ async function reportError(id, err) {
   }
 }
 
+// Stylesheet module URLs as the dev server queues them (`/x.css?inline`, `?module`, preprocessors).
+const STYLE_MODULE_URL = /\.(css|scss|sass|less|styl)(\?|$)/i; // = CSS_LIKE_EXTENSIONS (src/core/utils/css-ext.ts)
+
 async function applyUpdate(payload) {
   const modules = Array.isArray(payload?.modules) ? payload.modules : [];
   if (!modules.length) {
@@ -241,6 +244,12 @@ async function applyUpdate(payload) {
   }
 
   const timestamp = Date.now();
+  const hmrTarget = (url) => `${url}${url.includes("?") ? "&" : "?"}ionify-hmr=${timestamp}`;
+  // Stylesheet modules are applied after React Refresh and never block it: a JSX edit also queues
+  // the Tailwind entry stylesheet, whose recompilation must not delay the component update
+  // (HMR investigation 2026-11-18 §0.1). New utility classes appear when their stylesheet lands.
+  const scriptModules = [];
+  const styleModules = [];
   for (const mod of modules) {
     if (!mod || typeof mod.url !== "string") continue;
     // HTML imports still force reload until we add declarative overlays.
@@ -249,10 +258,13 @@ async function applyUpdate(payload) {
       location.reload();
       return;
     }
-    const separator = mod.url.includes("?") ? "&" : "?";
-    const target = `${mod.url}${separator}ionify-hmr=${timestamp}`;
+    if (STYLE_MODULE_URL.test(mod.url)) styleModules.push(mod);
+    else scriptModules.push(mod);
+  }
+
+  for (const mod of scriptModules) {
     try {
-      await import(/* @vite-ignore */ target);
+      await import(/* @vite-ignore */ hmrTarget(mod.url));
       log(`refreshed ${mod.url}`);
     } catch (err) {
       await reportError(payload?.id, err);
@@ -263,7 +275,7 @@ async function applyUpdate(payload) {
     }
   }
 
-  // If React Refresh runtime is present, trigger it after importing updated modules.
+  // If React Refresh runtime is present, trigger it after importing updated script modules.
   try {
     const refreshRuntime = globalThis.__IONIFY_REACT_REFRESH__;
     if (refreshRuntime?.performReactRefresh) {
@@ -272,6 +284,24 @@ async function applyUpdate(payload) {
     }
   } catch (err) {
     warn("React Refresh failed", err);
+  }
+
+  const styleResults = await Promise.allSettled(
+    styleModules.map((mod) => import(/* @vite-ignore */ hmrTarget(mod.url)).then(() => mod)),
+  );
+  for (let i = 0; i < styleResults.length; i++) {
+    const mod = styleModules[i];
+    const result = styleResults[i];
+    if (result.status === "fulfilled") {
+      log(`refreshed ${mod.url}`);
+      continue;
+    }
+    const err = result.reason;
+    await reportError(payload?.id, err);
+    const message = err instanceof Error ? err.message : String(err);
+    await showErrorOverlay(`Failed to refresh ${mod.url}`, message);
+    warn(`failed to refresh ${mod.url}`, err);
+    return;
   }
 
   log(`update ${payload?.id ?? "unknown"} applied`);
