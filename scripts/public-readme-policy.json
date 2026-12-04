@@ -1,16 +1,21 @@
 {
   "kind": "ionify.public-git-readme-projection",
-  "baseCommit": "c83fd9f244ea44f4a2554edce2f5e37e7a449e90",
-  "baseSha256": "298df04143b8630f3e9212bc9adf07373ed99647a9ace7082beb87ed9c3bcafe",
-  "repositorySha256": "efa94058ad33cecfe2fbff8f636452ef11d4d35d7565ee69e00fafa9cd84349e",
+  "baseCommit": "9196d20c3e940e626103f98b16b72a982eb569e2",
+  "baseSha256": "efa94058ad33cecfe2fbff8f636452ef11d4d35d7565ee69e00fafa9cd84349e",
+  "repositorySha256": "7fb6a886742419e23158ae308a3d50b73d7e541e1085bec1b935ee56a313332f",
   "frozenPackageSha256": "2dafbded98cbdd308c871e4427f46fff9219304361558020eac432864bc8b36c",
-  "change": "Only the current-version token in Before you start changes from 0.1.37 to 0.1.38. All other owner README bytes and historical attribution are preserved. Immutable npm README and publication policy remain unchanged.",
-  "baseReadmeGitBlob": "f3846d3c01d6960f66508b7b2b2ee509829cdd39",
-  "repositoryReadmeGitBlob": "cd6656a09a889904ba1d6c415a5bf73f941e0f5b",
+  "change": "The current-version token in Before you start changes from 0.1.38 to 0.1.39, and the reviewed What’s new in 0.1.39 summary is inserted before section 01. All other owner README bytes are preserved. Immutable npm README and publication policy remain unchanged.",
+  "baseReadmeGitBlob": "cd6656a09a889904ba1d6c415a5bf73f941e0f5b",
+  "repositoryReadmeGitBlob": "fceb9b86a3cf294877bf88aacfb0b24e7dbc4fd5",
   "versionCorrection": {
-    "from": "0.1.37",
-    "to": "0.1.38",
-    "before": "**Before you start:** this repository’s `0.1.37` package declares",
-    "after": "**Before you start:** this repository’s `0.1.38` package declares"
+    "from": "0.1.38",
+    "to": "0.1.39",
+    "before": "**Before you start:** this repository’s `0.1.38` package declares",
+    "after": "**Before you start:** this repository’s `0.1.39` package declares"
+  },
+  "insertion": {
+    "beforeAnchor": "## 01 / The next build\n",
+    "sha256": "16f2cd5ba05f0549112ad2b47cb924656b54016a7751d0156cabd806464920bc",
+    "text": "## What’s new in 0.1.39\n\n0.1.39 improves what happens after the first build.\n\n- **Incremental correctness:** on the edit sequences we test, a build after a JS, CSS or asset edit produces the same files as a fresh build.\n- **Multi-file edits:** builds after 10-, 20- and 100-file edits do less work than in 0.1.38.\n- **CSS and Tailwind:** on the tested Tailwind versions (3.4.18, 3.4.19 and 4.3.1), qualifying edits no longer trigger a full content rescan, and CSS is recompiled only when the edit requires it.\n- **Dependency publication:** published dependency outputs are named by content and are not modified in place.\n- **Production Artifact Publishing:** a publish never overwrites a stored dependency output.\n- **Dev server and hot updates:** component edits apply without waiting for the Tailwind stylesheet.\n\nSome defaults and outputs change on upgrade, and some builds are slower than in 0.1.38. Read the [0.1.39 release notes](docs/releases/0.1.39.md) before upgrading.\n\n"
   }
 }

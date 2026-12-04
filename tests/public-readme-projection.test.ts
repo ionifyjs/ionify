@@ -11,11 +11,13 @@ const sha = (bytes: Buffer) => crypto.createHash('sha256').update(bytes).digest(
 const blob = (bytes: Buffer) => crypto.createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 
 describe('public Git README and immutable package boundary', () => {
-  it('admits exactly the current-version token change against the owner baseline', () => {
+  it('admits exactly the current-version token change and the reviewed release summary against the owner baseline', () => {
     const main = execFileSync('git', ['show', 'origin/main:README.md']);
     expect(assertPublicReadmeProjection(baseline, candidate, policy, main).status).toBe('VERIFIED');
-    expect(candidate.length).toBe(baseline.length);
-    expect([...candidate].filter((byte, i) => byte !== baseline[i])).toHaveLength(1);
+    const summary = Buffer.from(policy.insertion.text);
+    expect(candidate.length).toBe(baseline.length + summary.length);
+    const restored = Buffer.from(candidate.toString().replace(policy.insertion.text, '').replace(policy.versionCorrection.after, policy.versionCorrection.before));
+    expect(restored.equals(baseline)).toBe(true);
   });
 
   it.each(['before', 'after'])('admits main %s the protected README merge', state => {
@@ -35,8 +37,14 @@ describe('public Git README and immutable package boundary', () => {
   });
 
   it('rejects a wrong version instead of the authorized successor', () => {
-    const changed = Buffer.from(candidate.toString().replace(policy.versionCorrection.after, policy.versionCorrection.after.replace('0.1.38', '0.1.39')));
+    const changed = Buffer.from(candidate.toString().replace(policy.versionCorrection.after, policy.versionCorrection.after.replace('0.1.39', '0.1.40')));
     expect(() => assertPublicReadmeProjection(baseline, changed, policy)).toThrow('only the reviewed version token correction');
+  });
+
+  it('rejects an edited release summary even with a matching proposed digest', () => {
+    const changed = Buffer.from(candidate.toString().replace('modified in place.', 'modified in place. Unreviewed claim.'));
+    const forged = {...policy, repositorySha256: sha(changed), repositoryReadmeGitBlob: blob(changed)};
+    expect(() => assertPublicReadmeProjection(baseline, changed, forged)).toThrow('only the reviewed version token correction');
   });
 
   it('rejects a duplicate version anchor rather than changing multiple occurrences', () => {
