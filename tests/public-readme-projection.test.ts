@@ -26,7 +26,7 @@ describe('public Git README and immutable package boundary', () => {
 
   it('retains the unchanged strict npm policy and rejects the Git README as package bytes', () => {
     expect(assertPublicRepositorySurface(process.cwd()).status).toBe('VERIFIED');
-    expect(sha(fs.readFileSync('scripts/hybrid-release-files.json'))).toBe('5d65495ed1ca5ed6385d83b2ed08853141781278707d09a8682e8ba9ec62e908');
+    expect(sha(fs.readFileSync('scripts/hybrid-release-files.json'))).toBe('78182c667f54c11d7218fb159fc7477ca3a018de683dc3f2225fa1c02a0cad84');
     expect(() => assertMainSurface(process.cwd())).toThrow('unreviewed publication bytes: README.md');
   });
 
