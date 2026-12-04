@@ -30,6 +30,19 @@ The first build establishes that knowledge. Later builds verify what still holds
 
 ---
 
+## What’s new in 0.1.39
+
+0.1.39 improves what happens after the first build.
+
+- **Incremental correctness:** on the edit sequences we test, a build after a JS, CSS or asset edit produces the same files as a fresh build.
+- **Multi-file edits:** builds after 10-, 20- and 100-file edits do less work than in 0.1.38.
+- **CSS and Tailwind:** on the tested Tailwind versions (3.4.18, 3.4.19 and 4.3.1), qualifying edits no longer trigger a full content rescan, and CSS is recompiled only when the edit requires it.
+- **Dependency publication:** published dependency outputs are named by content and are not modified in place.
+- **Production Artifact Publishing:** a publish never overwrites a stored dependency output.
+- **Dev server and hot updates:** component edits apply without waiting for the Tailwind stylesheet.
+
+Some defaults and outputs change on upgrade, and some builds are slower than in 0.1.38. Read the [0.1.39 release notes](docs/releases/0.1.39.md) before upgrading.
+
 ## 01 / The next build
 
 <img src="https://raw.githubusercontent.com/ionifyjs/ionify/main/.github/readme/reported-builds.png" width="1200" alt="Developer-reported Ionify production builds on one project: about 30 ms with no changes, about 120 ms after one file changed, and 5–6 seconds for the first build. Full comparison and limitations follow.">
@@ -50,7 +63,7 @@ The useful result is the shorter pause before checking your next change. **The f
 
 ## 02 / Make your first build
 
-**Before you start:** this repository’s `0.1.38` package declares native packages for macOS (`darwin-arm64`, `darwin-x64`), Linux (arm64 and x64, GNU and musl), and Windows (arm64 and x64, MSVC). The loader selects the matching runtime. Keep optional dependencies enabled; they carry the native engine. A declared target is not itself evidence that every release-validation check has passed.
+**Before you start:** this repository’s `0.1.39` package declares native packages for macOS (`darwin-arm64`, `darwin-x64`), Linux (arm64 and x64, GNU and musl), and Windows (arm64 and x64, MSVC). The loader selects the matching runtime. Keep optional dependencies enabled; they carry the native engine. A declared target is not itself evidence that every release-validation check has passed.
 
 The package requires **Node.js 22.x or 24.x** (`^22.0.0 || ^24.0.0`). Check the version requirements of your chosen template too.
 

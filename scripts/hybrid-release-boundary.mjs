@@ -172,29 +172,37 @@ export function assertPublicSurface(root, options = {}) {
 export function assertPublicReadmeProjection(baseline, candidate, readmePolicy, currentMain = baseline) {
   const gitBlob = bytes => crypto.createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
   const correction = readmePolicy.versionCorrection;
+  const insertion = readmePolicy.insertion;
   if (readmePolicy.kind !== 'ionify.public-git-readme-projection' ||
-      correction?.from !== '0.1.37' || correction?.to !== '0.1.38' ||
+      correction?.from !== '0.1.38' || correction?.to !== '0.1.39' ||
       typeof correction.before !== 'string' || typeof correction.after !== 'string' ||
-      correction.before.split('`0.1.37`').length !== 2 ||
-      correction.after !== correction.before.replace('`0.1.37`', '`0.1.38`')) fail('invalid public README version correction');
+      correction.before.split('`0.1.38`').length !== 2 ||
+      correction.after !== correction.before.replace('`0.1.38`', '`0.1.39`')) fail('invalid public README version correction');
+  if (typeof insertion?.beforeAnchor !== 'string' || typeof insertion.text !== 'string' ||
+      !insertion.text.startsWith('## What’s new in 0.1.39\n') || !insertion.text.endsWith('\n\n') ||
+      sha(Buffer.from(insertion.text)) !== insertion.sha256) fail('invalid public README release summary');
   if (sha(baseline) !== readmePolicy.baseSha256 || gitBlob(baseline) !== readmePolicy.baseReadmeGitBlob) fail('owner README baseline identity conflict');
   const before = Buffer.from(correction.before);
   const start = baseline.indexOf(before);
   if (start < 0 || baseline.indexOf(before, start + before.length) !== -1) fail('README version anchor must occur exactly once');
-  const expected = Buffer.concat([baseline.subarray(0, start), Buffer.from(correction.after), baseline.subarray(start + before.length)]);
-  if (!candidate.equals(expected)) fail('README permits only the reviewed version token correction');
+  const corrected = Buffer.concat([baseline.subarray(0, start), Buffer.from(correction.after), baseline.subarray(start + before.length)]);
+  const anchor = Buffer.from(insertion.beforeAnchor);
+  const at = corrected.indexOf(anchor);
+  if (at < 0 || corrected.indexOf(anchor, at + anchor.length) !== -1) fail('README release summary anchor must occur exactly once');
+  const expected = Buffer.concat([corrected.subarray(0, at), Buffer.from(insertion.text), corrected.subarray(at)]);
+  if (!candidate.equals(expected)) fail('README permits only the reviewed version token correction and release summary');
   if (sha(candidate) !== readmePolicy.repositorySha256 || gitBlob(candidate) !== readmePolicy.repositoryReadmeGitBlob) fail('repository README identity conflict');
   // During the PR main is the baseline; after merge it is the exact successor.
   // A separate owner edit in either state requires a newly reviewed baseline.
   if (!currentMain.equals(baseline) && !currentMain.equals(candidate)) fail('current public main README moved; preserve latest owner bytes');
-  return {status: 'VERIFIED', change: 'SINGLE_VERSION_TOKEN'};
+  return {status: 'VERIFIED', change: 'VERSION_TOKEN_AND_RELEASE_SUMMARY'};
 }
 
 export function assertPublicRepositorySurface(root) {
   const readmePolicy = JSON.parse(fs.readFileSync(new URL('./public-readme-policy.json', import.meta.url), 'utf8'));
   const admitted = policy().main;
   const original = admitted.find(row => row.file === 'README.md');
-  if (readmePolicy.frozenPackageSha256 !== original.sha256 || !/^[a-f0-9]{64}$/.test(readmePolicy.repositorySha256) || !/^[a-f0-9]{64}$/.test(readmePolicy.baseSha256) || !/^[a-f0-9]{40}$/.test(readmePolicy.baseReadmeGitBlob || '') || !/^[a-f0-9]{40}$/.test(readmePolicy.repositoryReadmeGitBlob || '') || readmePolicy.versionCorrection?.from !== '0.1.37' || readmePolicy.versionCorrection?.to !== '0.1.38') fail('invalid public README projection policy');
+  if (readmePolicy.frozenPackageSha256 !== original.sha256 || !/^[a-f0-9]{64}$/.test(readmePolicy.repositorySha256) || !/^[a-f0-9]{64}$/.test(readmePolicy.baseSha256) || !/^[a-f0-9]{40}$/.test(readmePolicy.baseReadmeGitBlob || '') || !/^[a-f0-9]{40}$/.test(readmePolicy.repositoryReadmeGitBlob || '') || readmePolicy.versionCorrection?.from !== '0.1.38' || readmePolicy.versionCorrection?.to !== '0.1.39') fail('invalid public README projection policy');
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assertHybridAllowlist(pkg, ['dist', 'README.md', 'LICENSE'], 'main');
   const rootDocuments = fs.readdirSync(root).filter(file => /^(?:readme|copying|licen[cs]e)(?:$|\.)/i.test(file));

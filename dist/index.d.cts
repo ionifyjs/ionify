@@ -79,9 +79,12 @@ interface IonifyBuildConfig {
     external?: string[];
     /**
      * Phase 13: Emit precompressed sidecars (`.br` / `.gz`) during `ionify build`.
-     * - `true` (default): enable with defaults (threshold 1KB, brotli q=11, gzip level=9)
-     * - `false`: disable
-     * - object: override compression defaults
+     * Off by default (0.1.39, owner ruling 2026-11-18): most hosts compress on the fly and never
+     * serve a sidecar. Turn it on only when the deploy target serves `<file>.br` / `<file>.gz`
+     * (compression contract §8), for example a CDN whose edge leaves very large files uncompressed.
+     * - absent / `false` (default): no sidecars; sidecars an earlier build left are removed
+     * - `true`: enable with defaults (threshold 1KB, brotli q=11 up to 1 MiB and q=9 above, gzip level=9)
+     * - object: enable and override compression defaults
      */
     precompress?: boolean | {
         /**
@@ -95,10 +98,23 @@ interface IonifyBuildConfig {
          */
         gzipLevel?: number;
         /**
-         * Brotli quality (0-11).
+         * Brotli quality (0-11) for files up to `largeFileBytes` (for every file when set
+         * without `largeFileBytes`: an explicit quality keeps one uniform quality).
          * @default 11
          */
         brotliQuality?: number;
+        /**
+         * Files larger than this (in bytes) are compressed at `largeFileBrotliQuality`
+         * (Brotli quality 11 costs ~1.2 s/MB; quality 9 is ~20x faster and ~18% larger).
+         * `false` = one quality for every file. Defaults to 1 MiB unless `brotliQuality` is set.
+         * @default 1048576
+         */
+        largeFileBytes?: number | false;
+        /**
+         * Brotli quality (0-11) for files larger than `largeFileBytes`.
+         * @default 9
+         */
+        largeFileBrotliQuality?: number;
         /**
          * Write `dist/manifest.compression.json` (useful for CI/CD checks).
          * @default true
@@ -143,7 +159,7 @@ interface IonifyFederationSharedConfig {
 }
 interface IonifyFederationConfig {
     /**
-     * Stable host identity written into `dist/manifest.json`.
+     * Stable host identity written into the routing manifest `dist/ionify.manifest.json`.
      * Defaults to `package.json#name` or the project directory name.
      */
     host?: string;
@@ -447,6 +463,13 @@ interface BuildPlanChunk {
 interface BuildPlan {
     entries: string[];
     chunks: BuildPlanChunk[];
+    /**
+     * Fix 4 Q-ID (p1 e9565cbc C2): how the plan's dependency boundary was derived. A build
+     * reuses a published plan only when it was derived as a cold build derives it
+     * (`cold-canonical`: the application's resolved edges as dependency leaves), so a dev-first
+     * build equals a fresh one.
+     */
+    derivation?: "cold-canonical";
 }
 
 interface BuildChunkAsset {

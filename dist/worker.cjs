@@ -7,6 +7,8 @@ const { pathToFileURL, fileURLToPath } = require("url");
 const postcss = require("postcss");
 const postcssLoadConfig = require("postcss-load-config");
 const postcssModules = require("postcss-modules");
+// postcss-modules' own composes loader; subclassed to observe the files it reads.
+const CssModuleFileLoader = require("postcss-modules/build/css-loader-core/loader").default;
 
 let cachedPostcssConfig = null;
 let postcssConfigFailed = false;
@@ -390,12 +392,236 @@ function expandDirectoryDependency(dir, glob) {
   return deps;
 }
 
-function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFiles = null) {
+// ── T4 (0.1.39 closure): Tailwind 4 and the engine's own directories ────────────────────────────────────────
+// Twin of src/core/tailwind4-sources.ts (this file cannot import it). Same rules; the compile-level cases of
+// tests/css-tailwind4-engine-sources.test.ts run css.ts and its build-level cases run this worker.
+const TAILWIND4_POSTCSS_PLUGIN = "@tailwindcss/postcss";
+const ENGINE_STATE_SOURCE_MESSAGE = "ionify-engine-state-source";
+const tailwind4CompilerMemo = new Map();
+
+function pathAtOrInside(candidate, dir) {
+  const rel = path.relative(dir, candidate);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function engineStateDir(rootDir) {
+  const fromEnv = process.env.IONIFY_STATE_DIR;
+  return path.resolve(fromEnv && fromEnv.length > 0 ? fromEnv : path.join(rootDir, ".ionify"));
+}
+
+function engineOutDir(rootDir) {
+  const fromEnv = process.env.IONIFY_OUT_DIR;
+  return path.resolve(fromEnv && fromEnv.length > 0 ? fromEnv : path.join(rootDir, "dist"));
+}
+
+// The state directory as the dependency intake compares it; empty when the compile reported that the
+// stylesheet names a source inside it.
+function unrecordedStateDirs(messages, rootDir) {
+  if ((messages || []).some((message) => message && message.type === ENGINE_STATE_SOURCE_MESSAGE)) return [];
+  const dir = engineStateDir(rootDir);
+  let real = dir;
+  try {
+    real = fs.realpathSync(dir);
+  } catch {
+    real = dir;
+  }
+  return real === dir ? [dir] : [dir, real];
+}
+
+function tailwind4Compiler(rootDir) {
+  const key = path.resolve(rootDir);
+  if (tailwind4CompilerMemo.has(key)) return tailwind4CompilerMemo.get(key) || null;
+  let found = null;
+  try {
+    const entry = createRequire(path.join(key, "package.json")).resolve(TAILWIND4_POSTCSS_PLUGIN);
+    let dir = path.dirname(entry);
+    for (let depth = 0; depth < 8; depth++) {
+      const pkgPath = path.join(dir, "package.json");
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+        if (pkg && pkg.name === TAILWIND4_POSTCSS_PLUGIN && typeof pkg.version === "string") {
+          const match = /^(\d+)\.(\d+)\.(\d+)(-)?/.exec(pkg.version);
+          if (match) {
+            const major = Number(match[1]);
+            const minor = Number(match[2]);
+            found = { version: pkg.version, negatedSources: !match[4] && (major > 4 || (major === 4 && minor >= 1)) };
+          }
+          break;
+        }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    found = null;
+  }
+  tailwind4CompilerMemo.set(key, found);
+  return found;
+}
+
+function tailwind4SourcePolicy(rootDir) {
+  const compiler = tailwind4Compiler(rootDir);
+  if (!compiler || !compiler.negatedSources) return null;
+  const root = path.resolve(rootDir);
+  const strictlyInside = (dir) => {
+    const abs = path.resolve(dir);
+    return abs !== root && pathAtOrInside(abs, root) ? abs : null;
+  };
+  return { stateDir: strictlyInside(engineStateDir(rootDir)), outDir: strictlyInside(engineOutDir(rootDir)) };
+}
+
+const TAILWIND4_QUOTED = /(["'])((?:\\.|(?!\1).)*)\1/;
+
+function tailwind4ImportSpecifier(params) {
+  const text = params.trim();
+  const url = /^url\(\s*(?:(["'])((?:\\.|(?!\1).)*)\1|([^)\s]+))\s*\)/i.exec(text);
+  if (url) return url[2] || url[3] || null;
+  const quoted = /^(["'])((?:\\.|(?!\1).)*)\1/.exec(text);
+  return quoted ? quoted[2] : null;
+}
+
+function tailwind4ImportedFile(spec, fileDir) {
+  if (spec.startsWith("//") || (/^[a-z][a-z0-9+.-]*:/i.test(spec) && !path.isAbsolute(spec))) return null;
+  const candidate = path.resolve(fileDir, spec);
+  try {
+    return fs.statSync(candidate).isFile() ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+// Whether the stylesheet, or a stylesheet it imports by path, names `dir` or a place inside it as a source.
+function explicitSourceInside(root, fileDir, dir, postcssApi, seen = new Set(), depth = 0) {
+  let hit = false;
+  const imports = [];
+  root.walkAtRules((node) => {
+    if (hit) return false;
+    const name = String(node.name || "").toLowerCase();
+    const params = String(node.params || "").trim();
+    if (name === "source") {
+      if (/^not\b/i.test(params) || /^inline\(/i.test(params)) return undefined;
+      const spec = TAILWIND4_QUOTED.exec(params);
+      if (spec) {
+        const at = spec[2].search(/[*?{[]/);
+        if (pathAtOrInside(path.resolve(fileDir, at === -1 ? spec[2] : spec[2].slice(0, at)), dir)) hit = true;
+      }
+      return undefined;
+    }
+    if (name === "import" || name === "reference" || name === "tailwind") {
+      const sourceRoot = /source\(\s*(["'])((?:\\.|(?!\1).)*)\1\s*\)/i.exec(params);
+      if (sourceRoot && pathAtOrInside(path.resolve(fileDir, sourceRoot[2]), dir)) {
+        hit = true;
+        return undefined;
+      }
+      if (name !== "tailwind") {
+        const spec = tailwind4ImportSpecifier(params);
+        if (spec) imports.push(spec);
+      }
+    }
+    return undefined;
+  });
+  if (hit) return true;
+  if (depth >= 16) return false;
+  for (const spec of imports) {
+    const file = tailwind4ImportedFile(spec, fileDir);
+    if (!file || seen.has(file)) continue;
+    seen.add(file);
+    let imported;
+    try {
+      imported = postcssApi.parse(fs.readFileSync(file, "utf8"), { from: file });
+    } catch {
+      continue;
+    }
+    if (explicitSourceInside(imported, path.dirname(file), dir, postcssApi, seen, depth + 1)) return true;
+  }
+  return false;
+}
+
+function tailwind4SourcePlugins(policy) {
+  const supplied = new WeakSet();
+  let first = null;
+  let firstHadBefore = false;
+  let firstBefore;
+  return {
+    supply: {
+      postcssPlugin: "ionify-tailwind4-sources",
+      Once(root, helpers) {
+        const from = helpers && helpers.result && helpers.result.opts ? helpers.result.opts.from : null;
+        if (typeof from !== "string" || from.length === 0) return;
+        const fileDir = path.dirname(path.resolve(from));
+        const dirs = [];
+        if (policy.stateDir) {
+          if (explicitSourceInside(root, fileDir, policy.stateDir, helpers.postcss)) {
+            helpers.result.messages.push({ type: ENGINE_STATE_SOURCE_MESSAGE, plugin: "ionify-tailwind4-sources" });
+          } else {
+            dirs.push(policy.stateDir);
+          }
+        }
+        if (policy.outDir && !explicitSourceInside(root, fileDir, policy.outDir, helpers.postcss)) dirs.push(policy.outDir);
+        if (dirs.length === 0) return;
+        first = root.first || null;
+        firstHadBefore = !!first && Object.prototype.hasOwnProperty.call(first.raws, "before");
+        firstBefore = first ? first.raws.before : undefined;
+        for (const dir of dirs.reverse()) {
+          let rel = path.relative(fileDir, dir).replace(/\\+/g, "/");
+          if (rel === "") rel = ".";
+          else if (rel !== ".." && !rel.startsWith("../")) rel = `./${rel}`;
+          const node = new helpers.AtRule({ name: "source", params: `not ${JSON.stringify(rel)}` });
+          supplied.add(node);
+          root.prepend(node);
+        }
+      },
+    },
+    withdraw: {
+      postcssPlugin: "ionify-tailwind4-sources-withdraw",
+      Once(root) {
+        let removed = false;
+        root.walkAtRules("source", (node) => {
+          if (!supplied.has(node)) return;
+          node.remove();
+          removed = true;
+        });
+        if (removed && first && first.parent === root) {
+          if (firstHadBefore) first.raws.before = firstBefore;
+          else delete first.raws.before;
+        }
+      },
+    },
+  };
+}
+
+// Surrounds the Tailwind 4 compiler of `pipeline` with the supplied-source plugins. A plugin given as a creator
+// carries no name, so creators are instantiated first, as PostCSS itself does when it builds the processor.
+function applyTailwind4SourcePolicy(pipeline, rootDir) {
+  const policy = tailwind4SourcePolicy(rootDir);
+  if (!policy || (!policy.stateDir && !policy.outDir)) return false;
+  for (let index = 0; index < pipeline.length; index++) {
+    const plugin = pipeline[index];
+    if (typeof plugin === "function" && plugin.postcss === true) pipeline[index] = plugin();
+  }
+  const at = pipeline.findIndex(
+    (plugin) => !!plugin && typeof plugin === "object" && plugin.postcssPlugin === TAILWIND4_POSTCSS_PLUGIN,
+  );
+  if (at === -1) return false;
+  const { supply, withdraw } = tailwind4SourcePlugins(policy);
+  pipeline.splice(at, 1, supply, pipeline[at], withdraw);
+  return true;
+}
+
+// D9 (discovery): `dirDeps` (optional) receives each directory dependency {dir, glob}; the build
+// proves its membership in the CSS dep proof (css-cas-proof.ts). Twin of css.ts.
+function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFiles = null, dirDeps = null) {
   const deps = [];
   const seen = new Set();
+  // T4: a dependency inside the engine state directory is not a stylesheet proof, unless the stylesheet itself
+  // names a source there. Twin of css.ts.
+  const stateDirs = unrecordedStateDirs(messages, rootDir);
+  const inEngineState = (target) => stateDirs.some((dir) => pathAtOrInside(path.resolve(target), dir));
   const add = (depPath, plugin) => {
     if (!depPath) return;
     const normalized = path.resolve(depPath).replace(/\\+/g, "/");
+    if (inEngineState(normalized)) return;
     if (plugin === "tailwindcss" && tailwindGraphFiles && tailwindGraphFiles.has(normalized)) return;
     if (seen.has(normalized)) return;
     seen.add(normalized);
@@ -414,7 +640,8 @@ function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFil
     }
     if (msg.type === "dir-dependency" && typeof msg.dir === "string") {
       const baseDir = normalizeDependencyPath(msg.dir, rootDir, filePath);
-      if (!baseDir) continue;
+      if (!baseDir || inEngineState(baseDir)) continue;
+      if (dirDeps) dirDeps.push({ dir: baseDir, glob: typeof msg.glob === "string" ? msg.glob : null });
       for (const dep of expandDirectoryDependency(baseDir, typeof msg.glob === "string" ? msg.glob : null)) {
         add(dep, msg.plugin);
       }
@@ -423,8 +650,9 @@ function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFil
     if (msg.type === "context-dependency") {
       const raw = typeof msg.dir === "string" ? msg.dir : typeof msg.file === "string" ? msg.file : null;
       const dep = raw ? normalizeDependencyPath(raw, rootDir, filePath) : null;
-      if (!dep) continue;
+      if (!dep || inEngineState(dep)) continue;
       if (fs.existsSync(dep) && fs.statSync(dep).isDirectory()) {
+        if (dirDeps) dirDeps.push({ dir: dep, glob: typeof msg.glob === "string" ? msg.glob : null });
         for (const child of expandDirectoryDependency(dep, typeof msg.glob === "string" ? msg.glob : null)) {
           add(child, msg.plugin);
         }
@@ -608,12 +836,287 @@ function findTailwindConfigPath(rootDir) {
   return null;
 }
 
+// <cssa-tailwind-detection> — twin of css-demand-tailwind.ts (readRawPostcssPlugins,
+// tailwindConfigDeclaration, classifyTailwindPostcssPlugins). One vector set runs through
+// both copies (tests/css-tailwind-detection.test.ts); keep them identical in behavior.
+// Self-contained: uses only fs, path and createRequire.
+function readRawPostcssPlugins(configFile) {
+  if (!configFile) return { state: "none" };
+  const base = path.basename(configFile);
+  const ext = path.extname(base);
+  let config;
+  try {
+    if (base === "package.json") {
+      config = JSON.parse(fs.readFileSync(configFile, "utf8")).postcss;
+    } else if (ext === ".json" || base === ".postcssrc") {
+      config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+    } else if (ext === ".mjs" || (ext === ".js" && nearestPackageType(configFile) === "module")) {
+      return { state: "unavailable", reason: "esm-config" };
+    } else if (ext === ".js" || ext === ".cjs") {
+      const req = createRequire(configFile);
+      delete req.cache[req.resolve(configFile)];
+      const loaded = req(configFile);
+      config = loaded && (loaded.__esModule || Object.prototype.hasOwnProperty.call(loaded, "default")) && loaded.default !== undefined
+        ? loaded.default
+        : loaded;
+    } else {
+      return { state: "unavailable", reason: `unsupported-config-format:${ext || base}` };
+    }
+  } catch (err) {
+    return { state: "unavailable", reason: `unreadable-config:${String(err instanceof Error ? err.message : err).split("\n")[0]}` };
+  }
+  if (typeof config === "function") {
+    try {
+      config = config({ cwd: process.cwd(), env: process.env.NODE_ENV });
+    } catch (err) {
+      return { state: "unavailable", reason: `config-function-threw:${String(err instanceof Error ? err.message : err).split("\n")[0]}` };
+    }
+  }
+  const plugins = config && typeof config === "object" ? config.plugins : undefined;
+  if (Array.isArray(plugins)) return { state: "array" };
+  if (plugins === undefined || plugins === null) return { state: "object", plugins: {}, keys: [] };
+  if (typeof plugins !== "object") return { state: "unavailable", reason: "plugins-not-object" };
+  return { state: "object", plugins, keys: Object.keys(plugins).filter((key) => key && plugins[key] !== false) };
+}
+
+function nearestPackageType(file) {
+  let dir = path.dirname(file);
+  while (true) {
+    try {
+      return String(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).type ?? "commonjs");
+    } catch {
+      // no readable package.json here
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+function tailwindResolveConfigPath(rootDir) {
+  try {
+    const req = createRequire(path.join(rootDir, "package.json"));
+    const lib = path.dirname(req.resolve("tailwindcss"));
+    let modPath = null;
+    for (const candidate of [path.join(lib, "util", "resolveConfigPath.js"), path.join(lib, "lib", "util", "resolveConfigPath.js")]) {
+      try {
+        modPath = req.resolve(candidate);
+        break;
+      } catch {
+        // try the next layout
+      }
+    }
+    if (!modPath) return null;
+    const mod = req(modPath);
+    return typeof mod.default === "function" ? mod.default : null;
+  } catch {
+    return null;
+  }
+}
+
+function tailwindConfigDeclaration(rootDir, raw) {
+  if (raw.state === "none") return { kind: "none" };
+  if (raw.state === "array") return { kind: "unrecoverable", reason: "array-form-plugins" };
+  if (raw.state === "unavailable") return { kind: "unrecoverable", reason: raw.reason };
+  if (!raw.keys.includes("tailwindcss")) return { kind: "none" };
+  const options = raw.plugins.tailwindcss;
+  if (options === null || options === undefined || (typeof options === "object" && Object.keys(options).length === 0)) {
+    return { kind: "default" };
+  }
+  const resolve = tailwindResolveConfigPath(rootDir);
+  if (!resolve) return { kind: "unrecoverable", reason: "tailwind-resolveConfigPath-unavailable" };
+  let resolved;
+  try {
+    resolved = resolve(options);
+  } catch {
+    return { kind: "unrecoverable", reason: "tailwind-resolveConfigPath-threw" };
+  }
+  return typeof resolved === "string" ? { kind: "path", path: resolved } : { kind: "inline" };
+}
+
 function isTailwindPluginFactory(plugin) {
   if (typeof plugin !== "function") return false;
   if (plugin.name === "tailwindcss" && plugin.postcss === true) return true;
   const source = typeof plugin.toString === "function" ? plugin.toString() : "";
   return plugin.postcss === true && source.includes('postcssPlugin: "tailwindcss"');
 }
+
+function isTailwindPluginInstance(plugin) {
+  return !!plugin && typeof plugin === "object" && plugin.postcssPlugin === "tailwindcss";
+}
+
+function classifyTailwindPostcssPlugins(plugins, raw, declaration) {
+  const factories = [];
+  const instances = [];
+  plugins.forEach((plugin, index) => {
+    if (isTailwindPluginFactory(plugin)) factories.push(index);
+    else if (isTailwindPluginInstance(plugin)) instances.push(index);
+  });
+  if (factories.length === 0 && instances.length === 0) return { indexes: [], configPath: null, reason: "no-tailwind-plugin" };
+  if (instances.length === 0) return { indexes: factories, configPath: null, reason: null };
+  const fail = (reason) => ({ indexes: [], configPath: null, reason });
+  if (factories.length > 0 || instances.length > 1) return fail("tailwind-multiple-plugins");
+  if (declaration.kind === "inline") return fail("tailwind-inline-config");
+  if (declaration.kind !== "path") return fail("tailwind-plugin-options-unrecoverable");
+  if (raw.state !== "object" || raw.keys[instances[0]] !== "tailwindcss") return fail("tailwind-plugin-options-unrecoverable");
+  return { indexes: instances, configPath: declaration.path, reason: null };
+}
+
+function classifyTailwindPipeline(rootDir, plugins, configFile) {
+  const raw = readRawPostcssPlugins(configFile);
+  const classified = classifyTailwindPostcssPlugins(plugins, raw, tailwindConfigDeclaration(rootDir, raw));
+  if (classified.reason !== null || classified.indexes.length === 0) return classified;
+  // Owner ruling 2026-11-18 (css.ts twin): graph content only on an admitted capability fingerprint.
+  const unadmitted = tailwind3PipelineAdmissionReason(rootDir);
+  return unadmitted === null ? classified : { indexes: [], configPath: null, reason: unadmitted };
+}
+// </cssa-tailwind-detection>
+
+// <cssa-tailwind3-capability> — twin of src/core/loaders/tailwind3-capability.ts (same table, same
+// algorithm; tests/css-tailwind3-capability.test.ts asserts both agree).
+const TAILWIND3_CAPABILITY_ROOTS = [
+  "lib/lib/load-config.js",
+  "lib/lib/getModuleDependencies.js",
+  "resolveConfig.js",
+  "lib/lib/setupContextUtils.js",
+  "lib/lib/generateRules.js",
+  "lib/lib/defaultExtractor.js",
+  "lib/lib/content.js",
+  "lib/util/resolveConfigPath.js",
+  "lib/lib/expandTailwindAtRules.js",
+];
+const TAILWIND3_ADMITTED_FINGERPRINTS = {
+  "4b7c38e4e8d64f7617a958bd678c7cd2de342401a3b428c0f6e69cc36d46642a": ["3.4.18"],
+  "b072943c3f0df9968ce0cb689bcb4209c27cd325191a11a0725a8523413c86ee": ["3.4.19"],
+};
+const FAST_GLOB_ADMITTED_FINGERPRINTS = {
+  "05bf523a1f2a57d8a9500889740049fcdb37694cbde3a2ff11f76854e8b8c8cd": ["3.3.3"],
+};
+const CAPABILITY_RELATIVE_REQUIRE = /require\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
+const capabilitySha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+
+function capabilityResolveRelative(fromFile, specifier) {
+  const base = path.resolve(path.dirname(fromFile), specifier);
+  for (const candidate of [base, `${base}.js`, `${base}.json`, path.join(base, "index.js")]) {
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {
+      // next candidate
+    }
+  }
+  return null;
+}
+
+function tailwind3CapabilityModules(packageDir, roots = TAILWIND3_CAPABILITY_ROOTS) {
+  const pkg = path.resolve(packageDir);
+  const out = {};
+  const queue = [];
+  for (const root of roots) {
+    const file = path.join(pkg, root);
+    try {
+      if (!fs.statSync(file).isFile()) return null;
+    } catch {
+      return null;
+    }
+    queue.push(file);
+  }
+  while (queue.length > 0) {
+    const file = queue.pop();
+    const rel = path.relative(pkg, file).split(path.sep).join("/");
+    if (Object.prototype.hasOwnProperty.call(out, rel)) continue;
+    if (rel.startsWith("../")) return null;
+    const bytes = fs.readFileSync(file);
+    out[rel] = capabilitySha256(bytes);
+    if (!file.endsWith(".js")) continue;
+    for (const match of bytes.toString("utf8").matchAll(CAPABILITY_RELATIVE_REQUIRE)) {
+      const target = capabilityResolveRelative(file, match[1]);
+      if (!target) return null;
+      queue.push(target);
+    }
+  }
+  return out;
+}
+
+function capabilityDigest(modules) {
+  return capabilitySha256(
+    Object.keys(modules)
+      .sort()
+      .map((rel) => `${rel}\0${modules[rel]}`)
+      .join("\n"),
+  );
+}
+
+function fastGlobCapabilityModules(packageDir) {
+  const pkg = path.resolve(packageDir);
+  const files = {};
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!walk(abs)) return false;
+      } else if (entry.isFile() && entry.name.endsWith(".js")) {
+        files[path.relative(pkg, abs).split(path.sep).join("/")] = capabilitySha256(fs.readFileSync(abs));
+      }
+    }
+    return true;
+  };
+  if (!walk(path.join(pkg, "out")) || Object.keys(files).length === 0) return null;
+  return files;
+}
+
+const tailwind3AdmissionByPackage = new Map();
+
+function tailwind3CapabilityAdmission(tailwindPackageDir) {
+  let pkg;
+  try {
+    pkg = fs.realpathSync(path.resolve(tailwindPackageDir));
+  } catch {
+    pkg = path.resolve(tailwindPackageDir);
+  }
+  const cached = tailwind3AdmissionByPackage.get(pkg);
+  if (cached) return cached;
+  let result;
+  const modules = tailwind3CapabilityModules(pkg);
+  if (!modules) {
+    result = { admitted: false, fingerprint: null, fastGlob: null, reason: "tailwind3-capability-layout" };
+  } else {
+    const fingerprint = capabilityDigest(modules);
+    let fastGlobDir = null;
+    try {
+      fastGlobDir = path.dirname(createRequire(path.join(pkg, "package.json")).resolve("fast-glob/package.json"));
+    } catch {
+      fastGlobDir = null;
+    }
+    const fastGlobModules = fastGlobDir ? fastGlobCapabilityModules(fastGlobDir) : null;
+    const fastGlob = fastGlobModules ? capabilityDigest(fastGlobModules) : null;
+    if (!Object.prototype.hasOwnProperty.call(TAILWIND3_ADMITTED_FINGERPRINTS, fingerprint)) {
+      result = { admitted: false, fingerprint, fastGlob, reason: `tailwind3-capability-unadmitted:${fingerprint.slice(0, 12)}` };
+    } else if (!fastGlob || !Object.prototype.hasOwnProperty.call(FAST_GLOB_ADMITTED_FINGERPRINTS, fastGlob)) {
+      result = { admitted: false, fingerprint, fastGlob, reason: `fast-glob-capability-unadmitted:${fastGlob ? fastGlob.slice(0, 12) : "missing"}` };
+    } else {
+      result = { admitted: true, fingerprint, fastGlob, reason: null };
+    }
+  }
+  tailwind3AdmissionByPackage.set(pkg, result);
+  return result;
+}
+
+function tailwind3PipelineAdmissionReason(rootDir) {
+  let packageDir;
+  try {
+    packageDir = path.dirname(createRequire(path.join(path.resolve(rootDir), "package.json")).resolve("tailwindcss/package.json"));
+  } catch {
+    return "tailwind3-capability-unresolvable";
+  }
+  return tailwind3CapabilityAdmission(packageDir).reason;
+}
+// </cssa-tailwind3-capability>
 
 function cssMayUseTailwindSyntax(css) {
   return /@(?:tailwind|apply|config|import|layer|screen|variants|responsive|theme|utility|variant|custom-variant)\b|\b(?:theme|screen)\s*\(/.test(css);
@@ -642,22 +1145,94 @@ function stripPresetContent(preset) {
   return out;
 }
 
-function cloneTailwindConfigForGraphContent(config, files) {
+// <cssa-tailwind-content> — twin of css-demand-tailwind.ts tailwindContentOutsideGraph (same vector test).
+const GRAPH_SCRIPT_CONTENT = /\.(?:js|jsx|ts|tsx|mdx)$/i;
+
+function tailwindContentOutsideGraph(rootDir, userConfig, configPath) {
+  const req = createRequire(path.join(rootDir, "package.json"));
+  const entry = req.resolve("tailwindcss");
+  const lib = path.dirname(entry);
+  const tailwindRequire = createRequire(entry);
+  const firstResolvable = (candidates) => {
+    for (const candidate of candidates) {
+      try {
+        return req.resolve(candidate);
+      } catch {
+        // try the next layout
+      }
+    }
+    throw new Error(`tailwindcss module layout not recognized: ${candidates[0]}`);
+  };
+  const resolveConfig = req(firstResolvable(["tailwindcss/resolveConfig"]));
+  const content = req(firstResolvable([path.join(lib, "lib", "content.js"), path.join(lib, "content.js")]));
+  const fastGlob = tailwindRequire("fast-glob");
+  const resolved = resolveConfig(userConfig);
+  const items = resolved && resolved.content && Array.isArray(resolved.content.files) ? resolved.content.files : [];
+  const raw = items.filter((item) => !!item && typeof item === "object" && typeof item.raw === "string");
+  const patterns = content.parseCandidateFiles({ userConfigPath: configPath, tailwindConfig: resolved }, resolved).map((item) => item.pattern);
+  const files = fastGlob
+    .sync(patterns, { absolute: true })
+    .filter((file) => !GRAPH_SCRIPT_CONTENT.test(file))
+    .sort();
+  return { files, raw };
+}
+// T4 (observe once): CSSA's content-addressed token union, accepted only when the record is
+// exactly the referenced one, and the config that hands it to the compiler as one raw item
+// (private extension, JSON.parse extractor, identity transformer). Twin of css.ts /
+// css-demand.ts (readCssDemandVirtualContent, cloneTailwindConfigForVirtualContent).
+const CSS_DEMAND_VIRTUAL_EXTENSION = "ionify-cssa";
+
+function readCssDemandVirtualContent(ref) {
+  if (!ref || typeof ref.path !== "string" || typeof ref.hash !== "string") return null;
+  let record;
+  try {
+    record = JSON.parse(fs.readFileSync(ref.path, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!record || record.version !== 1 || record.hash !== ref.hash || typeof record.body !== "string") return null;
+  return record.body;
+}
+
+function cloneTailwindConfigForVirtualContent(config, body, raw) {
+  const source = config && typeof config === "object" && !Array.isArray(config) ? config : {};
+  const content = source.content && typeof source.content === "object" && !Array.isArray(source.content) ? source.content : {};
+  const extract = typeof content.extract === "function" ? { DEFAULT: content.extract } : { ...(content.extract || {}) };
+  const transform = typeof content.transform === "function" ? { DEFAULT: content.transform } : { ...(content.transform || {}) };
+  extract[CSS_DEMAND_VIRTUAL_EXTENSION] = (value) => JSON.parse(value);
+  transform[CSS_DEMAND_VIRTUAL_EXTENSION] = (value) => value;
+  return {
+    ...source,
+    content: { ...content, files: [...raw, { raw: body, extension: CSS_DEMAND_VIRTUAL_EXTENSION }], extract, transform },
+    presets: Array.isArray(source.presets) ? source.presets.map(stripPresetContent) : source.presets,
+  };
+}
+// </cssa-tailwind-content>
+
+function cloneTailwindConfigForGraphContent(config, files, raw = []) {
   const source = config && typeof config === "object" && !Array.isArray(config) ? config : {};
   return {
     ...source,
-    content: graphTailwindContent(source.content, files),
+    content: graphTailwindContent(source.content, [...files, ...raw]),
     presets: Array.isArray(source.presets) ? source.presets.map(stripPresetContent) : source.presets,
   };
 }
 
-function createTailwindGraphContentPipeline(rootDir, css, plugins, graphFilesInput) {
+function createTailwindGraphContentPipeline(rootDir, css, plugins, graphFilesInput, configFile, virtualRef = null) {
+  const tailwind = classifyTailwindPipeline(rootDir, plugins, configFile);
+  const built = createTailwindGraphContentPipelineUnflagged(rootDir, css, plugins, graphFilesInput, tailwind, virtualRef);
+  // The compiler produced this stylesheet whenever a Tailwind plugin stayed in the
+  // pipeline for Tailwind syntax (css.ts twin); its artifact then binds the compiler's
+  // config effect. `graphFilesInput` is already CSSA's demand-bearing projection.
+  built.profile.tailwindCompiled = tailwind.reason === null && cssMayUseTailwindSyntax(css);
+  return built;
+}
+
+function createTailwindGraphContentPipelineUnflagged(rootDir, css, plugins, graphFilesInput, tailwind, virtualRef = null) {
   const started = Date.now();
-  const tailwindIndexes = plugins
-    .map((plugin, index) => (isTailwindPluginFactory(plugin) ? index : -1))
-    .filter((index) => index >= 0);
+  const tailwindIndexes = tailwind.indexes;
   if (tailwindIndexes.length === 0) {
-    return { plugins, profile: emptyTailwindGraphContentProfile("no-tailwind-plugin") };
+    return { plugins, profile: emptyTailwindGraphContentProfile(tailwind.reason || "no-tailwind-plugin") };
   }
   if (!cssMayUseTailwindSyntax(css)) {
     const tailwindIndexSet = new Set(tailwindIndexes);
@@ -677,7 +1252,8 @@ function createTailwindGraphContentPipeline(rootDir, css, plugins, graphFilesInp
   if (graphFiles.length === 0) {
     return { plugins, profile: emptyTailwindGraphContentProfile("no-graph-source-files") };
   }
-  const configPath = findTailwindConfigPath(rootDir);
+  // The config the PostCSS config names for Tailwind, else Tailwind's default search (css.ts twin).
+  const configPath = tailwind.configPath || findTailwindConfigPath(rootDir);
   if (!configPath) return { plugins, profile: emptyTailwindGraphContentProfile("no-tailwind-config") };
   try {
     const req = createRequire(path.join(rootDir, "package.json"));
@@ -703,7 +1279,17 @@ function createTailwindGraphContentPipeline(rootDir, css, plugins, graphFilesInp
     }
     const userConfig = loadConfigModule.loadConfig(configPath);
     const contentFiles = cssNeedsTailwindContentScan(css) ? graphFiles : [];
-    const graphConfig = cloneTailwindConfigForGraphContent(userConfig, contentFiles);
+    // Narrowing replaces only the graph-owned script modules; what else Tailwind's
+    // content set holds (index.html, raw entries) stays (css.ts twin).
+    const outside = cssNeedsTailwindContentScan(css)
+      ? tailwindContentOutsideGraph(rootDir, userConfig, configPath)
+      : { files: [], raw: [] };
+    // T4: with CSSA's token union for exactly this narrowing, the compiler reads no content file.
+    const virtualBody = cssNeedsTailwindContentScan(css) ? readCssDemandVirtualContent(virtualRef) : null;
+    const graphConfig =
+      virtualBody !== null
+        ? cloneTailwindConfigForVirtualContent(userConfig, virtualBody, outside.raw)
+        : cloneTailwindConfigForGraphContent(userConfig, contentFiles.concat(outside.files), outside.raw);
     let replaced = 0;
     const nextPlugins = plugins.map((plugin, index) => {
       if (!tailwindIndexes.includes(index)) return plugin;
@@ -845,9 +1431,13 @@ async function runCssTransform(job) {
     sourceCss,
     plugins,
     job.cssDemandGraphFiles,
+    configFile,
+    job.cssDemandVirtualContent || null,
   );
   tailwindGraphContentMs += nowMs() - tailwindStart;
   const pipeline = [...tailwindGraphContent.plugins];
+  // T4: a Tailwind 4 compiler is handed `@source not` for the engine state directory and the output directory.
+  applyTailwind4SourcePolicy(pipeline, rootDir);
   const deps = [];
   const urlDeps = [];
   const seenDeps = new Set();
@@ -881,10 +1471,18 @@ async function runCssTransform(job) {
       : null;
 
   let tokens = null;
+  // Files `composes: … from "…"` actually loaded; they shape this output.
+  const composedDependencies = new Set();
   if (isModule) {
     const scopedName = createScopedNameGenerator(rootDir, job.filePath, modulesOptions);
     pipeline.push(
       postcssModules({
+        Loader: class extends CssModuleFileLoader {
+          get finalSource() {
+            for (const file of Object.keys(this.sources)) composedDependencies.add(file);
+            return super.finalSource;
+          }
+        },
         generateScopedName: scopedName,
         localsConvention: modulesOptions && modulesOptions.localsConvention,
         getJSON(_filename, json) {
@@ -904,6 +1502,8 @@ async function runCssTransform(job) {
   });
   postcssProcessMs += nowMs() - processStart;
 
+  for (const file of composedDependencies) addDep(file);
+
   // PostCSS plugin dependency messages (postcss-import, Tailwind content globs, etc.).
   const depStart = nowMs();
   const tailwindGraphFiles = tailwindGraphContent.profile.enabled
@@ -913,7 +1513,8 @@ async function runCssTransform(job) {
         )
       )
     : null;
-  for (const dep of collectPostcssMessageDeps(result.messages || [], rootDir, job.filePath, tailwindGraphFiles)) {
+  const dirDeps = [];
+  for (const dep of collectPostcssMessageDeps(result.messages || [], rootDir, job.filePath, tailwindGraphFiles, dirDeps)) {
     addDep(dep);
   }
   dependencyCollectionMs += nowMs() - depStart;
@@ -974,6 +1575,7 @@ async function runCssTransform(job) {
     urlDeps,
     pipelineHash,
     tailwindGraphContent: tailwindGraphContent.profile,
+    dirDeps,
     cssProfile: {
       totalMs: nowMs() - totalStart,
       preprocessorMs,
@@ -1076,6 +1678,8 @@ parentPort.on("message", async (job) => {
       urlDeps: result.urlDeps,
       pipelineHash: result.pipelineHash,
       tailwindGraphContent: result.tailwindGraphContent,
+      // D9: directory dependencies {dir, glob} for the CSS dep proof's membership entries.
+      dirDeps: result.dirDeps,
       cssProfile: result.cssProfile,
     });
   } catch (err) {
