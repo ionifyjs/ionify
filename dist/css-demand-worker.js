@@ -3,8 +3,8 @@ import {
   cssDemandWorkerExtractFile,
   pinTailwindDemandOracle,
   runCssDemandColdPrefetch
-} from "./chunk-LWOYD5RV.js";
-import "./chunk-DB7Q6ZUM.js";
+} from "./chunk-SJSYIXC5.js";
+import "./chunk-3PO4MCWG.js";
 import "./chunk-FHXXO743.js";
 
 // src/core/loaders/css-demand-worker.ts

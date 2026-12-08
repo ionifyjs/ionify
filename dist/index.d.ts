@@ -7,6 +7,13 @@ interface IonifyResolveConfig {
     /**
      * Browser runtime globals published as real DPL dependency edges.
      * A string consumes the provider module value; a tuple consumes one named export.
+     * The module is a package specifier (`"process/browser"`) or a file of the project
+     * (`"./src/shims/process.js"`, relative to the project root). Nothing is provided implicitly.
+     *
+     * A local file configured as a runtime-global provider cannot also be imported directly by
+     * application code in this release. This combination is explicitly refused to prevent
+     * unsupported duplicate-instance semantics. Package-based providers are supported within the
+     * documented resolution and runtime compatibility boundaries.
      */
     runtimeGlobals?: Record<string, string | [string, string]>;
     /**
@@ -259,6 +266,20 @@ interface IonifyConfig {
      */
     root?: string;
     /**
+     * Deployment base of the production output: where the built application is served from.
+     * - `'/'` (default): the site root.
+     * - an absolute path (`'/app/'`) or URL (`'https://cdn.example.com/app/'`).
+     * - `'./'`: relative; the document must be served from the output directory itself, so
+     *   deep-link fallback routes need an absolute base.
+     *
+     * Applies to every reference the build emits (HTML, chunks, CSS, assets, lazy routes, public
+     * files referenced from `index.html`) and is exposed as `import.meta.env.BASE_URL`.
+     * Dev serves the application at the server root.
+     *
+     * @default '/'
+     */
+    base?: string;
+    /**
      * Static public directory.
      * - Served at `/` in dev (no transforms).
      * - Copied into `build.outDir` on `ionify build`.
@@ -274,7 +295,6 @@ interface IonifyConfig {
      * @example ['src/main.tsx', 'src/admin.tsx']
      */
     entry?: string | string[];
-    base?: string;
     mode?: string;
     /** Runtime-resolved minifier selection ('auto' by default). */
     minifier?: 'oxc' | 'swc' | 'auto';

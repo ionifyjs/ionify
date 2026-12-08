@@ -1,6 +1,6 @@
 {
   "name": "create-ionify",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "Create a new Ionify project (templates + monorepo support)",
   "bin": {

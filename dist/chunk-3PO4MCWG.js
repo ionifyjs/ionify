@@ -62,6 +62,16 @@ function normalizeStringArray(value) {
   const out = value.filter((item) => typeof item === "string" && item.length > 0);
   return out.length > 0 ? out : null;
 }
+function normalizeTsconfigPaths(value) {
+  if (!Array.isArray(value)) return null;
+  const out = [];
+  for (const item of value) {
+    if (!Array.isArray(item) || typeof item[0] !== "string" || !Array.isArray(item[1])) continue;
+    const targets = item[1].filter((target) => typeof target === "string");
+    if (targets.length > 0) out.push([item[0], targets]);
+  }
+  return out.length > 0 ? out : null;
+}
 function normalizeResolveAlias(alias) {
   if (!alias || typeof alias !== "object" || Array.isArray(alias)) return null;
   const entries = [];
@@ -108,6 +118,8 @@ function normalizeResolveOptions(resolveOptions) {
   const conditions = normalizeStringArray(resolveOptions.conditions);
   const mainFields = normalizeStringArray(resolveOptions.mainFields);
   if (alias) normalized.alias = alias;
+  const tsconfigPaths = normalizeTsconfigPaths(resolveOptions.tsconfigPaths);
+  if (tsconfigPaths) normalized.tsconfigPaths = tsconfigPaths;
   if (builtinFallback) normalized.builtinFallback = builtinFallback;
   if (runtimeGlobals) normalized.runtimeGlobals = runtimeGlobals;
   if (extensions) normalized.extensions = extensions;
@@ -297,6 +309,10 @@ var native = nativeBinding;
 function getDepsOptimizerOutputVersion() {
   return nativeBinding?.depsOptimizerOutputVersion?.() ?? 0;
 }
+function getCompiledSourceExtensions() {
+  const extensions = nativeBinding?.compiledSourceExtensions?.();
+  return Array.isArray(extensions) ? extensions : null;
+}
 function shouldUseSwcOnly() {
   return (process.env.IONIFY_PARSER ?? "").toLowerCase() === "swc";
 }
@@ -450,6 +466,7 @@ export {
   normalizeBuildExternal,
   native,
   getDepsOptimizerOutputVersion,
+  getCompiledSourceExtensions,
   tryParseImports,
   tryParseModuleMetadata,
   tryNativeTransform,

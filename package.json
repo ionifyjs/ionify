@@ -1,6 +1,6 @@
 {
   "name": "@ionify/ionify",
-  "version": "0.1.39",
+  "version": "0.1.40",
   "type": "module",
   "description": "Ionify — Instant, Intelligent, Unified Build Engine",
   "bin": {
@@ -70,14 +70,14 @@
     "selfsigned": "^3.0.1"
   },
   "optionalDependencies": {
-    "@ionify/ionify-darwin-arm64": "0.1.39",
-    "@ionify/ionify-darwin-x64": "0.1.39",
-    "@ionify/ionify-linux-arm64-gnu": "0.1.39",
-    "@ionify/ionify-linux-arm64-musl": "0.1.39",
-    "@ionify/ionify-linux-x64-gnu": "0.1.39",
-    "@ionify/ionify-linux-x64-musl": "0.1.39",
-    "@ionify/ionify-win32-arm64-msvc": "0.1.39",
-    "@ionify/ionify-win32-x64-msvc": "0.1.39"
+    "@ionify/ionify-darwin-arm64": "0.1.40",
+    "@ionify/ionify-darwin-x64": "0.1.40",
+    "@ionify/ionify-linux-arm64-gnu": "0.1.40",
+    "@ionify/ionify-linux-arm64-musl": "0.1.40",
+    "@ionify/ionify-linux-x64-gnu": "0.1.40",
+    "@ionify/ionify-linux-x64-musl": "0.1.40",
+    "@ionify/ionify-win32-arm64-msvc": "0.1.40",
+    "@ionify/ionify-win32-x64-msvc": "0.1.40"
   },
   "devDependencies": {
     "@eslint/js": "^9.15.0",

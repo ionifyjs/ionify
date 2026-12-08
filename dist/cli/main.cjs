@@ -140,6 +140,16 @@ function normalizeStringArray(value) {
   const out = value.filter((item) => typeof item === "string" && item.length > 0);
   return out.length > 0 ? out : null;
 }
+function normalizeTsconfigPaths(value) {
+  if (!Array.isArray(value)) return null;
+  const out = [];
+  for (const item of value) {
+    if (!Array.isArray(item) || typeof item[0] !== "string" || !Array.isArray(item[1])) continue;
+    const targets = item[1].filter((target) => typeof target === "string");
+    if (targets.length > 0) out.push([item[0], targets]);
+  }
+  return out.length > 0 ? out : null;
+}
 function normalizeResolveAlias(alias) {
   if (!alias || typeof alias !== "object" || Array.isArray(alias)) return null;
   const entries = [];
@@ -186,6 +196,8 @@ function normalizeResolveOptions(resolveOptions) {
   const conditions = normalizeStringArray(resolveOptions.conditions);
   const mainFields = normalizeStringArray(resolveOptions.mainFields);
   if (alias) normalized.alias = alias;
+  const tsconfigPaths = normalizeTsconfigPaths(resolveOptions.tsconfigPaths);
+  if (tsconfigPaths) normalized.tsconfigPaths = tsconfigPaths;
   if (builtinFallback) normalized.builtinFallback = builtinFallback;
   if (runtimeGlobals) normalized.runtimeGlobals = runtimeGlobals;
   if (extensions) normalized.extensions = extensions;
@@ -387,6 +399,10 @@ var init_native_loader = __esm({
 // src/native/index.ts
 function getDepsOptimizerOutputVersion() {
   return nativeBinding?.depsOptimizerOutputVersion?.() ?? 0;
+}
+function getCompiledSourceExtensions() {
+  const extensions = nativeBinding?.compiledSourceExtensions?.();
+  return Array.isArray(extensions) ? extensions : null;
 }
 function shouldUseSwcOnly() {
   return (process.env.IONIFY_PARSER ?? "").toLowerCase() === "swc";
@@ -592,17 +608,104 @@ function resolveWorkspaceRoot(defaultRoot) {
 function isWsModuleId(value) {
   return typeof value === "string" && value.startsWith(WS_MODULE_PREFIX);
 }
+function dirStamp(dir) {
+  try {
+    return import_fs2.default.statSync(dir).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+function scanLinkRoutes(nodeModules, wsRoot) {
+  const stamps = [[nodeModules, dirStamp(nodeModules)]];
+  const routes = [];
+  const consider = (route) => {
+    try {
+      if (!import_fs2.default.lstatSync(route).isSymbolicLink()) return;
+      const target = realpathOrResolve(route);
+      if (target === wsRoot || target.startsWith(wsRoot + import_path2.default.sep)) return;
+      if (!import_fs2.default.statSync(target).isDirectory()) return;
+      routes.push([target, route]);
+    } catch {
+    }
+  };
+  let names = [];
+  try {
+    names = import_fs2.default.readdirSync(nodeModules).sort();
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    if (name.startsWith(".")) continue;
+    const entry = import_path2.default.join(nodeModules, name);
+    if (name.startsWith("@")) {
+      stamps.push([entry, dirStamp(entry)]);
+      let scoped = [];
+      try {
+        scoped = import_fs2.default.readdirSync(entry).sort();
+      } catch {
+        scoped = [];
+      }
+      for (const child of scoped) consider(import_path2.default.join(entry, child));
+      continue;
+    }
+    consider(entry);
+  }
+  return { stamps, routes };
+}
+function linkRouteScan(nodeModules, wsRoot) {
+  const hit = linkRouteScans.get(nodeModules);
+  if (hit && hit.stamps.every(([dir, stamp]) => dirStamp(dir) === stamp)) return hit;
+  const scan = scanLinkRoutes(nodeModules, wsRoot);
+  linkRouteScans.set(nodeModules, scan);
+  return scan;
+}
+function linkRouteSearchDirs(wsRoot) {
+  const dirs = [];
+  const raw = process.env.IONIFY_PROJECT_ROOT;
+  if (raw && import_path2.default.isAbsolute(raw)) {
+    let dir = realpathOrResolve(raw);
+    while (dir === wsRoot || dir.startsWith(wsRoot + import_path2.default.sep)) {
+      dirs.push(dir);
+      if (dir === wsRoot) break;
+      const parent = import_path2.default.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  if (!dirs.includes(wsRoot)) dirs.push(wsRoot);
+  return dirs;
+}
+function admittedLinkRoute(wsRoot, realFile) {
+  for (const dir of linkRouteSearchDirs(wsRoot)) {
+    const nodeModules = import_path2.default.join(dir, "node_modules");
+    const scan = linkRouteScan(nodeModules, wsRoot);
+    let best = null;
+    for (const pair of scan.routes) {
+      const target = pair[0];
+      if (realFile !== target && !realFile.startsWith(target + import_path2.default.sep)) continue;
+      if (!best || target.length > best[0].length) best = pair;
+    }
+    if (best) {
+      const candidate = import_path2.default.join(best[1], import_path2.default.relative(best[0], realFile));
+      if (realpathOrResolve(candidate) === realFile) return candidate;
+    }
+  }
+  return null;
+}
 function toWsModuleId(absPath, workspaceRoot) {
   if (!absPath || typeof absPath !== "string") return null;
   if (!import_path2.default.isAbsolute(absPath)) return null;
   const wsRoot = resolveWorkspaceRoot(workspaceRoot ?? null);
   const normalizedWs = workspaceRootRealpath(wsRoot);
-  const exists = import_fs2.default.existsSync(absPath);
-  const normalizedFile = exists ? realpathOrResolve(absPath) : import_path2.default.resolve(absPath);
+  const exists2 = import_fs2.default.existsSync(absPath);
+  const normalizedFile = exists2 ? realpathOrResolve(absPath) : import_path2.default.resolve(absPath);
+  let identityFile = normalizedFile;
   if (normalizedFile !== normalizedWs && !normalizedFile.startsWith(normalizedWs + import_path2.default.sep)) {
-    return null;
+    const route = exists2 ? admittedLinkRoute(normalizedWs, normalizedFile) : null;
+    if (!route) return null;
+    identityFile = route;
   }
-  const rel = import_path2.default.relative(normalizedWs, normalizedFile);
+  const rel = import_path2.default.relative(normalizedWs, identityFile);
   const relPosix = toPosixPath(rel);
   if (!isSafeRelPath(relPosix)) return null;
   return WS_MODULE_PREFIX + relPosix;
@@ -620,7 +723,7 @@ function fromWsModuleId(id, workspaceRoot) {
   }
   return joined;
 }
-var import_fs2, import_path2, WS_MODULE_PREFIX, workspaceRootRealpathMemo;
+var import_fs2, import_path2, WS_MODULE_PREFIX, workspaceRootRealpathMemo, linkRouteScans;
 var init_module_id = __esm({
   "src/core/module-id.ts"() {
     "use strict";
@@ -630,6 +733,7 @@ var init_module_id = __esm({
     init_css_ext();
     WS_MODULE_PREFIX = "ws://";
     workspaceRootRealpathMemo = /* @__PURE__ */ new Map();
+    linkRouteScans = /* @__PURE__ */ new Map();
   }
 });
 
@@ -2611,6 +2715,11 @@ function resolveWithAliases(specifier) {
 function configureResolverAliases(aliases, baseDir) {
   customAliasEntries = aliases ? buildAliasEntries(aliases, baseDir) : [];
 }
+function configureResolverContext(context) {
+  customAliasEntries = context.entries.filter((entry) => entry.source === "config").map((entry) => createAliasEntry(entry.pattern, entry.targets));
+  cachedTsconfigAliases = context.entries.filter((entry) => entry.source === "tsconfig").map((entry) => createAliasEntry(entry.pattern, entry.targets));
+  resolvePathCache.clear();
+}
 function resolveImport(specifier, importerAbs) {
   const cacheKey = `${importerAbs}\0${specifier}`;
   if (resolvePathCache.has(cacheKey)) {
@@ -4054,8 +4163,8 @@ function mapRealPathToProjectNodeModules(rootDir, absPath) {
   return null;
 }
 function isWithinRoots(filePath, roots) {
-  const exists = import_fs15.default.existsSync(filePath);
-  const normalizedFile = exists ? realpathOrResolve2(filePath) : import_path15.default.resolve(filePath);
+  const exists2 = import_fs15.default.existsSync(filePath);
+  const normalizedFile = exists2 ? realpathOrResolve2(filePath) : import_path15.default.resolve(filePath);
   for (const root of roots) {
     const normalizedRoot = realpathOrResolve2(root);
     if (normalizedFile === normalizedRoot) return true;
@@ -4398,8 +4507,8 @@ var init_pool = __esm({
 function fileStatIdentity(st) {
   return { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size };
 }
-function sameFileStatIdentity(recorded, st) {
-  return !!recorded && recorded.dev === st.dev && recorded.ino === st.ino && recorded.mtimeMs === st.mtimeMs && recorded.ctimeMs === st.ctimeMs && recorded.size === st.size;
+function sameFileStatIdentity(recorded2, st) {
+  return !!recorded2 && recorded2.dev === st.dev && recorded2.ino === st.ino && recorded2.mtimeMs === st.mtimeMs && recorded2.ctimeMs === st.ctimeMs && recorded2.size === st.size;
 }
 function statFile(filePath) {
   try {
@@ -4693,8 +4802,8 @@ function packageKey(dir) {
 }
 function tailwind3CapabilityAdmission(tailwindPackageDir) {
   const key = packageKey(tailwindPackageDir);
-  const cached = admissionByPackage.get(key);
-  if (cached) return cached;
+  const cached2 = admissionByPackage.get(key);
+  if (cached2) return cached2;
   const result = computeAdmission(key);
   admissionByPackage.set(key, result);
   return result;
@@ -4997,8 +5106,8 @@ function relistTailwindContentDirs(rootDir, patterns, recordedDirs, moved, membe
       }
       if (entry.isFile() && listedBy(dir, entry.name)) next.add(full);
     }
-    for (const recorded of recordedDirs) {
-      if (import_path19.default.dirname(recorded) === dir && recorded !== dir && !listedDirs.has(recorded)) return null;
+    for (const recorded2 of recordedDirs) {
+      if (import_path19.default.dirname(recorded2) === dir && recorded2 !== dir && !listedDirs.has(recorded2)) return null;
     }
   }
   return Array.from(next).sort();
@@ -5063,8 +5172,8 @@ function firstResolvablePath(req, candidates) {
 }
 function tailwindDemandOracle(rootDir, stateDir) {
   const key = `${import_path19.default.resolve(rootDir)}\0${import_path19.default.resolve(stateDir)}`;
-  const cached = oraclesByRoot.get(key);
-  if (cached !== void 0) return cached;
+  const cached2 = oraclesByRoot.get(key);
+  if (cached2 !== void 0) return cached2;
   let oracle = null;
   try {
     oracle = createOracle(import_path19.default.resolve(rootDir), import_path19.default.resolve(stateDir));
@@ -5929,6 +6038,54 @@ function cssConfigEffectIdentity(effect, tailwindCompiled) {
 function cssMetaTailwindCompiled(tailwindGraphContent) {
   return tailwindGraphContent?.tailwindCompiled === true || tailwindGraphContent?.enabled === true;
 }
+function postcssConfigRecordId(rootDir, configFile) {
+  if (typeof configFile !== "string" || configFile.length === 0) return null;
+  const abs = import_path22.default.resolve(configFile);
+  const rel = import_path22.default.relative(rootDir, abs).replace(/\\+/g, "/");
+  return rel && !rel.startsWith("../") ? rel : import_path22.default.basename(abs);
+}
+function preprocessedStylesheet(filePath) {
+  const ext = import_path22.default.extname(filePath.split("?")[0].split("#")[0]).toLowerCase();
+  return ext === ".scss" || ext === ".sass" || ext === ".less" || ext === ".styl" || ext === ".stylus";
+}
+function unloadedChainPipelineHashes(modulesOptions) {
+  const options = modulesOptions;
+  const moduleNormalizations = [null];
+  if (options) {
+    const localsConvention = typeof options.localsConvention === "string" ? options.localsConvention : null;
+    const scoped = options.generateScopedName;
+    const scopedForms = typeof scoped === "string" ? [scoped] : typeof scoped === "function" ? [{ callableSource: Function.prototype.toString.call(scoped) }, "function"] : [null];
+    for (const generateScopedName of scopedForms) moduleNormalizations.push({ localsConvention, generateScopedName });
+  }
+  const cacheKey = JSON.stringify(moduleNormalizations);
+  const cached2 = unloadedChainPipelineHashCache.get(cacheKey);
+  if (cached2) return cached2;
+  const hashes = /* @__PURE__ */ new Set();
+  for (const modules of [0, 1]) {
+    for (const normalized of modules ? moduleNormalizations : [null]) {
+      const payload = JSON.stringify({
+        schema: "ionify:css-pipeline:v1",
+        configFile: null,
+        configFileHash: null,
+        pluginNames: [],
+        options: { map: null },
+        modules,
+        modulesOptions: normalized
+      });
+      hashes.add(getCacheKey(payload));
+      hashes.add(import_crypto6.default.createHash("sha256").update(payload).digest("hex"));
+    }
+  }
+  unloadedChainPipelineHashCache.set(cacheKey, hashes);
+  return hashes;
+}
+function cssMetaConcealsUnloadedPostcssConfig(meta, filePath, modulesOptions, declaredConfig) {
+  if (typeof meta.postcssConfig === "string") return false;
+  if (declaredConfig() === null) return false;
+  if (meta.postcssConfig === null) return true;
+  if (preprocessedStylesheet(filePath)) return true;
+  return typeof meta.pipelineHash === "string" && unloadedChainPipelineHashes(modulesOptions).has(meta.pipelineHash);
+}
 function cssArtifactProofDeps(depsAbs, configInputs) {
   const owned = new Set(configInputs.map((file) => import_path22.default.resolve(file)));
   return Array.from(new Set(depsAbs.map((dep) => import_path22.default.resolve(dep)))).filter((dep) => !owned.has(dep));
@@ -5987,11 +6144,12 @@ function cssDirMembershipCurrent(depsProof) {
 function cssDepProofIsCurrent(depsProof) {
   return Array.isArray(depsProof) && depsProof.every((proof) => isCssCasDirProof(proof) ? cssDirProofCurrent(proof) : fileProofContentCurrent(proof));
 }
-var import_fs21, import_os2, import_path22, CSS_DIR_DEPENDENCY_MAX_FILES, CSS_DIR_DEPENDENCY_SKIP, POSTCSS_CONFIG_SEARCH_PLACES;
+var import_crypto6, import_fs21, import_os2, import_path22, CSS_DIR_DEPENDENCY_MAX_FILES, CSS_DIR_DEPENDENCY_SKIP, POSTCSS_CONFIG_SEARCH_PLACES, unloadedChainPipelineHashCache;
 var init_css_cas_proof = __esm({
   "src/core/css-cas-proof.ts"() {
     "use strict";
     init_cjs_shims();
+    import_crypto6 = __toESM(require("crypto"), 1);
     import_fs21 = __toESM(require("fs"), 1);
     import_os2 = __toESM(require("os"), 1);
     import_path22 = __toESM(require("path"), 1);
@@ -6020,6 +6178,222 @@ var init_css_cas_proof = __esm({
       "postcss.config.cjs",
       "postcss.config.mjs"
     ];
+    unloadedChainPipelineHashCache = /* @__PURE__ */ new Map();
+  }
+});
+
+// src/core/css-compiler-requirement.ts
+function importSpecifier2(params) {
+  const match = IMPORT_SPECIFIER_RE.exec(params);
+  const spec = match ? (match[1] ?? match[2] ?? match[3] ?? "").trim() : "";
+  return spec || null;
+}
+function namesTailwindPackage(spec) {
+  return spec === "tailwindcss" || spec.startsWith("tailwindcss/");
+}
+function tailwindCompilerInstalledFor(filePath) {
+  let req;
+  try {
+    req = (0, import_module7.createRequire)(import_path23.default.resolve(filePath));
+  } catch {
+    return false;
+  }
+  for (const name of ["tailwindcss", TAILWIND4_POSTCSS_PLUGIN]) {
+    for (const request of [`${name}/package.json`, name]) {
+      try {
+        req.resolve(request);
+        return true;
+      } catch {
+      }
+    }
+  }
+  return false;
+}
+function isFileBeside(filePath, spec) {
+  try {
+    return import_fs22.default.statSync(import_path23.default.resolve(import_path23.default.dirname(filePath), spec), { throwIfNoEntry: false })?.isFile() === true;
+  } catch {
+    return false;
+  }
+}
+function residualCompilerDirectives(css, filePath) {
+  if (!DIRECTIVE_GATE_RE.test(css)) return [];
+  let root;
+  try {
+    root = loadPostcss().parse(css, { from: filePath });
+  } catch {
+    return [];
+  }
+  const found = /* @__PURE__ */ new Set();
+  let tailwindInstalled = null;
+  root.walkAtRules((rule) => {
+    const name = rule.name.toLowerCase();
+    if (name === "tailwind") {
+      found.add(`@tailwind ${rule.params}`.trim());
+    } else if (name === "import") {
+      const spec = importSpecifier2(rule.params);
+      if (spec && namesTailwindPackage(spec) && !isFileBeside(filePath, spec)) found.add(`@import "${spec}"`);
+    } else if (name === "apply") {
+      const params = rule.params.trim().replace(/\s+/g, " ");
+      if (!params || params.startsWith("--")) return;
+      tailwindInstalled ??= tailwindCompilerInstalledFor(filePath);
+      if (!tailwindInstalled) return;
+      found.add(
+        `@apply ${params.length > APPLY_SHOWN_CHARS ? `${params.slice(0, APPLY_SHOWN_CHARS)}\u2026` : params}`
+      );
+    }
+  });
+  return Array.from(found);
+}
+function storedCssHoldsCompilerDirective(stored, filePath, readCss) {
+  if (!DIRECTIVE_GATE_RE.test(stored)) return false;
+  const css = readCss ? readCss() : stored;
+  if (css === null) return true;
+  return residualCompilerDirectives(css, filePath).length > 0;
+}
+function storedCssFileHoldsCompilerDirective(artifactFile, filePath) {
+  if (compiledArtifactFiles.has(artifactFile)) return false;
+  let css;
+  try {
+    css = import_fs22.default.readFileSync(artifactFile, "utf8");
+  } catch {
+    return true;
+  }
+  if (storedCssHoldsCompilerDirective(css, filePath)) return true;
+  compiledArtifactFiles.add(artifactFile);
+  return false;
+}
+function installedVersion(rootDir, packageName) {
+  try {
+    const req = (0, import_module7.createRequire)(import_path23.default.join(import_path23.default.resolve(rootDir), "package.json"));
+    const pkg = JSON.parse(import_fs22.default.readFileSync(req.resolve(`${packageName}/package.json`), "utf8"));
+    return typeof pkg?.version === "string" ? pkg.version : null;
+  } catch {
+    return null;
+  }
+}
+function declaresDependency(rootDir, packageName) {
+  try {
+    const pkg = JSON.parse(import_fs22.default.readFileSync(import_path23.default.join(import_path23.default.resolve(rootDir), "package.json"), "utf8"));
+    return [pkg?.dependencies, pkg?.devDependencies].some(
+      (deps) => deps && typeof deps === "object" && typeof deps[packageName] === "string"
+    );
+  } catch {
+    return false;
+  }
+}
+async function postcssConfigLoadFailure(rootDir) {
+  if (!postcssConfigDiscovery(rootDir).selected) return null;
+  try {
+    await loadPostcssLoadConfig()({}, rootDir);
+    return null;
+  } catch (error) {
+    return postcssConfigFailureText(error);
+  }
+}
+function postcssConfigFailureText(error) {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.split("\n").map((line) => line.trim()).filter((line) => line && line !== "Require stack:" && !line.startsWith("- ")).slice(0, 2).join(" ") || "unknown failure";
+}
+function postcssConfigUnloadableMessage(input) {
+  const rootDir = import_path23.default.resolve(input.rootDir);
+  const show = (file) => {
+    const relative = import_path23.default.relative(rootDir, file).replace(/\\/g, "/");
+    return relative && !relative.startsWith("../") ? relative : file;
+  };
+  return [
+    `[CSS] ${POSTCSS_CONFIG_UNLOADABLE}: ${show(input.configFile)} is the PostCSS config this project declares and it could not be loaded${input.filePath ? ` to compile ${show(input.filePath)}` : ""}: ${input.failure}`,
+    "fix: make the declared PostCSS config loadable (install the project's dependencies; every plugin it names must resolve from the project), then run again.",
+    "Ionify does not compile a stylesheet without the PostCSS config the project declares."
+  ].join("\n");
+}
+function shownDirectives(directives) {
+  const shown2 = directives.slice(0, SHOWN_DIRECTIVES).map((directive) => `\`${directive}\``).join(", ");
+  const more = directives.length - SHOWN_DIRECTIVES;
+  return more > 0 ? `${shown2} and ${more} more` : shown2;
+}
+function cssCompilerRequiredMessage(input) {
+  const rootDir = import_path23.default.resolve(input.rootDir);
+  const relative = import_path23.default.relative(rootDir, input.filePath).replace(/\\/g, "/");
+  const subject = relative && !relative.startsWith("../") ? relative : input.filePath;
+  const selected = postcssConfigDiscovery(rootDir).selected;
+  const plugin = tailwind4Compiler(rootDir);
+  const tailwind = installedVersion(rootDir, "tailwindcss");
+  const major = tailwind ? Number.parseInt(tailwind, 10) : null;
+  const lines = [
+    `[CSS] ${CSS_COMPILER_REQUIRED}: ${subject} needs the Tailwind compiler and nothing in the PostCSS chain compiled it: ${shownDirectives(input.directives)} is still in the output, where a browser cannot use it.`,
+    !selected ? "declared: no PostCSS config applies to this project." : input.configFailure ? `declared: ${import_path23.default.relative(rootDir, selected).replace(/\\/g, "/") || selected} applies and could not be loaded, so none of its plugins ran: ${input.configFailure}` : `declared: ${import_path23.default.relative(rootDir, selected).replace(/\\/g, "/") || selected} applies and does not run a Tailwind compiler on this stylesheet.`
+  ];
+  const installed = [
+    plugin ? `${TAILWIND4_POSTCSS_PLUGIN} ${plugin.version}` : null,
+    tailwind ? `tailwindcss ${tailwind}` : null
+  ].filter(Boolean);
+  lines.push(installed.length > 0 ? `installed: ${installed.join(", ")}.` : "installed: no Tailwind compiler.");
+  if (selected && input.configFailure) {
+    lines.push(
+      "fix: make the declared PostCSS config loadable (install the project's dependencies; every plugin it names must resolve from the project), then run again."
+    );
+  } else if (major !== null && major < 4) {
+    lines.push(`fix: declare the installed compiler in a PostCSS config at the project root, for example postcss.config.mjs: ${V3_CONFIG}`);
+  } else if (plugin) {
+    lines.push(`fix: declare the installed compiler in a PostCSS config at the project root, for example postcss.config.mjs: ${V4_CONFIG}`);
+  } else {
+    lines.push(
+      `fix: add ${tailwind ? "" : "tailwindcss and "}${TAILWIND4_POSTCSS_PLUGIN} to the project's devDependencies, install, then declare it in a PostCSS config at the project root, for example postcss.config.mjs: ${V4_CONFIG}`
+    );
+  }
+  if (declaresDependency(rootDir, "@tailwindcss/vite")) {
+    lines.push("@tailwindcss/vite is a Vite plugin and Ionify does not run it: use the PostCSS integration above.");
+  }
+  lines.push("Ionify does not install a compiler and does not run one the project does not declare.");
+  return lines.join("\n");
+}
+async function assertCssCompiled(input) {
+  const directives = residualCompilerDirectives(input.css, input.filePath);
+  if (directives.length === 0) return;
+  throw new CssCompilerRequiredError(
+    cssCompilerRequiredMessage({
+      filePath: input.filePath,
+      rootDir: input.rootDir,
+      directives,
+      configFailure: await postcssConfigLoadFailure(input.rootDir)
+    })
+  );
+}
+var import_fs22, import_path23, import_module7, CSS_COMPILER_REQUIRED, CssCompilerRequiredError, POSTCSS_CONFIG_UNLOADABLE, PostcssConfigUnloadableError, DIRECTIVE_GATE_RE, IMPORT_SPECIFIER_RE, APPLY_SHOWN_CHARS, compiledArtifactFiles, V4_CONFIG, V3_CONFIG, SHOWN_DIRECTIVES;
+var init_css_compiler_requirement = __esm({
+  "src/core/css-compiler-requirement.ts"() {
+    "use strict";
+    init_cjs_shims();
+    import_fs22 = __toESM(require("fs"), 1);
+    import_path23 = __toESM(require("path"), 1);
+    import_module7 = require("module");
+    init_css_cas_proof();
+    init_tailwind4_sources();
+    init_first_use();
+    CSS_COMPILER_REQUIRED = "IONIFY_CSS_COMPILER_REQUIRED";
+    CssCompilerRequiredError = class extends Error {
+      code = CSS_COMPILER_REQUIRED;
+      constructor(message) {
+        super(message);
+        this.name = "CssCompilerRequiredError";
+      }
+    };
+    POSTCSS_CONFIG_UNLOADABLE = "IONIFY_POSTCSS_CONFIG_UNLOADABLE";
+    PostcssConfigUnloadableError = class extends Error {
+      code = POSTCSS_CONFIG_UNLOADABLE;
+      constructor(message) {
+        super(message);
+        this.name = "PostcssConfigUnloadableError";
+      }
+    };
+    DIRECTIVE_GATE_RE = /@tailwind\b|@import\b[^;{}]*\btailwindcss\b|@apply\b/i;
+    IMPORT_SPECIFIER_RE = /^\s*(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s)"']+))/;
+    APPLY_SHOWN_CHARS = 60;
+    compiledArtifactFiles = /* @__PURE__ */ new Set();
+    V4_CONFIG = `export default { plugins: { "${TAILWIND4_POSTCSS_PLUGIN}": {} } }`;
+    V3_CONFIG = "export default { plugins: { tailwindcss: {} } }";
+    SHOWN_DIRECTIVES = 5;
   }
 });
 
@@ -6030,7 +6404,7 @@ function statIdentityKey(stat) {
 function readSourceContent(filePath) {
   let stat;
   try {
-    stat = import_fs22.default.statSync(filePath);
+    stat = import_fs23.default.statSync(filePath);
   } catch {
     statKeyedContentHashes.delete(filePath);
     return null;
@@ -6044,7 +6418,7 @@ function readSourceContent(filePath) {
   if (memo && memo.statKey === statKey) return { contentHash: memo.contentHash, raw: null };
   let raw;
   try {
-    raw = import_fs22.default.readFileSync(filePath);
+    raw = import_fs23.default.readFileSync(filePath);
   } catch {
     statKeyedContentHashes.delete(filePath);
     return null;
@@ -6070,12 +6444,12 @@ function isCssDemandSourceFile(filePath) {
   return clean.endsWith(".js") || clean.endsWith(".jsx") || clean.endsWith(".ts") || clean.endsWith(".tsx") || clean.endsWith(".mdx") || clean.endsWith(".html");
 }
 function cssDemandRoot(rootDir) {
-  return import_path23.default.join(process.env.IONIFY_STATE_DIR || import_path23.default.join(rootDir, ".ionify"), "css-demand");
+  return import_path24.default.join(process.env.IONIFY_STATE_DIR || import_path24.default.join(rootDir, ".ionify"), "css-demand");
 }
 function canonicalPath(filePath) {
-  const abs = import_path23.default.resolve(filePath);
+  const abs = import_path24.default.resolve(filePath);
   try {
-    return import_fs22.default.realpathSync.native(abs);
+    return import_fs23.default.realpathSync.native(abs);
   } catch {
     return abs;
   }
@@ -6084,17 +6458,17 @@ function sourceFactPath(rootDir, filePath, contentHash, recipe) {
   const key = getCacheKey(
     `css-demand-source:v${CSS_CLASS_EXTRACTOR_VERSION}:${recipe}:${canonicalPath(filePath)}:${contentHash}`
   );
-  return import_path23.default.join(cssDemandRoot(rootDir), "sources", `${key}.json`);
+  return import_path24.default.join(cssDemandRoot(rootDir), "sources", `${key}.json`);
 }
 function demandRecipe(rootDir) {
-  return tailwindDemandOracle(rootDir, import_path23.default.dirname(cssDemandRoot(rootDir)))?.recipe ?? CONSERVATIVE_DEMAND_RECIPE;
+  return tailwindDemandOracle(rootDir, import_path24.default.dirname(cssDemandRoot(rootDir)))?.recipe ?? CONSERVATIVE_DEMAND_RECIPE;
 }
 function inDemandPass(rootDir, run) {
   const outermost = demandPassDepth === 0;
   if (outermost) pendingFactWrites = /* @__PURE__ */ new Map();
   demandPassDepth += 1;
   try {
-    return withTailwindDemandPass(rootDir, import_path23.default.dirname(cssDemandRoot(rootDir)), () => run());
+    return withTailwindDemandPass(rootDir, import_path24.default.dirname(cssDemandRoot(rootDir)), () => run());
   } finally {
     demandPassDepth -= 1;
     if (outermost) flushPendingFactWrites();
@@ -6106,7 +6480,7 @@ function persistSourceFact(diskPath, fact) {
     return;
   }
   try {
-    import_fs22.default.mkdirSync(import_path23.default.dirname(diskPath), { recursive: true });
+    import_fs23.default.mkdirSync(import_path24.default.dirname(diskPath), { recursive: true });
     writeJsonInto(diskPath, fact, serializeFactJson);
   } catch {
   }
@@ -6118,9 +6492,9 @@ function flushPendingFactWrites() {
   const dirs = /* @__PURE__ */ new Set();
   for (const [diskPath, fact] of pending) {
     try {
-      const dir = import_path23.default.dirname(diskPath);
+      const dir = import_path24.default.dirname(diskPath);
       if (!dirs.has(dir)) {
-        import_fs22.default.mkdirSync(dir, { recursive: true });
+        import_fs23.default.mkdirSync(dir, { recursive: true });
         dirs.add(dir);
       }
       writeJsonInto(diskPath, fact, serializeFactJson);
@@ -6150,23 +6524,23 @@ function sortedCandidates(found) {
 }
 function proofPath(rootDir, cssFile, cssHash, pipelineHash) {
   const key = getCacheKey(`css-demand-proof:v${CSS_DEMAND_PROOF_VERSION}:${canonicalPath(cssFile)}:${cssHash}:${pipelineHash}`);
-  return import_path23.default.join(cssDemandRoot(rootDir), "proofs", `${key}.json`);
+  return import_path24.default.join(cssDemandRoot(rootDir), "proofs", `${key}.json`);
 }
 function readJson2(filePath) {
   try {
-    return JSON.parse(import_fs22.default.readFileSync(filePath, "utf8"));
+    return JSON.parse(import_fs23.default.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 function writeJson(filePath, value) {
-  import_fs22.default.mkdirSync(import_path23.default.dirname(filePath), { recursive: true });
+  import_fs23.default.mkdirSync(import_path24.default.dirname(filePath), { recursive: true });
   writeJsonInto(filePath, value);
 }
 function writeJsonInto(filePath, value, serialize = serializeJson) {
   const tmp = `${filePath}.${process.pid}.${import_worker_threads3.threadId}.${Date.now()}.tmp`;
-  import_fs22.default.writeFileSync(tmp, serialize(value), "utf8");
-  import_fs22.default.renameSync(tmp, filePath);
+  import_fs23.default.writeFileSync(tmp, serialize(value), "utf8");
+  import_fs23.default.renameSync(tmp, filePath);
 }
 function serializeJson(value) {
   return `${JSON.stringify(value, null, 2)}
@@ -6236,7 +6610,7 @@ function loadOrExtractSourceFact(rootDir, filePath, profile, retried = false, pr
   if (!content) return null;
   const contentHash = content.contentHash;
   const canonical = canonicalPath(filePath);
-  const oracle = tailwindDemandOracle(rootDir, import_path23.default.dirname(cssDemandRoot(rootDir)));
+  const oracle = tailwindDemandOracle(rootDir, import_path24.default.dirname(cssDemandRoot(rootDir)));
   const recipe = oracle?.recipe ?? CONSERVATIVE_DEMAND_RECIPE;
   const cacheKey = `${canonical}:${contentHash}:${recipe}`;
   const memory = inMemorySourceFacts.get(cacheKey);
@@ -6256,7 +6630,7 @@ function loadOrExtractSourceFact(rootDir, filePath, profile, retried = false, pr
   let raw = content.raw;
   if (!raw) {
     try {
-      raw = import_fs22.default.readFileSync(filePath);
+      raw = import_fs23.default.readFileSync(filePath);
     } catch {
       return null;
     }
@@ -6380,7 +6754,7 @@ function registerCssDemandGraphSourceFilesInPass(rootDir, files, options) {
     const persistedPaths = persisted?.version === 3 && persisted.extractorVersion === CSS_CLASS_EXTRACTOR_VERSION && persisted.recipe === demandRecipe(rootDir) ? Object.keys(persisted.entries) : [];
     if (persistedPaths.length > 0) {
       const canonicalRoot = canonicalPath(rootDir);
-      const stableFiles = persistedPaths.sort().map((relative) => import_path23.default.join(canonicalRoot, relative));
+      const stableFiles = persistedPaths.sort().map((relative) => import_path24.default.join(canonicalRoot, relative));
       graphSourceFilesByRoot.set(canonicalRoot, stableFiles);
       return stableFiles;
     }
@@ -6392,10 +6766,10 @@ function registerCssDemandGraphSourceFilesInPass(rootDir, files, options) {
 }
 function resolveCssImport(fromFile, specifier) {
   if (/^(?:[a-z]+:)?\/\//i.test(specifier) || specifier.startsWith("data:")) return null;
-  const relative = specifier.startsWith(".") || specifier.startsWith("/") ? import_path23.default.resolve(import_path23.default.dirname(fromFile), specifier) : null;
-  if (relative) return import_fs22.default.existsSync(relative) ? relative : null;
+  const relative = specifier.startsWith(".") || specifier.startsWith("/") ? import_path24.default.resolve(import_path24.default.dirname(fromFile), specifier) : null;
+  if (relative) return import_fs23.default.existsSync(relative) ? relative : null;
   try {
-    return (0, import_module7.createRequire)(fromFile).resolve(specifier);
+    return (0, import_module8.createRequire)(fromFile).resolve(specifier);
   } catch {
     return null;
   }
@@ -6403,14 +6777,14 @@ function resolveCssImport(fromFile, specifier) {
 function registerCssDemandStylesheets(rootDir, cssFiles) {
   const names = /* @__PURE__ */ new Set();
   const seen = /* @__PURE__ */ new Set();
-  const queue = cssFiles.map((file) => import_path23.default.resolve(file));
+  const queue = cssFiles.map((file) => import_path24.default.resolve(file));
   while (queue.length > 0 && seen.size < 500) {
     const file = queue.shift();
     if (seen.has(file)) continue;
     seen.add(file);
     let text;
     try {
-      text = import_fs22.default.readFileSync(file, "utf8");
+      text = import_fs23.default.readFileSync(file, "utf8");
     } catch {
       continue;
     }
@@ -6442,7 +6816,7 @@ function contentDirsCurrent(dirs) {
   for (const [dir, key] of Object.entries(dirs)) {
     let stat;
     try {
-      stat = import_fs22.default.statSync(dir, { throwIfNoEntry: false });
+      stat = import_fs23.default.statSync(dir, { throwIfNoEntry: false });
     } catch {
       return false;
     }
@@ -6452,7 +6826,7 @@ function contentDirsCurrent(dirs) {
 }
 function fileExists(file) {
   try {
-    return import_fs22.default.statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+    return import_fs23.default.statSync(file, { throwIfNoEntry: false })?.isFile() === true;
   } catch {
     return false;
   }
@@ -6569,7 +6943,7 @@ function contentIdentities(dirs) {
   for (const dir of new Set(dirs)) {
     let stat;
     try {
-      stat = import_fs22.default.statSync(dir, { throwIfNoEntry: false });
+      stat = import_fs23.default.statSync(dir, { throwIfNoEntry: false });
     } catch {
       return null;
     }
@@ -6586,16 +6960,16 @@ function contentIdentitiesCurrent(identities) {
   if (!contentDirsCurrent(identities.dirs)) return false;
   for (const dir of identities.absentDirs) {
     try {
-      if (import_fs22.default.statSync(dir, { throwIfNoEntry: false }) !== void 0) return false;
+      if (import_fs23.default.statSync(dir, { throwIfNoEntry: false }) !== void 0) return false;
     } catch {
       return false;
     }
   }
   return true;
 }
-function sameDirectorySet(listed, recorded) {
+function sameDirectorySet(listed, recorded2) {
   const left = new Set(listed);
-  const right = new Set(recorded);
+  const right = new Set(recorded2);
   return left.size === right.size && Array.from(right).every((dir) => left.has(dir));
 }
 function confirmContentListing(rootDir, patterns, dirs, statics, guessed = false) {
@@ -6625,7 +6999,7 @@ function registerCssDemandContentSet(rootDir) {
   return inDemandPass(rootDir, () => registerCssDemandContentSetInPass(rootDir));
 }
 function registerCssDemandContentSetInPass(rootDir) {
-  const stateDir = import_path23.default.dirname(cssDemandRoot(rootDir));
+  const stateDir = import_path24.default.dirname(cssDemandRoot(rootDir));
   const oracle = tailwindDemandOracle(rootDir, stateDir);
   if (!oracle) return null;
   const recipe = oracle.recipe;
@@ -6666,7 +7040,7 @@ function registerCssDemandContentSetInPass(rootDir) {
   return membership.files.slice();
 }
 function cssDemandContentProof(stateDir, stamp, observations) {
-  const index = readJson2(import_path23.default.join(stateDir, "css-demand", "graph-stamp.v2.json"));
+  const index = readJson2(import_path24.default.join(stateDir, "css-demand", "graph-stamp.v2.json"));
   if (!index || index.version !== 3 || index.stamp !== stamp) return { proven: false, reason: "stamp", movedMembers: [] };
   if (!index.content) return { proven: true };
   const observed = {};
@@ -6676,13 +7050,13 @@ function cssDemandContentProof(stateDir, stamp, observations) {
   const movedMembers = [];
   const restated = {};
   for (const [relative, entry] of Object.entries(index.entries)) {
-    const abs = import_path23.default.join(index.content.root, relative);
+    const abs = import_path24.default.join(index.content.root, relative);
     let stat;
     if (observations) {
       stat = observePath(observations, abs) ?? void 0;
     } else {
       try {
-        stat = import_fs22.default.statSync(abs, { throwIfNoEntry: false });
+        stat = import_fs23.default.statSync(abs, { throwIfNoEntry: false });
       } catch {
         stat = void 0;
       }
@@ -6704,13 +7078,13 @@ function cssDemandContentProof(stateDir, stamp, observations) {
 }
 function memberContentHash(file) {
   try {
-    return getCacheKey(import_fs22.default.readFileSync(file));
+    return getCacheKey(import_fs23.default.readFileSync(file));
   } catch {
     return null;
   }
 }
 function recordRestoredContentIdentities(stateDir, index, fresh, restated) {
-  const indexPath = import_path23.default.join(stateDir, "css-demand", "graph-stamp.v2.json");
+  const indexPath = import_path24.default.join(stateDir, "css-demand", "graph-stamp.v2.json");
   try {
     const current = readJson2(indexPath);
     if (!current || current.version !== 3 || current.stamp !== index.stamp || !current.content) return;
@@ -6737,7 +7111,7 @@ function cssDemandBearingFiles(rootDir, files) {
   return inDemandPass(rootDir, () => cssDemandBearingFilesInPass(rootDir, files));
 }
 function cssDemandBearingFilesInPass(rootDir, files) {
-  const stateDir = import_path23.default.dirname(cssDemandRoot(rootDir));
+  const stateDir = import_path24.default.dirname(cssDemandRoot(rootDir));
   const oracle = tailwindDemandOracle(rootDir, stateDir);
   if (!oracle) {
     return {
@@ -6787,9 +7161,9 @@ function cssDemandVirtualContent(rootDir, narrowing) {
     const body = JSON.stringify(Array.from(tokens).sort());
     const hash = getCacheKey(`css-demand-virtual:v1
 ${body}`);
-    const file = import_path23.default.join(cssDemandRoot(rootDir), "virtual", `${hash}.json`);
+    const file = import_path24.default.join(cssDemandRoot(rootDir), "virtual", `${hash}.json`);
     try {
-      if (!import_fs22.default.existsSync(file)) writeJson(file, { version: 1, hash, body });
+      if (!import_fs23.default.existsSync(file)) writeJson(file, { version: 1, hash, body });
     } catch {
       return null;
     }
@@ -6807,7 +7181,7 @@ function getCssDemandGraphSourceFiles(rootDir) {
   return graphSourceFilesByRoot.get(canonicalPath(rootDir))?.slice() ?? [];
 }
 function graphStampIndexPath(rootDir) {
-  return import_path23.default.join(cssDemandRoot(rootDir), "graph-stamp.v2.json");
+  return import_path24.default.join(cssDemandRoot(rootDir), "graph-stamp.v2.json");
 }
 function computePersistedStableTopologyStamp(rootDir, changedFiles, persisted) {
   const rootCanonical = canonicalPath(rootDir);
@@ -6833,10 +7207,10 @@ ${previousDemandEntries.join("\n")}`
     if (observed.fresh) content = { ...persisted.content, dirs: observed.fresh.dirs, absentDirs: observed.fresh.absentDirs };
     const statChanged = [];
     for (const [relative, entry] of Object.entries(previousEntries)) {
-      const file = import_path23.default.join(rootCanonical, relative);
+      const file = import_path24.default.join(rootCanonical, relative);
       let stat;
       try {
-        stat = import_fs22.default.statSync(file, { throwIfNoEntry: false });
+        stat = import_fs23.default.statSync(file, { throwIfNoEntry: false });
       } catch {
         return null;
       }
@@ -6851,14 +7225,14 @@ ${previousDemandEntries.join("\n")}`
   const statRefreshed = /* @__PURE__ */ new Map();
   for (const changedFile of candidates) {
     const canonical = canonicalPath(changedFile);
-    const rel = import_path23.default.relative(rootCanonical, canonical).split(import_path23.default.sep).join("/");
+    const rel = import_path24.default.relative(rootCanonical, canonical).split(import_path24.default.sep).join("/");
     if (rel.startsWith("../")) return null;
     if (!previousEntries[rel]) {
       continue;
     }
     let stat;
     try {
-      stat = import_fs22.default.statSync(canonical);
+      stat = import_fs23.default.statSync(canonical);
     } catch {
       return null;
     }
@@ -6960,10 +7334,10 @@ ${previousDemandEntries.join("\n")}`) : null;
   const nextEntries = {};
   const entries = [];
   for (const file of files) {
-    const rel = import_path23.default.relative(rootCanonical, file).split(import_path23.default.sep).join("/");
+    const rel = import_path24.default.relative(rootCanonical, file).split(import_path24.default.sep).join("/");
     let stat;
     try {
-      stat = import_fs22.default.statSync(file);
+      stat = import_fs23.default.statSync(file);
     } catch {
       continue;
     }
@@ -7015,22 +7389,22 @@ function cssDemandWorkerCount(requested) {
 }
 function cssDemandWorkerEntry() {
   const here = (0, import_url4.fileURLToPath)(importMetaUrl);
-  const dir = import_path23.default.dirname(here);
+  const dir = import_path24.default.dirname(here);
   for (const candidate of [
-    import_path23.default.join(dir, "css-demand-worker.js"),
-    import_path23.default.join(dir, "..", "css-demand-worker.js")
+    import_path24.default.join(dir, "css-demand-worker.js"),
+    import_path24.default.join(dir, "..", "css-demand-worker.js")
   ]) {
-    if (import_fs22.default.existsSync(candidate)) return candidate;
+    if (import_fs23.default.existsSync(candidate)) return candidate;
   }
-  const source = import_path23.default.join(dir, "css-demand-worker.ts");
-  if (!here.endsWith(".ts") || !import_fs22.default.existsSync(source)) return null;
+  const source = import_path24.default.join(dir, "css-demand-worker.ts");
+  if (!here.endsWith(".ts") || !import_fs23.default.existsSync(source)) return null;
   let tsLoader;
   try {
     tsLoader = import_meta2.resolve("tsx/esm/api");
   } catch {
     return null;
   }
-  const tsconfig = import_path23.default.resolve(dir, "..", "..", "..", "tsconfig.json");
+  const tsconfig = import_path24.default.resolve(dir, "..", "..", "..", "tsconfig.json");
   const bootstrap = [
     `import { register } from ${JSON.stringify(tsLoader)};`,
     `register({ tsconfig: ${JSON.stringify(tsconfig)} });`,
@@ -7045,19 +7419,19 @@ function chunked(items, size) {
 }
 function startCssDemandColdPrefetch(rootDir, ionifyDir) {
   if (coldPrefetch) return { started: false, reason: "already-running" };
-  const stateDir = import_path23.default.dirname(cssDemandRoot(rootDir));
-  if (import_fs22.default.existsSync(cssDemandRoot(rootDir))) return { started: false, reason: "cssa-state" };
-  if (import_fs22.default.existsSync(import_path23.default.join(stateDir, CONFIG_EFFECTS_STATE_ENTRY))) return { started: false, reason: "config-effects-state" };
-  if (import_fs22.default.existsSync(import_path23.default.join(ionifyDir, "production-publication"))) return { started: false, reason: "publication-state" };
+  const stateDir = import_path24.default.dirname(cssDemandRoot(rootDir));
+  if (import_fs23.default.existsSync(cssDemandRoot(rootDir))) return { started: false, reason: "cssa-state" };
+  if (import_fs23.default.existsSync(import_path24.default.join(stateDir, CONFIG_EFFECTS_STATE_ENTRY))) return { started: false, reason: "config-effects-state" };
+  if (import_fs23.default.existsSync(import_path24.default.join(ionifyDir, "production-publication"))) return { started: false, reason: "publication-state" };
   try {
-    const req = (0, import_module7.createRequire)(import_path23.default.join(rootDir, "package.json"));
-    const version = String(JSON.parse(import_fs22.default.readFileSync(req.resolve("tailwindcss/package.json"), "utf8")).version ?? "");
+    const req = (0, import_module8.createRequire)(import_path24.default.join(rootDir, "package.json"));
+    const version = String(JSON.parse(import_fs23.default.readFileSync(req.resolve("tailwindcss/package.json"), "utf8")).version ?? "");
     if (!version.startsWith("3.")) return { started: false, reason: `tailwind-${version.split(".")[0] || "unknown"}` };
   } catch {
     return { started: false, reason: "no-tailwind" };
   }
   const configNames = ["js", "cjs", "mjs", "ts", "cts", "mts"];
-  if (!configNames.some((ext) => import_fs22.default.existsSync(import_path23.default.join(rootDir, `tailwind.config.${ext}`)))) {
+  if (!configNames.some((ext) => import_fs23.default.existsSync(import_path24.default.join(rootDir, `tailwind.config.${ext}`)))) {
     return { started: false, reason: "no-tailwind-config" };
   }
   const postcssConfig = [
@@ -7066,10 +7440,10 @@ function startCssDemandColdPrefetch(rootDir, ionifyDir) {
     ".postcssrc.json",
     ".postcssrc.js",
     ".postcssrc.cjs"
-  ].map((name) => import_path23.default.join(rootDir, name)).find((file) => import_fs22.default.existsSync(file));
+  ].map((name) => import_path24.default.join(rootDir, name)).find((file) => import_fs23.default.existsSync(file));
   let namesTailwind = false;
   try {
-    namesTailwind = postcssConfig !== void 0 && /(^|[^@\w/-])tailwindcss\b/.test(import_fs22.default.readFileSync(postcssConfig, "utf8"));
+    namesTailwind = postcssConfig !== void 0 && /(^|[^@\w/-])tailwindcss\b/.test(import_fs23.default.readFileSync(postcssConfig, "utf8"));
   } catch {
     namesTailwind = false;
   }
@@ -7121,15 +7495,15 @@ async function settleCssDemandColdPrefetch(maxWaitMs = CSS_DEMAND_COLD_PREFETCH_
   return { outcome, files, ms: Math.round(now - running.started), waitMs: Math.round(now - waitStart) };
 }
 function discardColdPrefetchState(stateDir) {
-  for (const dir of [import_path23.default.join(stateDir, "css-demand"), import_path23.default.join(stateDir, CONFIG_EFFECTS_STATE_ENTRY)]) {
+  for (const dir of [import_path24.default.join(stateDir, "css-demand"), import_path24.default.join(stateDir, CONFIG_EFFECTS_STATE_ENTRY)]) {
     try {
-      import_fs22.default.rmSync(dir, { recursive: true, force: true });
+      import_fs23.default.rmSync(dir, { recursive: true, force: true });
     } catch {
     }
   }
 }
 function discardCssDemandColdPrefetchState(rootDir) {
-  discardColdPrefetchState(import_path23.default.dirname(cssDemandRoot(rootDir)));
+  discardColdPrefetchState(import_path24.default.dirname(cssDemandRoot(rootDir)));
 }
 async function cancelCssDemandColdPrefetch() {
   const running = coldPrefetch;
@@ -7139,10 +7513,10 @@ async function cancelCssDemandColdPrefetch() {
   discardColdPrefetchState(running.stateDir);
 }
 async function writeFactFilesAsync(writes) {
-  const dirs = new Set(writes.map(([diskPath]) => import_path23.default.dirname(diskPath)));
+  const dirs = new Set(writes.map(([diskPath]) => import_path24.default.dirname(diskPath)));
   for (const dir of dirs) {
     try {
-      await import_fs22.default.promises.mkdir(dir, { recursive: true });
+      await import_fs23.default.promises.mkdir(dir, { recursive: true });
     } catch {
     }
   }
@@ -7152,8 +7526,8 @@ async function writeFactFilesAsync(writes) {
       const [diskPath, fact] = writes[next++];
       const tmp = `${diskPath}.${process.pid}.${import_worker_threads3.threadId}.${next}.tmp`;
       try {
-        await import_fs22.default.promises.writeFile(tmp, serializeFactJson(fact), "utf8");
-        await import_fs22.default.promises.rename(tmp, diskPath);
+        await import_fs23.default.promises.writeFile(tmp, serializeFactJson(fact), "utf8");
+        await import_fs23.default.promises.rename(tmp, diskPath);
       } catch {
       }
     }
@@ -7186,7 +7560,7 @@ async function extractCssDemandSourceFactsParallel(rootDir, files, options) {
   if (workerCount <= 1) return done("workers=1");
   const entry = cssDemandWorkerEntry();
   if (!entry) return done("worker-module-unavailable");
-  const stateDir = import_path23.default.dirname(cssDemandRoot(rootDir));
+  const stateDir = import_path24.default.dirname(cssDemandRoot(rootDir));
   const writes = [];
   const outcome = await withTailwindDemandPassAsync(rootDir, stateDir, async (oracle, recipe) => {
     writes.length = 0;
@@ -7199,13 +7573,13 @@ async function extractCssDemandSourceFactsParallel(rootDir, files, options) {
       if (!isCssDemandSourceFile(file) && !contentSetMembers.has(file)) continue;
       let stat;
       try {
-        stat = import_fs22.default.statSync(file);
+        stat = import_fs23.default.statSync(file);
       } catch {
         continue;
       }
       if (!stat.isFile()) continue;
       const statKey = statIdentityKey(stat);
-      const rel = import_path23.default.relative(rootCanonical, file).split(import_path23.default.sep).join("/");
+      const rel = import_path24.default.relative(rootCanonical, file).split(import_path24.default.sep).join("/");
       if (indexed[rel]?.statKey === statKey) continue;
       const memo = statKeyedContentHashes.get(file);
       if (memo?.statKey === statKey && inMemorySourceFacts.has(`${canonicalPath(file)}:${memo.contentHash}:${recipe}`)) {
@@ -7280,15 +7654,15 @@ async function extractCssDemandSourceFactsParallel(rootDir, files, options) {
   }
   return done(outcome);
 }
-var import_fs22, import_os3, import_path23, import_module7, import_url4, import_worker_threads3, import_meta2, CSS_DEMAND_PROOF_VERSION, CSS_CLASS_EXTRACTOR_VERSION, CONSERVATIVE_DEMAND_RECIPE, EMPTY_PROFILE, inMemorySourceFacts, graphSourceFilesByRoot, statKeyedContentHashes, demandPassDepth, pendingFactWrites, classificationReuses, sourceFactsExtracted, stylesheetClassesByRoot, CSS_CLASS_SELECTOR, CSS_IMPORT, contentSetMembers, pendingContentMembership, zeroContentProofCounters, contentProofCounters, contentListingCounters, contentListingTotals, contentTransaction, UNCONFIRMED_CONTENT_DIR, contentConfirmListings, contentConfirmListingsTotal, CSS_DEMAND_VIRTUAL_EXTENSION, CSS_DEMAND_PARALLEL_MIN_FILES, CSS_DEMAND_WORKER_FILE_BATCH, CSS_DEMAND_WORKER_CANDIDATE_BATCH, CssDemandWorkerSet, CSS_DEMAND_COLD_PREFETCH_MAX_WAIT_MS, coldPrefetch, pendingFactWriteJobs;
+var import_fs23, import_os3, import_path24, import_module8, import_url4, import_worker_threads3, import_meta2, CSS_DEMAND_PROOF_VERSION, CSS_CLASS_EXTRACTOR_VERSION, CONSERVATIVE_DEMAND_RECIPE, EMPTY_PROFILE, inMemorySourceFacts, graphSourceFilesByRoot, statKeyedContentHashes, demandPassDepth, pendingFactWrites, classificationReuses, sourceFactsExtracted, stylesheetClassesByRoot, CSS_CLASS_SELECTOR, CSS_IMPORT, contentSetMembers, pendingContentMembership, zeroContentProofCounters, contentProofCounters, contentListingCounters, contentListingTotals, contentTransaction, UNCONFIRMED_CONTENT_DIR, contentConfirmListings, contentConfirmListingsTotal, CSS_DEMAND_VIRTUAL_EXTENSION, CSS_DEMAND_PARALLEL_MIN_FILES, CSS_DEMAND_WORKER_FILE_BATCH, CSS_DEMAND_WORKER_CANDIDATE_BATCH, CssDemandWorkerSet, CSS_DEMAND_COLD_PREFETCH_MAX_WAIT_MS, coldPrefetch, pendingFactWriteJobs;
 var init_css_demand = __esm({
   "src/core/loaders/css-demand.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs22 = __toESM(require("fs"), 1);
+    import_fs23 = __toESM(require("fs"), 1);
     import_os3 = __toESM(require("os"), 1);
-    import_path23 = __toESM(require("path"), 1);
-    import_module7 = require("module");
+    import_path24 = __toESM(require("path"), 1);
+    import_module8 = require("module");
     import_url4 = require("url");
     import_worker_threads3 = require("worker_threads");
     init_cache();
@@ -7414,7 +7788,7 @@ var init_css_demand = __esm({
 
 // src/core/loaders/css.ts
 function detectPreprocessorLang(filePath) {
-  const ext = import_path24.default.extname(filePath.split("?")[0].split("#")[0]).toLowerCase();
+  const ext = import_path25.default.extname(filePath.split("?")[0].split("#")[0]).toLowerCase();
   if (ext === ".scss") return "scss";
   if (ext === ".sass") return "sass";
   if (ext === ".less") return "less";
@@ -7422,16 +7796,16 @@ function detectPreprocessorLang(filePath) {
   return null;
 }
 function loadProjectPreprocessor(name, rootDir, fromFile) {
-  for (const base of [fromFile, import_path24.default.join(rootDir, "package.json")]) {
+  for (const base of [fromFile, import_path25.default.join(rootDir, "package.json")]) {
     try {
-      const req = (0, import_module8.createRequire)(base);
+      const req = (0, import_module9.createRequire)(base);
       req.resolve(name);
       return req(name);
     } catch {
     }
   }
   try {
-    return (0, import_module8.createRequire)(__filename ?? fromFile)(name);
+    return (0, import_module9.createRequire)(__filename ?? fromFile)(name);
   } catch {
     return null;
   }
@@ -7442,14 +7816,14 @@ async function runPreprocessor(code, filePath, rootDir, lang, options) {
     const sass = loadProjectPreprocessor("sass", rootDir, filePath);
     if (!sass) {
       throw new Error(
-        `[ionify:css] "${import_path24.default.basename(filePath)}" requires the "sass" package \u2014 install it in your project: pnpm add -D sass`
+        `[ionify:css] "${import_path25.default.basename(filePath)}" requires the "sass" package \u2014 install it in your project: pnpm add -D sass`
       );
     }
     const langOpts = options?.[lang] ?? options?.scss ?? {};
     const result = sass.compileString(code, {
       syntax: lang === "sass" ? "indented" : "scss",
       url: (0, import_url5.pathToFileURL)(filePath),
-      loadPaths: [import_path24.default.dirname(filePath), rootDir, import_path24.default.join(rootDir, "node_modules")],
+      loadPaths: [import_path25.default.dirname(filePath), rootDir, import_path25.default.join(rootDir, "node_modules")],
       ...langOpts
     });
     for (const u of result.loadedUrls ?? []) {
@@ -7465,13 +7839,13 @@ async function runPreprocessor(code, filePath, rootDir, lang, options) {
     const less = loadProjectPreprocessor("less", rootDir, filePath);
     if (!less) {
       throw new Error(
-        `[ionify:css] "${import_path24.default.basename(filePath)}" requires the "less" package \u2014 install it in your project: pnpm add -D less`
+        `[ionify:css] "${import_path25.default.basename(filePath)}" requires the "less" package \u2014 install it in your project: pnpm add -D less`
       );
     }
     const langOpts = options?.less ?? {};
     const result = await less.render(code, {
       filename: filePath,
-      paths: [import_path24.default.dirname(filePath), rootDir],
+      paths: [import_path25.default.dirname(filePath), rootDir],
       ...langOpts
     });
     for (const p of result.imports ?? []) {
@@ -7484,18 +7858,14 @@ async function runPreprocessor(code, filePath, rootDir, lang, options) {
   );
 }
 async function getPostcssConfigProfiled(rootDir) {
-  const key = `${import_path24.default.resolve(rootDir)}\0${postcssConfigDiscovery(rootDir).selected ?? ""}`;
-  const cached = cachedPostcssConfigByRoot.get(key);
-  if (cached) return { config: cached, loadMs: 0, waitMs: 0, cacheHit: true };
+  const declared = postcssConfigDiscovery(rootDir).selected;
+  const key = `${import_path25.default.resolve(rootDir)}\0${declared ?? ""}`;
+  const cached2 = cachedPostcssConfigByRoot.get(key);
+  if (cached2) return { config: cached2, loadMs: 0, waitMs: 0, cacheHit: true };
   const pending = pendingPostcssConfigByRoot.get(key);
   if (pending) {
     const started2 = cssProfileNow();
     return { config: await pending, loadMs: 0, waitMs: cssProfileNow() - started2, cacheHit: false };
-  }
-  if (postcssConfigFailedRoots.has(key)) {
-    const empty = { plugins: [], options: {}, configFile: null };
-    cachedPostcssConfigByRoot.set(key, empty);
-    return { config: empty, loadMs: 0, waitMs: 0, cacheHit: true };
   }
   const started = cssProfileNow();
   const postcssLoadConfig = loadPostcssLoadConfig();
@@ -7510,8 +7880,12 @@ async function getPostcssConfigProfiled(rootDir) {
       };
       cachedPostcssConfigByRoot.set(key, loaded);
       return loaded;
-    } catch {
-      postcssConfigFailedRoots.add(key);
+    } catch (error) {
+      if (declared) {
+        throw new PostcssConfigUnloadableError(
+          postcssConfigUnloadableMessage({ rootDir, configFile: declared, failure: postcssConfigFailureText(error) })
+        );
+      }
       const empty = { plugins: [], options: {}, configFile: null };
       cachedPostcssConfigByRoot.set(key, empty);
       return empty;
@@ -7654,8 +8028,8 @@ function findTailwindConfigPath(rootDir) {
     "tailwind.config.mts"
   ];
   for (const candidate of candidates) {
-    const abs = import_path24.default.join(rootDir, candidate);
-    if (import_fs23.default.existsSync(abs)) return abs;
+    const abs = import_path25.default.join(rootDir, candidate);
+    if (import_fs24.default.existsSync(abs)) return abs;
   }
   return null;
 }
@@ -7744,13 +8118,13 @@ function createTailwindGraphContentPipelineUnflagged(rootDir, css, plugins, cont
   const configPath = tailwind.configPath ?? findTailwindConfigPath(rootDir);
   if (!configPath) return { plugins, profile: emptyTailwindGraphContentProfile("no-tailwind-config") };
   try {
-    const req = (0, import_module8.createRequire)(import_path24.default.join(rootDir, "package.json"));
+    const req = (0, import_module9.createRequire)(import_path25.default.join(rootDir, "package.json"));
     const tailwindFactory = req("tailwindcss");
     const tailwindEntry = req.resolve("tailwindcss");
     const loadConfigPath = [
-      import_path24.default.join(import_path24.default.dirname(tailwindEntry), "lib", "load-config.js"),
-      import_path24.default.join(import_path24.default.dirname(tailwindEntry), "lib", "lib", "load-config.js")
-    ].find((candidate) => import_fs23.default.existsSync(candidate)) ?? import_path24.default.join(import_path24.default.dirname(tailwindEntry), "lib", "load-config.js");
+      import_path25.default.join(import_path25.default.dirname(tailwindEntry), "lib", "load-config.js"),
+      import_path25.default.join(import_path25.default.dirname(tailwindEntry), "lib", "lib", "load-config.js")
+    ].find((candidate) => import_fs24.default.existsSync(candidate)) ?? import_path25.default.join(import_path25.default.dirname(tailwindEntry), "lib", "load-config.js");
     const loadConfigModule = req(loadConfigPath);
     if (typeof tailwindFactory !== "function" || typeof loadConfigModule.loadConfig !== "function") {
       return {
@@ -7815,14 +8189,14 @@ function resolveCssSpecifier(spec, filePath, rootDir) {
   const trimmed = spec.trim();
   if (!trimmed) return null;
   if (/^(data:|https?:|\/\/)/i.test(trimmed)) return null;
-  if (trimmed.startsWith("/")) return import_path24.default.resolve(rootDir, "." + trimmed);
-  if (trimmed.startsWith("@/")) return import_path24.default.resolve(rootDir, "src", trimmed.slice(2));
-  if (trimmed.startsWith(".") || trimmed.startsWith("..")) return import_path24.default.resolve(import_path24.default.dirname(filePath), trimmed);
+  if (trimmed.startsWith("/")) return import_path25.default.resolve(rootDir, "." + trimmed);
+  if (trimmed.startsWith("@/")) return import_path25.default.resolve(rootDir, "src", trimmed.slice(2));
+  if (trimmed.startsWith(".") || trimmed.startsWith("..")) return import_path25.default.resolve(import_path25.default.dirname(filePath), trimmed);
   const specifier = trimmed.startsWith("~") ? trimmed.slice(1) : trimmed;
   try {
-    return (0, import_module8.createRequire)(filePath).resolve(specifier);
+    return (0, import_module9.createRequire)(filePath).resolve(specifier);
   } catch {
-    return import_path24.default.resolve(import_path24.default.dirname(filePath), trimmed);
+    return import_path25.default.resolve(import_path25.default.dirname(filePath), trimmed);
   }
 }
 function discoverUrlDeps(css, filePath, rootDir) {
@@ -7847,7 +8221,7 @@ function normalizeDependencyPath(depPath, rootDir, fromFile) {
   const value = String(depPath || "").trim();
   if (!value) return null;
   if (/^(?:data:|https?:|\/\/)/i.test(value)) return null;
-  return import_path24.default.isAbsolute(value) ? import_path24.default.resolve(value) : import_path24.default.resolve(import_path24.default.dirname(fromFile) || rootDir, value);
+  return import_path25.default.isAbsolute(value) ? import_path25.default.resolve(value) : import_path25.default.resolve(import_path25.default.dirname(fromFile) || rootDir, value);
 }
 function expandDirectoryDependency(dir, glob) {
   return walkCssDirDependency(dir, glob).files;
@@ -7856,10 +8230,10 @@ function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFil
   const deps = [];
   const seen = /* @__PURE__ */ new Set();
   const stateDirs = unrecordedStateDirs(messages, rootDir);
-  const inEngineState = (target) => stateDirs.some((dir) => pathAtOrInside(import_path24.default.resolve(target), dir));
+  const inEngineState = (target) => stateDirs.some((dir) => pathAtOrInside(import_path25.default.resolve(target), dir));
   const add = (depPath, plugin) => {
     if (!depPath) return;
-    const normalized = import_path24.default.resolve(depPath).replace(/\\+/g, "/");
+    const normalized = import_path25.default.resolve(depPath).replace(/\\+/g, "/");
     if (inEngineState(normalized)) return;
     if (plugin === "tailwindcss" && tailwindGraphFiles?.has(normalized)) return;
     if (seen.has(normalized)) return;
@@ -7886,7 +8260,7 @@ function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFil
       const raw = typeof msg.dir === "string" ? msg.dir : typeof msg.file === "string" ? msg.file : null;
       const dep = raw ? normalizeDependencyPath(raw, rootDir, filePath) : null;
       if (!dep || inEngineState(dep)) continue;
-      if (import_fs23.default.existsSync(dep) && import_fs23.default.statSync(dep).isDirectory()) {
+      if (import_fs24.default.existsSync(dep) && import_fs24.default.statSync(dep).isDirectory()) {
         dirDeps?.push({ dir: dep, glob: typeof msg.glob === "string" ? msg.glob : null });
         for (const child of expandDirectoryDependency(dep, typeof msg.glob === "string" ? msg.glob : null)) {
           add(child, msg.plugin);
@@ -7917,13 +8291,13 @@ async function computePipelineHash(rootDir, modules, modulesOptions, preprocesso
   const pluginNames = plugins.map(stablePluginName).filter(Boolean).sort();
   let configFileHash = null;
   let configFileId = null;
-  if (configFile && import_fs23.default.existsSync(configFile)) {
+  if (configFile && import_fs24.default.existsSync(configFile)) {
     try {
-      const raw = import_fs23.default.readFileSync(configFile);
+      const raw = import_fs24.default.readFileSync(configFile);
       configFileHash = getCacheKey(raw);
-      const abs = import_path24.default.resolve(configFile);
-      const rel = import_path24.default.relative(rootDir, abs).replace(/\\+/g, "/");
-      configFileId = rel && !rel.startsWith("../") ? rel : import_path24.default.basename(abs);
+      const abs = import_path25.default.resolve(configFile);
+      const rel = import_path25.default.relative(rootDir, abs).replace(/\\+/g, "/");
+      configFileId = rel && !rel.startsWith("../") ? rel : import_path25.default.basename(abs);
     } catch {
       configFileHash = null;
     }
@@ -7967,9 +8341,9 @@ function createScopedNameGenerator({
   if (typeof custom === "string" && custom.trim().length > 0) {
     const pattern = custom;
     return (name, filename) => {
-      const baseName = import_path24.default.basename(filename || filePath).replace(/\.[^.]+$/, "");
-      const rel = import_path24.default.relative(rootDir, filename || filePath).replace(/\\+/g, "/");
-      const hashHex = import_crypto6.default.createHash("sha256").update(`${rel}:${name}`).digest("hex");
+      const baseName = import_path25.default.basename(filename || filePath).replace(/\.[^.]+$/, "");
+      const rel = import_path25.default.relative(rootDir, filename || filePath).replace(/\\+/g, "/");
+      const hashHex = import_crypto7.default.createHash("sha256").update(`${rel}:${name}`).digest("hex");
       return pattern.replace(/\[name\]/g, baseName).replace(/\[local\]/g, name).replace(/\[hash(?::(hex|base64))?(?::(\d+))?\]/g, (_m, enc, lenRaw) => {
         const len = lenRaw ? Math.max(1, Math.min(32, Number(lenRaw))) : 6;
         if (enc === "base64") {
@@ -7981,8 +8355,8 @@ function createScopedNameGenerator({
     };
   }
   return (name, filename) => {
-    const relative = import_path24.default.relative(rootDir, filename || filePath).replace(/\\+/g, "/");
-    const seed = import_crypto6.default.createHash("sha1").update(relative).digest("hex").slice(0, 6);
+    const relative = import_path25.default.relative(rootDir, filename || filePath).replace(/\\+/g, "/");
+    const seed = import_crypto7.default.createHash("sha1").update(relative).digest("hex").slice(0, 6);
     return `${name}___${seed}`;
   };
 }
@@ -8116,6 +8490,7 @@ async function compileCss({
     map: false
   });
   postcssProcessMs += cssProfileNow() - processStart;
+  await assertCssCompiled({ css: result.css, filePath, rootDir });
   const depStart = cssProfileNow();
   const deps = [];
   const urlDeps = [];
@@ -8136,7 +8511,7 @@ async function compileCss({
   if (configFile) addDep(configFile);
   for (const file of composedDependencies) addDep(file);
   for (const dep of preprocessorDeps) addDep(dep);
-  const tailwindGraphFiles = tailwindGraphContent.profile.enabled && tailwindContentAuthority.mode === "graph" ? new Set(tailwindContentAuthority.files.map((item) => import_path24.default.resolve(item).replace(/\\+/g, "/"))) : null;
+  const tailwindGraphFiles = tailwindGraphContent.profile.enabled && tailwindContentAuthority.mode === "graph" ? new Set(tailwindContentAuthority.files.map((item) => import_path25.default.resolve(item).replace(/\\+/g, "/"))) : null;
   const dirDeps = [];
   for (const dep of collectPostcssMessageDeps(result.messages || [], rootDir, filePath, tailwindGraphFiles, dirDeps)) {
     addDep(dep);
@@ -8187,6 +8562,7 @@ async function compileCss({
     deps,
     urlDeps,
     pipelineHash,
+    postcssConfigFile: configFile ?? null,
     cssDemand,
     tailwindGraphContent: tailwindGraphContent.profile,
     dirDeps,
@@ -8270,28 +8646,28 @@ export { url };
 export default url;
 `.trim();
 }
-var import_fs23, import_path24, import_crypto6, import_perf_hooks, import_module8, import_url5, cachedPostcssConfigByRoot, pendingPostcssConfigByRoot, postcssConfigFailedRoots, pendingDeferredCssDemand, deferredCssDemandScheduled, deferredCssDemandBusy, DEFERRED_CSS_DEMAND_SLICE, DEFERRED_CSS_DEMAND_BUSY_RETRY_MS;
+var import_fs24, import_path25, import_crypto7, import_perf_hooks, import_module9, import_url5, cachedPostcssConfigByRoot, pendingPostcssConfigByRoot, pendingDeferredCssDemand, deferredCssDemandScheduled, deferredCssDemandBusy, DEFERRED_CSS_DEMAND_SLICE, DEFERRED_CSS_DEMAND_BUSY_RETRY_MS;
 var init_css = __esm({
   "src/core/loaders/css.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs23 = __toESM(require("fs"), 1);
-    import_path24 = __toESM(require("path"), 1);
-    import_crypto6 = __toESM(require("crypto"), 1);
+    import_fs24 = __toESM(require("fs"), 1);
+    import_path25 = __toESM(require("path"), 1);
+    import_crypto7 = __toESM(require("crypto"), 1);
     import_perf_hooks = require("perf_hooks");
-    import_module8 = require("module");
+    import_module9 = require("module");
     import_url5 = require("url");
     init_css_cas_proof();
     init_tailwind3_capability();
     init_tailwind4_sources();
     init_first_use();
+    init_css_compiler_requirement();
     init_cache();
     init_css_demand();
     init_css_demand();
     init_css_demand_tailwind();
     cachedPostcssConfigByRoot = /* @__PURE__ */ new Map();
     pendingPostcssConfigByRoot = /* @__PURE__ */ new Map();
-    postcssConfigFailedRoots = /* @__PURE__ */ new Set();
     pendingDeferredCssDemand = /* @__PURE__ */ new Map();
     deferredCssDemandScheduled = false;
     deferredCssDemandBusy = null;
@@ -8300,21 +8676,579 @@ var init_css = __esm({
   }
 });
 
+// src/core/source-compiler-requirement.ts
+function classesByExtension() {
+  if (compiledSourceClasses) return compiledSourceClasses;
+  const extensions = getCompiledSourceExtensions() ?? FALLBACK_COMPILED_SOURCE_EXTENSIONS;
+  compiledSourceClasses = new Map(
+    extensions.map((raw) => {
+      const ext = `.${raw.toLowerCase()}`;
+      const label = COMPILED_SOURCE_LABELS[ext];
+      return [ext, { ext, name: label?.name ?? `a ${ext} source component`, compiler: label?.compiler ?? `the ${raw} compiler` }];
+    })
+  );
+  return compiledSourceClasses;
+}
+function splitQuery(id) {
+  const noHash = id.split("#")[0];
+  const at = noHash.indexOf("?");
+  return at < 0 ? { file: noHash, query: "" } : { file: noHash.slice(0, at), query: noHash.slice(at + 1) };
+}
+function compiledSourceClass(id) {
+  const ext = import_path26.default.posix.extname(splitQuery(id).file.replace(/\\/g, "/")).toLowerCase();
+  if (!ext) return null;
+  return classesByExtension().get(ext) ?? null;
+}
+function isExplicitAssetImport(id) {
+  const { query } = splitQuery(id);
+  if (!query) return false;
+  return query.split("&").some((pair) => {
+    const key = pair.split("=")[0];
+    return key === "raw" || key === "url";
+  });
+}
+function requiredSourceCompiler(id) {
+  if (isExplicitAssetImport(id)) return null;
+  return compiledSourceClass(id);
+}
+function declaredStaticLoaders(config) {
+  const loaders = [];
+  for (const plugin of config?.plugins ?? []) {
+    if (plugin && Array.isArray(plugin.loaders)) loaders.push(...plugin.loaders);
+  }
+  if (Array.isArray(config?.loaders)) loaders.push(...config.loaders);
+  return loaders;
+}
+function loaderAcceptsFile(loader, filePath) {
+  try {
+    return loader.test({ path: filePath, ext: filePath.slice(filePath.lastIndexOf(".")), code: "" }) === true;
+  } catch {
+    return false;
+  }
+}
+function declareSourceCompilerProvider(provider) {
+  providers.add(provider);
+}
+function sourceCompilerProvided(filePath) {
+  for (const provider of providers) {
+    try {
+      if (provider(filePath)) return true;
+    } catch {
+    }
+  }
+  return false;
+}
+function sourceCompilerRequiredMessage(input) {
+  const { sourceClass, source, specifier, importer } = input;
+  const spec = specifier && specifier.length > 0 ? specifier : null;
+  const how = spec && importer ? ` (imported by ${importer} as "${spec}")` : importer ? ` (imported by ${importer})` : "";
+  const bare = spec ? splitQuery(spec).file : splitQuery(source).file;
+  const why = input.devLoaderDeclared ? `Importing it as a module requires ${sourceClass.compiler}. A Dev loader is declared for it; no production compilation path is declared: declared loaders run in the Dev transform only, and the production build does not compile ${sourceClass.ext} files. ` : `Importing it as a module requires ${sourceClass.compiler}, and no declared capability provides one: Ionify compiles JavaScript, TypeScript, JSX and CSS and does not compile ${sourceClass.ext} files. `;
+  return `${SOURCE_COMPILER_REQUIRED}: ${source}${how} is ${sourceClass.name}. ` + why + `Remove the import, or import the file's text or URL explicitly: "${bare}?raw" or "${bare}?url".`;
+}
+function assertPlanSourcesCompilable(modules, display, options = {}) {
+  const all = [];
+  const required = /* @__PURE__ */ new Map();
+  let assets = 0;
+  for (const mod of modules) {
+    all.push(mod);
+    if (mod.kind !== void 0 && mod.kind !== "asset") continue;
+    assets += 1;
+    const sourceClass2 = requiredSourceCompiler(mod.id);
+    if (sourceClass2) required.set(mod.id, sourceClass2);
+  }
+  if (required.size === 0) return { modules: all.length, assets };
+  const show = display ?? ((id) => id);
+  const first = [...required.keys()].sort()[0];
+  const sourceClass = required.get(first);
+  let importer = null;
+  let specifier = null;
+  for (const mod of all) {
+    const link = (mod.runtimeLinks ?? []).find((candidate) => candidate.targetId === first);
+    if (link) {
+      importer = mod.id;
+      specifier = link.specifier;
+      break;
+    }
+    if (!importer && ((mod.deps ?? []).includes(first) || (mod.dynamicDeps ?? []).includes(first))) importer = mod.id;
+  }
+  const firstModule = all.find((mod) => mod.id === first);
+  const refusedPath = splitQuery(firstModule?.fsPath ?? show(first)).file;
+  let devLoaderDeclared = false;
+  try {
+    devLoaderDeclared = options.devLoaderAccepts?.(refusedPath) === true;
+  } catch {
+    devLoaderDeclared = false;
+  }
+  throw new SourceCompilerRequiredError(
+    sourceCompilerRequiredMessage({
+      sourceClass,
+      source: show(first),
+      specifier,
+      importer: importer ? show(importer) : null,
+      devLoaderDeclared
+    })
+  );
+}
+var import_path26, SOURCE_COMPILER_REQUIRED, SourceCompilerRequiredError, COMPILED_SOURCE_LABELS, FALLBACK_COMPILED_SOURCE_EXTENSIONS, compiledSourceClasses, providers;
+var init_source_compiler_requirement = __esm({
+  "src/core/source-compiler-requirement.ts"() {
+    "use strict";
+    init_cjs_shims();
+    import_path26 = __toESM(require("path"), 1);
+    init_native();
+    SOURCE_COMPILER_REQUIRED = "IONIFY_SOURCE_COMPILER_REQUIRED";
+    SourceCompilerRequiredError = class extends Error {
+      code = SOURCE_COMPILER_REQUIRED;
+      constructor(message) {
+        super(message);
+        this.name = "SourceCompilerRequiredError";
+      }
+    };
+    COMPILED_SOURCE_LABELS = {
+      ".vue": { name: "a Vue single-file component", compiler: "the Vue compiler" },
+      ".svelte": { name: "a Svelte component", compiler: "the Svelte compiler" },
+      ".astro": { name: "an Astro component", compiler: "the Astro compiler" }
+    };
+    FALLBACK_COMPILED_SOURCE_EXTENSIONS = ["vue", "svelte", "astro"];
+    compiledSourceClasses = null;
+    providers = /* @__PURE__ */ new Set();
+  }
+});
+
+// src/core/resolution-context.ts
+function exists(candidate) {
+  try {
+    import_fs25.default.accessSync(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function probePath(target) {
+  const star = target.indexOf("*");
+  if (star < 0) return target;
+  const head = target.slice(0, star);
+  return head.endsWith("/") || head.endsWith(import_path27.default.sep) ? head : import_path27.default.dirname(head);
+}
+function existsAsModuleOrDir(candidate) {
+  const probe = probePath(candidate);
+  if (exists(probe)) return true;
+  const dir = import_path27.default.dirname(probe);
+  const base = import_path27.default.basename(probe);
+  try {
+    return import_fs25.default.readdirSync(dir).some((name) => name === base || name.startsWith(`${base}.`));
+  } catch {
+    return false;
+  }
+}
+function normalizeAliasTarget(raw, ownerDir, workspaceRoot) {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/")) {
+    const ownerRelative2 = import_path27.default.resolve(ownerDir, trimmed.replace(/^\/+/, ""));
+    if (existsAsModuleOrDir(ownerRelative2)) return ownerRelative2;
+    if (existsAsModuleOrDir(trimmed)) return import_path27.default.resolve(trimmed);
+    return ownerRelative2;
+  }
+  if (import_path27.default.isAbsolute(trimmed)) return import_path27.default.resolve(trimmed);
+  const ownerRelative = import_path27.default.resolve(ownerDir, trimmed);
+  if (workspaceRoot && import_path27.default.resolve(workspaceRoot) !== import_path27.default.resolve(ownerDir)) {
+    if (!existsAsModuleOrDir(ownerRelative)) {
+      const workspaceRelative = import_path27.default.resolve(workspaceRoot, trimmed);
+      if (existsAsModuleOrDir(workspaceRelative)) return workspaceRelative;
+    }
+  }
+  return ownerRelative;
+}
+function normalizeTargets(value, ownerDir, workspaceRoot) {
+  const list = Array.isArray(value) ? value : [value];
+  const out = [];
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const target = normalizeAliasTarget(item, ownerDir, workspaceRoot);
+    if (target) out.push(target);
+  }
+  return out;
+}
+function parseJsonc(text) {
+  let out = "";
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < n && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+      i += 1;
+      out += text.slice(start, i);
+    } else if (ch === "/" && text[i + 1] === "/") {
+      while (i < n && text[i] !== "\n") i += 1;
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? n : end + 2;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  let cleaned = "";
+  i = 0;
+  while (i < out.length) {
+    const ch = out[i];
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < out.length && out[i] !== '"') i += out[i] === "\\" ? 2 : 1;
+      i += 1;
+      cleaned += out.slice(start, i);
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j])) j += 1;
+      if (out[j] === "}" || out[j] === "]") {
+        i += 1;
+        continue;
+      }
+    }
+    cleaned += ch;
+    i += 1;
+  }
+  return JSON.parse(cleaned.replace(/^﻿/, ""));
+}
+function resolveExtends(spec, fromFile) {
+  const fromDir = import_path27.default.dirname(fromFile);
+  const candidates = [];
+  if (spec.startsWith(".") || import_path27.default.isAbsolute(spec)) {
+    const base = import_path27.default.resolve(fromDir, spec);
+    candidates.push(base, `${base}.json`, import_path27.default.join(base, "tsconfig.json"));
+  } else {
+    try {
+      const requireFrom = (0, import_module10.createRequire)(fromFile);
+      for (const id of [spec, `${spec}.json`, `${spec}/tsconfig.json`]) {
+        try {
+          candidates.push(requireFrom.resolve(id));
+        } catch {
+        }
+      }
+    } catch {
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      if (import_fs25.default.statSync(candidate).isFile()) return candidate;
+    } catch {
+    }
+  }
+  return null;
+}
+function readTsconfigPaths(entryFile) {
+  const chain = [];
+  let paths = null;
+  let pathsFile = null;
+  let baseUrlDir = null;
+  const queue = [entryFile];
+  const seen = /* @__PURE__ */ new Set();
+  while (queue.length > 0 && chain.length < MAX_EXTENDS_DEPTH) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    let parsed;
+    try {
+      parsed = parseJsonc(import_fs25.default.readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    chain.push(file);
+    const options = parsed?.compilerOptions;
+    if (options && typeof options === "object") {
+      if (!paths && options.paths && typeof options.paths === "object" && !Array.isArray(options.paths)) {
+        paths = options.paths;
+        pathsFile = file;
+      }
+      if (!baseUrlDir && typeof options.baseUrl === "string" && options.baseUrl.trim()) {
+        baseUrlDir = import_path27.default.resolve(import_path27.default.dirname(file), options.baseUrl.trim());
+      }
+    }
+    const parents = Array.isArray(parsed?.extends) ? parsed.extends : [parsed?.extends];
+    for (const parent of parents) {
+      if (typeof parent !== "string" || !parent) continue;
+      const resolved = resolveExtends(parent, file);
+      if (resolved) queue.push(resolved);
+    }
+  }
+  return {
+    chain,
+    paths,
+    pathsBase: paths ? baseUrlDir ?? import_path27.default.dirname(pathsFile) : null
+  };
+}
+function buildResolutionContext(input) {
+  const projectRoot = import_path27.default.resolve(input.projectRoot);
+  const entries = [];
+  const alias = input.alias;
+  if (alias && typeof alias === "object" && !Array.isArray(alias)) {
+    for (const [pattern, value] of Object.entries(alias)) {
+      const targets = normalizeTargets(value, projectRoot, input.workspaceRoot);
+      if (targets.length > 0) entries.push({ pattern, targets, source: "config" });
+    }
+  }
+  let tsconfigChain = [];
+  for (const name of TSCONFIG_NAMES) {
+    const candidate = import_path27.default.join(projectRoot, name);
+    try {
+      if (!import_fs25.default.statSync(candidate).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const read = readTsconfigPaths(candidate);
+    if (read.chain.length === 0) continue;
+    tsconfigChain = read.chain;
+    if (read.paths && read.pathsBase) {
+      for (const [pattern, value] of Object.entries(read.paths)) {
+        const targets = normalizeTargets(value, read.pathsBase);
+        if (targets.length > 0) entries.push({ pattern, targets, source: "tsconfig" });
+      }
+    }
+    break;
+  }
+  return {
+    version: 1,
+    projectRoot,
+    provenance: {
+      config: input.configPath ? import_path27.default.resolve(input.configPath) : null,
+      tsconfig: tsconfigChain
+    },
+    entries
+  };
+}
+function isLocalProviderSpecifier(specifier) {
+  return specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../") || specifier.startsWith("/") || import_path27.default.isAbsolute(specifier);
+}
+function isFile(candidate) {
+  try {
+    return import_fs25.default.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+function providerFile(target) {
+  if (isFile(target)) return target;
+  for (const ext of PROVIDER_EXTENSIONS) {
+    if (isFile(`${target}${ext}`)) return `${target}${ext}`;
+  }
+  for (const ext of PROVIDER_EXTENSIONS) {
+    const index = import_path27.default.join(target, `index${ext}`);
+    if (isFile(index)) return index;
+  }
+  return null;
+}
+function isInside(root, file) {
+  const rel = import_path27.default.relative(root, file);
+  return rel !== "" && !rel.startsWith("..") && !import_path27.default.isAbsolute(rel);
+}
+function realpathOr(candidate) {
+  try {
+    return import_fs25.default.realpathSync(candidate);
+  } catch {
+    return import_path27.default.resolve(candidate);
+  }
+}
+function resolveRuntimeGlobalProviders(input) {
+  const declared = input.runtimeGlobals;
+  if (!declared || typeof declared !== "object" || Array.isArray(declared)) return null;
+  const projectRoot = import_path27.default.resolve(input.projectRoot);
+  const roots = [realpathOr(projectRoot)];
+  if (input.workspaceRoot) roots.push(realpathOr(input.workspaceRoot));
+  const out = {};
+  for (const [globalName, provider] of Object.entries(declared)) {
+    const specifier = typeof provider === "string" ? provider : Array.isArray(provider) ? provider[0] : null;
+    if (typeof specifier !== "string" || !isLocalProviderSpecifier(specifier)) {
+      out[globalName] = provider;
+      continue;
+    }
+    const target = normalizeAliasTarget(specifier, projectRoot, input.workspaceRoot);
+    const file = target ? providerFile(target) : null;
+    if (!file) {
+      throw new RuntimeGlobalProviderError(
+        "IONIFY_RUNTIME_GLOBAL_PROVIDER_UNRESOLVED",
+        `the provider of '${globalName}' (${JSON.stringify(specifier)}) names no file: looked for ${target ?? specifier} relative to the project root ${projectRoot}. Use a path relative to the project root, or a package specifier such as "process/browser".`
+      );
+    }
+    const real = realpathOr(file);
+    if (!roots.some((root) => isInside(root, real))) {
+      throw new RuntimeGlobalProviderError(
+        "IONIFY_RUNTIME_GLOBAL_PROVIDER_OUTSIDE_PROJECT",
+        `the provider of '${globalName}' (${JSON.stringify(specifier)}) resolves to ${real}, outside the project and its workspace. A local provider must be a file of the project; use a package specifier for a provider installed as a dependency.`
+      );
+    }
+    out[globalName] = typeof provider === "string" ? file : [file, provider[1]];
+  }
+  return out;
+}
+function publishResolutionContext(context) {
+  published = context;
+  process.env[RESOLUTION_CONTEXT_ENV] = JSON.stringify(context);
+}
+function clearResolutionContext() {
+  published = null;
+  delete process.env[RESOLUTION_CONTEXT_ENV];
+}
+function getResolutionContext() {
+  if (published) return published;
+  const raw = process.env[RESOLUTION_CONTEXT_ENV];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.version === 1 && Array.isArray(parsed.entries)) return parsed;
+  } catch {
+  }
+  return null;
+}
+function tsconfigPathsIdentity(context) {
+  if (!context) return null;
+  const out = [];
+  for (const entry of context.entries) {
+    if (entry.source !== "tsconfig") continue;
+    out.push([
+      entry.pattern,
+      entry.targets.map((target) => import_path27.default.relative(context.projectRoot, target).split(import_path27.default.sep).join("/"))
+    ]);
+  }
+  return out.length > 0 ? out : null;
+}
+var import_fs25, import_path27, import_module10, RESOLUTION_CONTEXT_ENV, TSCONFIG_NAMES, MAX_EXTENDS_DEPTH, RuntimeGlobalProviderError, PROVIDER_EXTENSIONS, published;
+var init_resolution_context = __esm({
+  "src/core/resolution-context.ts"() {
+    "use strict";
+    init_cjs_shims();
+    import_fs25 = __toESM(require("fs"), 1);
+    import_path27 = __toESM(require("path"), 1);
+    import_module10 = require("module");
+    RESOLUTION_CONTEXT_ENV = "IONIFY_RESOLUTION_CONTEXT";
+    TSCONFIG_NAMES = ["tsconfig.json", "jsconfig.json"];
+    MAX_EXTENDS_DEPTH = 8;
+    RuntimeGlobalProviderError = class extends Error {
+      code;
+      constructor(code, message) {
+        super(`[resolve.runtimeGlobals] ${message}`);
+        this.name = "RuntimeGlobalProviderError";
+        this.code = code;
+      }
+    };
+    PROVIDER_EXTENSIONS = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"];
+    published = null;
+  }
+});
+
+// src/core/runtime-global-provider-identity.ts
+function realpathOr2(file) {
+  try {
+    return import_fs26.default.realpathSync(file);
+  } catch {
+    return import_path28.default.resolve(file);
+  }
+}
+function localRuntimeGlobalProviderFiles(raw = process.env[PROVIDERS_ENV]) {
+  if (!raw) return /* @__PURE__ */ new Map();
+  if (cached?.raw === raw) return cached.files;
+  const files = /* @__PURE__ */ new Map();
+  try {
+    const parsed = JSON.parse(raw);
+    for (const [globalName, provider] of Object.entries(parsed ?? {})) {
+      const specifier = typeof provider === "string" ? provider : Array.isArray(provider) ? provider[0] : null;
+      if (typeof specifier !== "string" || !import_path28.default.isAbsolute(specifier)) continue;
+      const real = realpathOr2(specifier);
+      files.set(real, [...files.get(real) ?? [], globalName]);
+    }
+  } catch {
+  }
+  cached = { raw, files };
+  return files;
+}
+function shown(rootDir, file) {
+  const rel = import_path28.default.relative(rootDir, file);
+  return (rel && !rel.startsWith("..") && !import_path28.default.isAbsolute(rel) ? rel : file).split(import_path28.default.sep).join("/");
+}
+function runtimeGlobalProviderImportedMessage(input) {
+  const file = shown(input.rootDir, input.file);
+  const globals = input.globals.map((name) => `'${name}'`).join(", ");
+  return `${RUNTIME_GLOBAL_PROVIDER_IMPORTED}: ${file} is declared as the provider of ${globals} for dependencies, and the application imports it${input.importer ? ` (${input.importer})` : ""}. Dependency code that uses ${globals} receives this file through the dependency layer, as its own module instance; the application's import is a second instance, so state written through one is not seen through the other.
+fix: name the provider by a package specifier and import that same specifier in the application (a package provider is one instance for both), or stop importing ${file} from the application.`;
+}
+function runtimeGlobalProviderImportedError(input) {
+  return new RuntimeGlobalProviderError(RUNTIME_GLOBAL_PROVIDER_IMPORTED, runtimeGlobalProviderImportedMessage(input));
+}
+function localRuntimeGlobalsProvidedBy(filePath) {
+  const files = localRuntimeGlobalProviderFiles();
+  if (files.size === 0) return null;
+  return files.get(realpathOr2(filePath)) ?? null;
+}
+function withoutQuery(id) {
+  const q = id.indexOf("?");
+  return q === -1 ? id : id.slice(0, q);
+}
+function assertPlanImportsNoLocalRuntimeGlobalProvider(modules, input) {
+  const files = localRuntimeGlobalProviderFiles();
+  if (files.size === 0) return { providers: 0, modules: 0 };
+  const byId = /* @__PURE__ */ new Map();
+  for (const [file, globals] of files) {
+    const id = toWsModuleId(file, input.workspaceRoot ?? null);
+    if (id) byId.set(id, { file, globals });
+  }
+  const all = [];
+  let hit = null;
+  for (const mod of modules) {
+    all.push(mod);
+    if (hit || isExplicitAssetImport(mod.id)) continue;
+    const provider = byId.get(withoutQuery(mod.id));
+    if (provider) hit = { id: mod.id, ...provider };
+  }
+  if (!hit) return { providers: files.size, modules: all.length };
+  const target = hit.id;
+  const importer = all.find(
+    (mod) => (mod.runtimeLinks ?? []).some((link) => link.targetId === target) || (mod.deps ?? []).includes(target) || (mod.dynamicDeps ?? []).includes(target)
+  );
+  throw runtimeGlobalProviderImportedError({
+    rootDir: input.rootDir,
+    file: hit.file,
+    globals: hit.globals,
+    importer: importer ? importer.id.startsWith(WS_MODULE_PREFIX) ? importer.id.slice(WS_MODULE_PREFIX.length) : importer.id : null
+  });
+}
+var import_fs26, import_path28, RUNTIME_GLOBAL_PROVIDER_IMPORTED, PROVIDERS_ENV, cached;
+var init_runtime_global_provider_identity = __esm({
+  "src/core/runtime-global-provider-identity.ts"() {
+    "use strict";
+    init_cjs_shims();
+    import_fs26 = __toESM(require("fs"), 1);
+    import_path28 = __toESM(require("path"), 1);
+    init_source_compiler_requirement();
+    init_resolution_context();
+    init_module_id();
+    RUNTIME_GLOBAL_PROVIDER_IMPORTED = "IONIFY_RUNTIME_GLOBAL_PROVIDER_IMPORTED";
+    PROVIDERS_ENV = "IONIFY_BROWSER_RUNTIME_GLOBALS";
+    cached = null;
+  }
+});
+
 // src/core/utils/cas.ts
 function getCasArtifactPath(casRoot, versionHash, moduleHash) {
-  return import_path26.default.join(casRoot, versionHash, moduleHash);
+  return import_path30.default.join(casRoot, versionHash, moduleHash);
 }
 function getCompressionCasArtifactPath(casRoot, finalOutputHash, opts) {
   const shard = finalOutputHash.slice(0, 2) || "00";
   const settingsKey = `br${Math.max(0, Math.floor(opts.brotliQuality))}-gz${Math.max(0, Math.floor(opts.gzipLevel))}`;
-  return import_path26.default.join(casRoot, "compression", `v${COMPRESSION_CAS_VERSION}`, shard, finalOutputHash, settingsKey);
+  return import_path30.default.join(casRoot, "compression", `v${COMPRESSION_CAS_VERSION}`, shard, finalOutputHash, settingsKey);
 }
-var import_path26, COMPRESSION_CAS_VERSION;
+var import_path30, COMPRESSION_CAS_VERSION;
 var init_cas = __esm({
   "src/core/utils/cas.ts"() {
     "use strict";
     init_cjs_shims();
-    import_path26 = __toESM(require("path"), 1);
+    import_path30 = __toESM(require("path"), 1);
     COMPRESSION_CAS_VERSION = 1;
   }
 });
@@ -8475,6 +9409,314 @@ var init_reactRefreshInstrumentation = __esm({
   }
 });
 
+// src/core/workspace.ts
+function realpathOrResolve3(absPath) {
+  try {
+    const fn = import_fs28.default.realpathSync.native;
+    if (fn) return fn(absPath);
+    return import_fs28.default.realpathSync(absPath);
+  } catch {
+    return import_path32.default.resolve(absPath);
+  }
+}
+function fileExists2(filePath) {
+  try {
+    return import_fs28.default.existsSync(filePath) && import_fs28.default.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+function dirExists(dirPath) {
+  try {
+    return import_fs28.default.existsSync(dirPath) && import_fs28.default.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function hasGitRootMarker(dir) {
+  const dotGit = import_path32.default.join(dir, ".git");
+  return fileExists2(dotGit) || dirExists(dotGit);
+}
+function hasWorkspacesField(dir) {
+  const pkgPath = import_path32.default.join(dir, "package.json");
+  if (!fileExists2(pkgPath)) return false;
+  try {
+    const raw = import_fs28.default.readFileSync(pkgPath, "utf8");
+    const parsed = JSON.parse(raw);
+    const ws = parsed?.workspaces;
+    if (Array.isArray(ws) && ws.length > 0) return true;
+    if (ws && typeof ws === "object") return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+function findUp(startDir, predicate) {
+  let current = import_path32.default.resolve(startDir);
+  for (let i = 0; i < 50; i++) {
+    const markers = predicate(current);
+    if (markers && markers.length) return { dir: current, markers };
+    const parent = import_path32.default.dirname(current);
+    if (!parent || parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+function findNearestPackageRoot(startDir) {
+  const found = findUp(startDir, (dir) => fileExists2(import_path32.default.join(dir, "package.json")) ? ["package.json"] : null);
+  return found?.dir ?? null;
+}
+function detectWorkspaceRoot(projectRoot) {
+  const explicit = findUp(projectRoot, (dir) => {
+    const markers = [];
+    for (const name of WORKSPACE_MARKERS) {
+      if (fileExists2(import_path32.default.join(dir, name))) markers.push(name);
+    }
+    if (hasWorkspacesField(dir)) markers.push("package.json#workspaces");
+    for (const name of LOCKFILE_MARKERS) {
+      if (fileExists2(import_path32.default.join(dir, name))) markers.push(name);
+    }
+    return markers.length ? markers : null;
+  });
+  if (explicit) return explicit;
+  const git = findUp(projectRoot, (dir) => hasGitRootMarker(dir) ? [".git"] : null);
+  if (git) return git;
+  return { dir: projectRoot, markers: [] };
+}
+function readGitSubmoduleRoots(workspaceRoot) {
+  const gitmodulesPath = import_path32.default.join(workspaceRoot, ".gitmodules");
+  if (!fileExists2(gitmodulesPath)) return [];
+  let text;
+  try {
+    text = import_fs28.default.readFileSync(gitmodulesPath, "utf8");
+  } catch {
+    return [];
+  }
+  const roots = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*path\s*=\s*(.+)\s*$/);
+    if (!m) continue;
+    const raw = m[1] ? String(m[1]).trim() : "";
+    if (!raw) continue;
+    const abs = import_path32.default.resolve(workspaceRoot, raw);
+    const normalizedWs = realpathOrResolve3(workspaceRoot);
+    const normalizedAbs = realpathOrResolve3(abs);
+    if (normalizedAbs === normalizedWs || normalizedAbs.startsWith(normalizedWs + import_path32.default.sep)) {
+      roots.push(abs);
+    }
+  }
+  return Array.from(new Set(roots.map((p) => realpathOrResolve3(p)))).sort();
+}
+function computeWorkspaceId(workspaceRoot) {
+  const hash = import_crypto8.default.createHash("sha256");
+  hash.update("ionify:workspace:v1\n");
+  const identityFiles = [
+    "package.json",
+    "pnpm-workspace.yaml",
+    "turbo.json",
+    "lerna.json",
+    "nx.json",
+    "rush.json",
+    ".gitmodules"
+  ];
+  for (const name of identityFiles) {
+    const p = import_path32.default.join(workspaceRoot, name);
+    if (!fileExists2(p)) continue;
+    try {
+      hash.update(name);
+      hash.update("\0");
+      hash.update(import_fs28.default.readFileSync(p));
+      hash.update("\0");
+    } catch {
+    }
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+function computeProjectId(workspaceRoot, projectRoot) {
+  const rel = import_path32.default.relative(workspaceRoot, projectRoot).split(import_path32.default.sep).join("/");
+  const normalizedRel = rel && rel !== "." ? rel : "root";
+  const hash = import_crypto8.default.createHash("sha256").update(`ionify:project:v1:${normalizedRel}`).digest("hex");
+  return { id: hash.slice(0, 10), rel: normalizedRel };
+}
+function uniqueRoots(roots) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const r of roots) {
+    const normalized = realpathOrResolve3(import_path32.default.resolve(r));
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+function canonicalPath2(p) {
+  return realpathOrResolve3(import_path32.default.resolve(p));
+}
+function samePath(a, b) {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+function isWithin(child, parent) {
+  const rel = import_path32.default.relative(parent, child);
+  return rel === "" || !rel.startsWith("..") && !import_path32.default.isAbsolute(rel);
+}
+function removeOwnedEntry(entryPath) {
+  let stat;
+  try {
+    stat = import_fs28.default.lstatSync(entryPath);
+  } catch {
+    return false;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    import_fs28.default.unlinkSync(entryPath);
+  } else {
+    import_fs28.default.rmSync(entryPath, { recursive: true, force: true });
+  }
+  return true;
+}
+function workspaceStateBoundElsewhere(workspace) {
+  let raw;
+  try {
+    raw = import_fs28.default.readFileSync(import_path32.default.join(workspace.ionifyDir, STATE_ROOT_MARKER), "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.version === 1 && typeof parsed.workspaceRoot === "string") {
+      return samePath(parsed.workspaceRoot, canonicalPath2(workspace.workspaceRoot)) ? null : parsed.workspaceRoot;
+    }
+  } catch {
+  }
+  return "(an unreadable state-root marker)";
+}
+function admitWorkspaceStateDir(workspace) {
+  const { ionifyDir } = workspace;
+  const workspaceRoot = canonicalPath2(workspace.workspaceRoot);
+  import_fs28.default.mkdirSync(ionifyDir, { recursive: true });
+  const markerPath = import_path32.default.join(ionifyDir, STATE_ROOT_MARKER);
+  const writeMarker2 = () => {
+    const tmp = `${markerPath}.${process.pid}.tmp`;
+    import_fs28.default.writeFileSync(tmp, JSON.stringify({ version: 1, workspaceRoot }), "utf8");
+    import_fs28.default.renameSync(tmp, markerPath);
+  };
+  let raw;
+  try {
+    raw = import_fs28.default.readFileSync(markerPath, "utf8");
+  } catch {
+    writeMarker2();
+    return { status: "adopted" };
+  }
+  let previousRoot = null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.version === 1 && typeof parsed.workspaceRoot === "string") {
+      previousRoot = parsed.workspaceRoot;
+    }
+  } catch {
+  }
+  if (previousRoot !== null && samePath(previousRoot, workspaceRoot)) {
+    return { status: "current" };
+  }
+  const stateDir = canonicalPath2(ionifyDir);
+  const userStateDir = canonicalPath2(import_path32.default.join(import_os4.default.homedir(), ".ionify"));
+  for (const protectedEntry of USER_LEVEL_PROTECTED_ENTRIES) {
+    const protectedDir = canonicalPath2(import_path32.default.join(userStateDir, protectedEntry));
+    if (isWithin(stateDir, protectedDir)) {
+      throw new Error(
+        `[Ionify] Refusing to admit ${ionifyDir}: it resolves into protected user-level state (${protectedDir}).`
+      );
+    }
+  }
+  const removed = [];
+  for (const entry of PATH_BOUND_STATE_ENTRIES) {
+    if (removeOwnedEntry(import_path32.default.join(stateDir, entry))) removed.push(entry);
+  }
+  const casDir = import_path32.default.join(stateDir, "cas");
+  let casVersions = [];
+  try {
+    if (import_fs28.default.lstatSync(casDir).isDirectory()) casVersions = import_fs28.default.readdirSync(casDir);
+  } catch {
+    casVersions = [];
+  }
+  for (const version of casVersions) {
+    const versionDir = import_path32.default.join(casDir, version);
+    try {
+      if (!import_fs28.default.lstatSync(versionDir).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    if (removeOwnedEntry(import_path32.default.join(versionDir, PATH_BOUND_CAS_ENTRY))) {
+      removed.push(`cas/${version}/${PATH_BOUND_CAS_ENTRY}`);
+    }
+  }
+  writeMarker2();
+  return { status: "discarded", previousRoot, removed };
+}
+function resolveWorkspace(startDir, opts = {}) {
+  const startAbs = realpathOrResolve3(import_path32.default.resolve(startDir));
+  const projectRoot = opts.projectRootOverride ? realpathOrResolve3(import_path32.default.resolve(opts.projectRootOverride)) : realpathOrResolve3(findNearestPackageRoot(startAbs) ?? startAbs);
+  const ws = detectWorkspaceRoot(projectRoot);
+  const workspaceRoot = realpathOrResolve3(ws.dir);
+  const ionifyDir = import_path32.default.join(workspaceRoot, ".ionify");
+  const submoduleRoots = readGitSubmoduleRoots(workspaceRoot);
+  const markers = ws.markers;
+  const workspaceId = computeWorkspaceId(workspaceRoot);
+  const { id: projectId, rel: projectRelPath } = computeProjectId(workspaceRoot, projectRoot);
+  const allowedRoots = uniqueRoots([workspaceRoot, projectRoot, ...submoduleRoots]);
+  return {
+    projectRoot,
+    workspaceRoot,
+    ionifyDir,
+    workspaceId,
+    projectId,
+    projectRelPath,
+    markers,
+    submoduleRoots,
+    allowedRoots
+  };
+}
+var import_fs28, import_os4, import_path32, import_crypto8, WORKSPACE_MARKERS, LOCKFILE_MARKERS, STATE_ROOT_MARKER, PATH_BOUND_STATE_ENTRIES, PATH_BOUND_CAS_ENTRY, USER_LEVEL_PROTECTED_ENTRIES;
+var init_workspace = __esm({
+  "src/core/workspace.ts"() {
+    "use strict";
+    init_cjs_shims();
+    import_fs28 = __toESM(require("fs"), 1);
+    import_os4 = __toESM(require("os"), 1);
+    import_path32 = __toESM(require("path"), 1);
+    import_crypto8 = __toESM(require("crypto"), 1);
+    init_config_effect();
+    WORKSPACE_MARKERS = [
+      "pnpm-workspace.yaml",
+      "turbo.json",
+      "lerna.json",
+      "nx.json",
+      "rush.json",
+      ".gitmodules"
+    ];
+    LOCKFILE_MARKERS = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb"];
+    STATE_ROOT_MARKER = "state-root.v1.json";
+    PATH_BOUND_STATE_ENTRIES = [
+      "graph.db",
+      "graph.json",
+      "graph-mutations-v2",
+      "build",
+      "source-freshness.v1.json",
+      "production-publication",
+      "production-readiness",
+      // OB-48 v3 §4.5: retention never outlives the dist ownership proof (PRA) it depends on.
+      "output-retention",
+      "css-demand",
+      "deps",
+      "route-hints.v1.json",
+      "startup-observations.v1.json",
+      "startup-policy.v1.json",
+      CONFIG_EFFECTS_STATE_ENTRY
+    ];
+    PATH_BOUND_CAS_ENTRY = "plan-v3";
+    USER_LEVEL_PROTECTED_ENTRIES = ["global"];
+  }
+});
+
 // src/cli/utils/env.ts
 function parseValue(raw) {
   let value = raw.trim();
@@ -8514,11 +9756,11 @@ function loadEnv(mode = "development", rootDir = process.cwd()) {
   const candidates = [".env", ".env.local", `.env.${modeName}`, `.env.${modeName}.local`];
   const merged = {};
   for (const name of candidates) {
-    const filePath = import_path28.default.resolve(rootDir, name);
-    if (!import_fs25.default.existsSync(filePath) || !import_fs25.default.statSync(filePath).isFile()) {
+    const filePath = import_path33.default.resolve(rootDir, name);
+    if (!import_fs29.default.existsSync(filePath) || !import_fs29.default.statSync(filePath).isFile()) {
       continue;
     }
-    const contents = import_fs25.default.readFileSync(filePath, "utf8");
+    const contents = import_fs29.default.readFileSync(filePath, "utf8");
     const parsed = parseEnvFile(contents);
     Object.assign(merged, parsed);
   }
@@ -8532,21 +9774,21 @@ function loadEnv(mode = "development", rootDir = process.cwd()) {
     ...merged
   };
 }
-var import_fs25, import_path28, injectedEnv;
+var import_fs29, import_path33, injectedEnv;
 var init_env = __esm({
   "src/cli/utils/env.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs25 = __toESM(require("fs"), 1);
-    import_path28 = __toESM(require("path"), 1);
+    import_fs29 = __toESM(require("fs"), 1);
+    import_path33 = __toESM(require("path"), 1);
     injectedEnv = /* @__PURE__ */ new Map();
   }
 });
 
 // src/cli/utils/native-config-loader.ts
 async function importNativeConfigModule(configPath, options = {}) {
-  const ext = import_path29.default.extname(configPath).toLowerCase();
-  const source = import_fs26.default.readFileSync(configPath, "utf8");
+  const ext = import_path34.default.extname(configPath).toLowerCase();
+  const source = import_fs30.default.readFileSync(configPath, "utf8");
   const usesHelper = importsIonifyConfigHelper(source);
   const isJavaScript = ext === ".js" || ext === ".mjs" || ext === ".cjs";
   if (isJavaScript && !usesHelper) return await import((0, import_url6.pathToFileURL)(configPath).href);
@@ -8566,7 +9808,7 @@ function runningNodeSyncModuleHooks() {
 }
 function nextConfigModuleUrl(configPath) {
   const base = (0, import_url6.pathToFileURL)(
-    import_path29.default.join(import_path29.default.dirname(configPath), `.ionify-config.${import_path29.default.basename(configPath)}.mjs`)
+    import_path34.default.join(import_path34.default.dirname(configPath), `.ionify-config.${import_path34.default.basename(configPath)}.mjs`)
   ).href;
   const earlier = configModuleLoads.get(base) ?? 0;
   configModuleLoads.set(base, earlier + 1);
@@ -8608,16 +9850,16 @@ async function importFromMemory(registerHooks, configPath, code) {
   }
 }
 async function importThroughTemporaryFile(configPath, code) {
-  const tmpFile = import_path29.default.join(
-    import_path29.default.dirname(configPath),
+  const tmpFile = import_path34.default.join(
+    import_path34.default.dirname(configPath),
     `.ionify-config.${process.pid}.${Date.now()}.${temporaryConfigModules++}.mjs`
   );
-  import_fs26.default.writeFileSync(tmpFile, code, "utf8");
+  import_fs30.default.writeFileSync(tmpFile, code, "utf8");
   try {
     return await import((0, import_url6.pathToFileURL)(tmpFile).href);
   } finally {
     try {
-      import_fs26.default.rmSync(tmpFile, { force: true });
+      import_fs30.default.rmSync(tmpFile, { force: true });
     } catch {
     }
   }
@@ -8660,13 +9902,13 @@ const __dirname = __ionifyDirname(__filename);
   }
   return code;
 }
-var import_fs26, import_path29, nodeModule, import_url6, CONFIG_HELPER_SPECIFIER, configModuleLoads, temporaryConfigModules;
+var import_fs30, import_path34, nodeModule, import_url6, CONFIG_HELPER_SPECIFIER, configModuleLoads, temporaryConfigModules;
 var init_native_config_loader = __esm({
   "src/cli/utils/native-config-loader.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs26 = __toESM(require("fs"), 1);
-    import_path29 = __toESM(require("path"), 1);
+    import_fs30 = __toESM(require("fs"), 1);
+    import_path34 = __toESM(require("path"), 1);
     nodeModule = __toESM(require("module"), 1);
     import_url6 = require("url");
     init_native();
@@ -8678,6 +9920,19 @@ var init_native_config_loader = __esm({
 });
 
 // src/cli/utils/config.ts
+function workspaceRootOf(projectRoot) {
+  try {
+    return resolveWorkspace(projectRoot, { projectRootOverride: projectRoot }).workspaceRoot;
+  } catch {
+    return null;
+  }
+}
+function applyResolutionContext(projectRoot, configPath, alias) {
+  const workspaceRoot = workspaceRootOf(projectRoot);
+  const context = buildResolutionContext({ projectRoot, workspaceRoot, configPath, alias });
+  publishResolutionContext(context);
+  configureResolverContext(context);
+}
 function resolveConfigMode(mode) {
   return mode || process.env.MODE || process.env.IONIFY_MODE || process.env.NODE_ENV || "development";
 }
@@ -8699,14 +9954,14 @@ function buildConfigEnv(mode, rootDir) {
   return merged;
 }
 function findProjectRoot(startDir) {
-  let dir = import_path30.default.resolve(startDir);
+  let dir = import_path35.default.resolve(startDir);
   for (let i = 0; i < 15; i++) {
-    const pkg = import_path30.default.join(dir, "package.json");
+    const pkg = import_path35.default.join(dir, "package.json");
     try {
-      if (import_fs27.default.existsSync(pkg) && import_fs27.default.statSync(pkg).isFile()) return dir;
+      if (import_fs31.default.existsSync(pkg) && import_fs31.default.statSync(pkg).isFile()) return dir;
     } catch {
     }
-    const parent = import_path30.default.dirname(dir);
+    const parent = import_path35.default.dirname(dir);
     if (!parent || parent === dir) break;
     dir = parent;
   }
@@ -8714,8 +9969,8 @@ function findProjectRoot(startDir) {
 }
 function findConfigFile(cwd) {
   for (const name of CONFIG_BASENAMES) {
-    const candidate = import_path30.default.resolve(cwd, name);
-    if (import_fs27.default.existsSync(candidate) && import_fs27.default.statSync(candidate).isFile()) {
+    const candidate = import_path35.default.resolve(cwd, name);
+    if (import_fs31.default.existsSync(candidate) && import_fs31.default.statSync(candidate).isFile()) {
       return candidate;
     }
   }
@@ -8746,14 +10001,14 @@ async function loadIonifyConfigOnce(cwd, mode) {
   if (!configPath) {
     const projectRoot = findProjectRoot(cwd) ?? cwd;
     cachedConfig = { root: projectRoot };
-    configureResolverAliases(void 0, projectRoot);
+    applyResolutionContext(projectRoot, null, void 0);
     delete process.env.IONIFY_RESOLVE_ALIAS;
     delete process.env.IONIFY_BROWSER_BUILTIN_FALLBACK;
     delete process.env.IONIFY_BROWSER_RUNTIME_GLOBALS;
     return cachedConfig;
   }
   try {
-    const configDir = import_path30.default.dirname(configPath);
+    const configDir = import_path35.default.dirname(configPath);
     const configEnv = buildConfigEnv(configMode, configDir);
     const imported = await importNativeConfigModule(configPath);
     let resolved = imported?.default ?? imported?.config ?? imported ?? null;
@@ -8765,35 +10020,35 @@ async function loadIonifyConfigOnce(cwd, mode) {
     }
     if (resolved && typeof resolved === "object") {
       if (resolved.root) {
-        const rootPath = import_path30.default.isAbsolute(resolved.root) ? resolved.root : import_path30.default.resolve(import_path30.default.dirname(configPath), resolved.root);
-        if (!import_fs27.default.existsSync(rootPath)) {
+        const rootPath = import_path35.default.isAbsolute(resolved.root) ? resolved.root : import_path35.default.resolve(import_path35.default.dirname(configPath), resolved.root);
+        if (!import_fs31.default.existsSync(rootPath)) {
           logError(`Config error: root directory does not exist: ${rootPath}`);
           throw new Error(`Invalid root: ${rootPath}`);
         }
-        if (!import_fs27.default.statSync(rootPath).isDirectory()) {
+        if (!import_fs31.default.statSync(rootPath).isDirectory()) {
           logError(`Config error: root must be a directory: ${rootPath}`);
           throw new Error(`Invalid root: ${rootPath}`);
         }
         resolved.root = rootPath;
-        logInfo(`Using project root: ${import_path30.default.relative(cwd, rootPath)}`);
+        logInfo(`Using project root: ${import_path35.default.relative(cwd, rootPath)}`);
       } else {
-        resolved.root = import_path30.default.dirname(configPath);
+        resolved.root = import_path35.default.dirname(configPath);
       }
       if (resolved.optimizeDeps?.esbuildOptions) {
         logWarn("optimizeDeps.esbuildOptions is not supported in Ionify (uses native Rust optimizer). This option will be ignored.");
       }
       cachedConfig = resolved;
-      const baseDir = typeof resolved.root === "string" && resolved.root.length > 0 ? resolved.root : import_path30.default.dirname(configPath);
+      const baseDir = typeof resolved.root === "string" && resolved.root.length > 0 ? resolved.root : import_path35.default.dirname(configPath);
       const aliases = resolved?.resolve?.alias;
       if (aliases && typeof aliases === "object") {
-        configureResolverAliases(aliases, baseDir);
+        applyResolutionContext(baseDir, configPath, aliases);
         try {
           process.env.IONIFY_RESOLVE_ALIAS = JSON.stringify(aliases);
         } catch {
           delete process.env.IONIFY_RESOLVE_ALIAS;
         }
       } else {
-        configureResolverAliases(void 0, baseDir);
+        applyResolutionContext(baseDir, configPath, void 0);
         delete process.env.IONIFY_RESOLVE_ALIAS;
       }
       const builtinFallback = resolved?.resolve?.builtinFallback;
@@ -8804,11 +10059,17 @@ async function loadIonifyConfigOnce(cwd, mode) {
       }
       const runtimeGlobals = resolved?.resolve?.runtimeGlobals;
       if (runtimeGlobals && typeof runtimeGlobals === "object" && !Array.isArray(runtimeGlobals)) {
-        process.env.IONIFY_BROWSER_RUNTIME_GLOBALS = JSON.stringify(runtimeGlobals);
+        process.env.IONIFY_BROWSER_RUNTIME_GLOBALS = JSON.stringify(
+          resolveRuntimeGlobalProviders({
+            projectRoot: baseDir,
+            workspaceRoot: workspaceRootOf(baseDir),
+            runtimeGlobals
+          })
+        );
       } else {
         delete process.env.IONIFY_BROWSER_RUNTIME_GLOBALS;
       }
-      logInfo(`Loaded ionify config from ${import_path30.default.relative(cwd, configPath)}`);
+      logInfo(`Loaded ionify config from ${import_path35.default.relative(cwd, configPath)}`);
     } else {
       throw new Error("Config did not export an object");
     }
@@ -8817,6 +10078,7 @@ async function loadIonifyConfigOnce(cwd, mode) {
     logError(`${failure.message}; refusing to continue with default configuration`, err);
     cachedConfig = null;
     configureResolverAliases(void 0, cwd);
+    clearResolutionContext();
     delete process.env.IONIFY_RESOLVE_ALIAS;
     delete process.env.IONIFY_BROWSER_BUILTIN_FALLBACK;
     delete process.env.IONIFY_BROWSER_RUNTIME_GLOBALS;
@@ -8824,15 +10086,17 @@ async function loadIonifyConfigOnce(cwd, mode) {
   }
   return cachedConfig;
 }
-var import_fs27, import_path30, CONFIG_BASENAMES, cachedConfig, configLoaded, configLoading, IonifyConfigLoadError;
+var import_fs31, import_path35, CONFIG_BASENAMES, cachedConfig, configLoaded, configLoading, IonifyConfigLoadError;
 var init_config = __esm({
   "src/cli/utils/config.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs27 = __toESM(require("fs"), 1);
-    import_path30 = __toESM(require("path"), 1);
+    import_fs31 = __toESM(require("fs"), 1);
+    import_path35 = __toESM(require("path"), 1);
     init_logger();
     init_resolver();
+    init_resolution_context();
+    init_workspace();
     init_env();
     init_native_config_loader();
     CONFIG_BASENAMES = [
@@ -8861,14 +10125,14 @@ function readLockfile(workspaceRoot, projectRoot) {
   const roots = [workspaceRoot, projectRoot].filter(Boolean);
   const uniqueRoots3 = [];
   for (const r of roots) {
-    const abs = import_path31.default.resolve(r);
+    const abs = import_path36.default.resolve(r);
     if (!uniqueRoots3.includes(abs)) uniqueRoots3.push(abs);
   }
   for (const root of uniqueRoots3) {
     for (const name of LOCKFILE_ORDER) {
-      const filePath = import_path31.default.join(root, name);
-      if (!import_fs28.default.existsSync(filePath)) continue;
-      const contents = import_fs28.default.readFileSync(filePath);
+      const filePath = import_path36.default.join(root, name);
+      if (!import_fs32.default.existsSync(filePath)) continue;
+      const contents = import_fs32.default.readFileSync(filePath);
       return { name, path: filePath, contents, packageCount: estimateLockfilePackageCount(name, contents) };
     }
   }
@@ -8906,13 +10170,13 @@ function estimateLockfilePackageCount(name, contents) {
   }
   return null;
 }
-var import_fs28, import_path31, LOCKFILE_ORDER;
+var import_fs32, import_path36, LOCKFILE_ORDER;
 var init_lockfile = __esm({
   "src/cli/utils/lockfile.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs28 = __toESM(require("fs"), 1);
-    import_path31 = __toESM(require("path"), 1);
+    import_fs32 = __toESM(require("fs"), 1);
+    import_path36 = __toESM(require("path"), 1);
     LOCKFILE_ORDER = [
       "pnpm-lock.yaml",
       "package-lock.json",
@@ -9124,312 +10388,6 @@ var init_parser = __esm({
   }
 });
 
-// src/core/workspace.ts
-function realpathOrResolve3(absPath) {
-  try {
-    const fn = import_fs29.default.realpathSync.native;
-    if (fn) return fn(absPath);
-    return import_fs29.default.realpathSync(absPath);
-  } catch {
-    return import_path32.default.resolve(absPath);
-  }
-}
-function fileExists2(filePath) {
-  try {
-    return import_fs29.default.existsSync(filePath) && import_fs29.default.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-function dirExists(dirPath) {
-  try {
-    return import_fs29.default.existsSync(dirPath) && import_fs29.default.statSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-function hasGitRootMarker(dir) {
-  const dotGit = import_path32.default.join(dir, ".git");
-  return fileExists2(dotGit) || dirExists(dotGit);
-}
-function hasWorkspacesField(dir) {
-  const pkgPath = import_path32.default.join(dir, "package.json");
-  if (!fileExists2(pkgPath)) return false;
-  try {
-    const raw = import_fs29.default.readFileSync(pkgPath, "utf8");
-    const parsed = JSON.parse(raw);
-    const ws = parsed?.workspaces;
-    if (Array.isArray(ws) && ws.length > 0) return true;
-    if (ws && typeof ws === "object") return true;
-  } catch {
-    return false;
-  }
-  return false;
-}
-function findUp(startDir, predicate) {
-  let current = import_path32.default.resolve(startDir);
-  for (let i = 0; i < 50; i++) {
-    const markers = predicate(current);
-    if (markers && markers.length) return { dir: current, markers };
-    const parent = import_path32.default.dirname(current);
-    if (!parent || parent === current) break;
-    current = parent;
-  }
-  return null;
-}
-function findNearestPackageRoot(startDir) {
-  const found = findUp(startDir, (dir) => fileExists2(import_path32.default.join(dir, "package.json")) ? ["package.json"] : null);
-  return found?.dir ?? null;
-}
-function detectWorkspaceRoot(projectRoot) {
-  const explicit = findUp(projectRoot, (dir) => {
-    const markers = [];
-    for (const name of WORKSPACE_MARKERS) {
-      if (fileExists2(import_path32.default.join(dir, name))) markers.push(name);
-    }
-    if (hasWorkspacesField(dir)) markers.push("package.json#workspaces");
-    for (const name of LOCKFILE_MARKERS) {
-      if (fileExists2(import_path32.default.join(dir, name))) markers.push(name);
-    }
-    return markers.length ? markers : null;
-  });
-  if (explicit) return explicit;
-  const git = findUp(projectRoot, (dir) => hasGitRootMarker(dir) ? [".git"] : null);
-  if (git) return git;
-  return { dir: projectRoot, markers: [] };
-}
-function readGitSubmoduleRoots(workspaceRoot) {
-  const gitmodulesPath = import_path32.default.join(workspaceRoot, ".gitmodules");
-  if (!fileExists2(gitmodulesPath)) return [];
-  let text;
-  try {
-    text = import_fs29.default.readFileSync(gitmodulesPath, "utf8");
-  } catch {
-    return [];
-  }
-  const roots = [];
-  for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/^\s*path\s*=\s*(.+)\s*$/);
-    if (!m) continue;
-    const raw = m[1] ? String(m[1]).trim() : "";
-    if (!raw) continue;
-    const abs = import_path32.default.resolve(workspaceRoot, raw);
-    const normalizedWs = realpathOrResolve3(workspaceRoot);
-    const normalizedAbs = realpathOrResolve3(abs);
-    if (normalizedAbs === normalizedWs || normalizedAbs.startsWith(normalizedWs + import_path32.default.sep)) {
-      roots.push(abs);
-    }
-  }
-  return Array.from(new Set(roots.map((p) => realpathOrResolve3(p)))).sort();
-}
-function computeWorkspaceId(workspaceRoot) {
-  const hash = import_crypto7.default.createHash("sha256");
-  hash.update("ionify:workspace:v1\n");
-  const identityFiles = [
-    "package.json",
-    "pnpm-workspace.yaml",
-    "turbo.json",
-    "lerna.json",
-    "nx.json",
-    "rush.json",
-    ".gitmodules"
-  ];
-  for (const name of identityFiles) {
-    const p = import_path32.default.join(workspaceRoot, name);
-    if (!fileExists2(p)) continue;
-    try {
-      hash.update(name);
-      hash.update("\0");
-      hash.update(import_fs29.default.readFileSync(p));
-      hash.update("\0");
-    } catch {
-    }
-  }
-  return hash.digest("hex").slice(0, 12);
-}
-function computeProjectId(workspaceRoot, projectRoot) {
-  const rel = import_path32.default.relative(workspaceRoot, projectRoot).split(import_path32.default.sep).join("/");
-  const normalizedRel = rel && rel !== "." ? rel : "root";
-  const hash = import_crypto7.default.createHash("sha256").update(`ionify:project:v1:${normalizedRel}`).digest("hex");
-  return { id: hash.slice(0, 10), rel: normalizedRel };
-}
-function uniqueRoots(roots) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const r of roots) {
-    const normalized = realpathOrResolve3(import_path32.default.resolve(r));
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
-    out.push(normalized);
-  }
-  return out;
-}
-function canonicalPath2(p) {
-  return realpathOrResolve3(import_path32.default.resolve(p));
-}
-function samePath(a, b) {
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-function isWithin(child, parent) {
-  const rel = import_path32.default.relative(parent, child);
-  return rel === "" || !rel.startsWith("..") && !import_path32.default.isAbsolute(rel);
-}
-function removeOwnedEntry(entryPath) {
-  let stat;
-  try {
-    stat = import_fs29.default.lstatSync(entryPath);
-  } catch {
-    return false;
-  }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    import_fs29.default.unlinkSync(entryPath);
-  } else {
-    import_fs29.default.rmSync(entryPath, { recursive: true, force: true });
-  }
-  return true;
-}
-function workspaceStateBoundElsewhere(workspace) {
-  let raw;
-  try {
-    raw = import_fs29.default.readFileSync(import_path32.default.join(workspace.ionifyDir, STATE_ROOT_MARKER), "utf8");
-  } catch {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed?.version === 1 && typeof parsed.workspaceRoot === "string") {
-      return samePath(parsed.workspaceRoot, canonicalPath2(workspace.workspaceRoot)) ? null : parsed.workspaceRoot;
-    }
-  } catch {
-  }
-  return "(an unreadable state-root marker)";
-}
-function admitWorkspaceStateDir(workspace) {
-  const { ionifyDir } = workspace;
-  const workspaceRoot = canonicalPath2(workspace.workspaceRoot);
-  import_fs29.default.mkdirSync(ionifyDir, { recursive: true });
-  const markerPath = import_path32.default.join(ionifyDir, STATE_ROOT_MARKER);
-  const writeMarker = () => {
-    const tmp = `${markerPath}.${process.pid}.tmp`;
-    import_fs29.default.writeFileSync(tmp, JSON.stringify({ version: 1, workspaceRoot }), "utf8");
-    import_fs29.default.renameSync(tmp, markerPath);
-  };
-  let raw;
-  try {
-    raw = import_fs29.default.readFileSync(markerPath, "utf8");
-  } catch {
-    writeMarker();
-    return { status: "adopted" };
-  }
-  let previousRoot = null;
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed?.version === 1 && typeof parsed.workspaceRoot === "string") {
-      previousRoot = parsed.workspaceRoot;
-    }
-  } catch {
-  }
-  if (previousRoot !== null && samePath(previousRoot, workspaceRoot)) {
-    return { status: "current" };
-  }
-  const stateDir = canonicalPath2(ionifyDir);
-  const userStateDir = canonicalPath2(import_path32.default.join(import_os4.default.homedir(), ".ionify"));
-  for (const protectedEntry of USER_LEVEL_PROTECTED_ENTRIES) {
-    const protectedDir = canonicalPath2(import_path32.default.join(userStateDir, protectedEntry));
-    if (isWithin(stateDir, protectedDir)) {
-      throw new Error(
-        `[Ionify] Refusing to admit ${ionifyDir}: it resolves into protected user-level state (${protectedDir}).`
-      );
-    }
-  }
-  const removed = [];
-  for (const entry of PATH_BOUND_STATE_ENTRIES) {
-    if (removeOwnedEntry(import_path32.default.join(stateDir, entry))) removed.push(entry);
-  }
-  const casDir = import_path32.default.join(stateDir, "cas");
-  let casVersions = [];
-  try {
-    if (import_fs29.default.lstatSync(casDir).isDirectory()) casVersions = import_fs29.default.readdirSync(casDir);
-  } catch {
-    casVersions = [];
-  }
-  for (const version of casVersions) {
-    const versionDir = import_path32.default.join(casDir, version);
-    try {
-      if (!import_fs29.default.lstatSync(versionDir).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    if (removeOwnedEntry(import_path32.default.join(versionDir, PATH_BOUND_CAS_ENTRY))) {
-      removed.push(`cas/${version}/${PATH_BOUND_CAS_ENTRY}`);
-    }
-  }
-  writeMarker();
-  return { status: "discarded", previousRoot, removed };
-}
-function resolveWorkspace(startDir, opts = {}) {
-  const startAbs = realpathOrResolve3(import_path32.default.resolve(startDir));
-  const projectRoot = opts.projectRootOverride ? realpathOrResolve3(import_path32.default.resolve(opts.projectRootOverride)) : realpathOrResolve3(findNearestPackageRoot(startAbs) ?? startAbs);
-  const ws = detectWorkspaceRoot(projectRoot);
-  const workspaceRoot = realpathOrResolve3(ws.dir);
-  const ionifyDir = import_path32.default.join(workspaceRoot, ".ionify");
-  const submoduleRoots = readGitSubmoduleRoots(workspaceRoot);
-  const markers = ws.markers;
-  const workspaceId = computeWorkspaceId(workspaceRoot);
-  const { id: projectId, rel: projectRelPath } = computeProjectId(workspaceRoot, projectRoot);
-  const allowedRoots = uniqueRoots([workspaceRoot, projectRoot, ...submoduleRoots]);
-  return {
-    projectRoot,
-    workspaceRoot,
-    ionifyDir,
-    workspaceId,
-    projectId,
-    projectRelPath,
-    markers,
-    submoduleRoots,
-    allowedRoots
-  };
-}
-var import_fs29, import_os4, import_path32, import_crypto7, WORKSPACE_MARKERS, LOCKFILE_MARKERS, STATE_ROOT_MARKER, PATH_BOUND_STATE_ENTRIES, PATH_BOUND_CAS_ENTRY, USER_LEVEL_PROTECTED_ENTRIES;
-var init_workspace = __esm({
-  "src/core/workspace.ts"() {
-    "use strict";
-    init_cjs_shims();
-    import_fs29 = __toESM(require("fs"), 1);
-    import_os4 = __toESM(require("os"), 1);
-    import_path32 = __toESM(require("path"), 1);
-    import_crypto7 = __toESM(require("crypto"), 1);
-    init_config_effect();
-    WORKSPACE_MARKERS = [
-      "pnpm-workspace.yaml",
-      "turbo.json",
-      "lerna.json",
-      "nx.json",
-      "rush.json",
-      ".gitmodules"
-    ];
-    LOCKFILE_MARKERS = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb"];
-    STATE_ROOT_MARKER = "state-root.v1.json";
-    PATH_BOUND_STATE_ENTRIES = [
-      "graph.db",
-      "graph.json",
-      "graph-mutations-v2",
-      "build",
-      "source-freshness.v1.json",
-      "production-publication",
-      "production-readiness",
-      "css-demand",
-      "deps",
-      "route-hints.v1.json",
-      "startup-observations.v1.json",
-      "startup-policy.v1.json",
-      CONFIG_EFFECTS_STATE_ENTRY
-    ];
-    PATH_BOUND_CAS_ENTRY = "plan-v3";
-    USER_LEVEL_PROTECTED_ENTRIES = ["global"];
-  }
-});
-
 // src/core/deps/usage.ts
 function isBareSpecifier(spec) {
   if (!spec) return false;
@@ -9560,7 +10518,7 @@ function collectImportedBindingValueReferences(node, importedLocals, out, shadow
   }
 }
 function parseModuleForUsage(absPath, code) {
-  const ext = import_path33.default.extname(absPath).toLowerCase();
+  const ext = import_path37.default.extname(absPath).toLowerCase();
   const isTypeScript = ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts";
   const isTsx = ext === ".tsx";
   const isJsx = ext === ".jsx";
@@ -9673,8 +10631,8 @@ function collectRuntimeMutationFactsForFiles(files, parserMode) {
       jobs.push({
         id: filePath,
         filePath,
-        ext: import_path33.default.extname(filePath).toLowerCase(),
-        code: import_fs30.default.readFileSync(filePath, "utf8")
+        ext: import_path37.default.extname(filePath).toLowerCase(),
+        code: import_fs33.default.readFileSync(filePath, "utf8")
       });
     } catch {
       return null;
@@ -9752,10 +10710,10 @@ function resolveDepEntryForBareImport(spec, importerAbs) {
   return { fileName: dep.fileName, entryPath: fsPath, packageName, packageVersion, moduleFormat };
 }
 function safeRealpath(absPath) {
-  const resolved = import_path33.default.resolve(absPath);
+  const resolved = import_path37.default.resolve(absPath);
   try {
-    const nativeFn = import_fs30.default.realpathSync.native;
-    return nativeFn ? nativeFn(resolved) : import_fs30.default.realpathSync(resolved);
+    const nativeFn = import_fs33.default.realpathSync.native;
+    return nativeFn ? nativeFn(resolved) : import_fs33.default.realpathSync(resolved);
   } catch {
     return resolved;
   }
@@ -9844,14 +10802,14 @@ function normalizeAllowedRoots(roots) {
 function isWithinAllowedRoots(absPath, allowedRoots) {
   for (const root of allowedRoots) {
     if (absPath === root) return true;
-    if (absPath.startsWith(root + import_path33.default.sep)) return true;
+    if (absPath.startsWith(root + import_path37.default.sep)) return true;
   }
   return false;
 }
 function normalizeProjectKey(rootDir, absPath) {
   const normalizedRoot = safeRealpath(rootDir);
   const normalizedPath = safeRealpath(absPath);
-  const rel = import_path33.default.relative(normalizedRoot, normalizedPath).replace(/\\/g, "/");
+  const rel = import_path37.default.relative(normalizedRoot, normalizedPath).replace(/\\/g, "/");
   if (!rel || rel === ".") return ".";
   return rel;
 }
@@ -9866,7 +10824,7 @@ async function scanDepUsageFacts(options) {
   const runtimeDemands = /* @__PURE__ */ new Map();
   for (const entry of entries) {
     if (typeof entry !== "string" || entry.length === 0) continue;
-    const abs = import_path33.default.isAbsolute(entry) ? entry : import_path33.default.resolve(rootDir, entry);
+    const abs = import_path37.default.isAbsolute(entry) ? entry : import_path37.default.resolve(rootDir, entry);
     queue.push({
       absPath: abs,
       entryRootKey: normalizeProjectKey(rootDir, abs)
@@ -9880,14 +10838,14 @@ async function scanDepUsageFacts(options) {
     if (visitedFiles.has(visitKey)) continue;
     visitedFiles.add(visitKey);
     if (!isWithinAllowedRoots(absPath, allowedRoots)) continue;
-    if (absPath.includes(`${import_path33.default.sep}node_modules${import_path33.default.sep}`)) continue;
-    const ext = import_path33.default.extname(absPath).toLowerCase();
+    if (absPath.includes(`${import_path37.default.sep}node_modules${import_path37.default.sep}`)) continue;
+    const ext = import_path37.default.extname(absPath).toLowerCase();
     if (!SCAN_EXTS.has(ext)) continue;
     if (absPath.endsWith(".d.ts")) continue;
-    if (!import_fs30.default.existsSync(absPath)) continue;
+    if (!import_fs33.default.existsSync(absPath)) continue;
     let code = "";
     try {
-      code = import_fs30.default.readFileSync(absPath, "utf8");
+      code = import_fs33.default.readFileSync(absPath, "utf8");
     } catch {
       continue;
     }
@@ -9897,7 +10855,7 @@ async function scanDepUsageFacts(options) {
       const source = record.source;
       if (typeof source !== "string" || source.length === 0) continue;
       const resolvedImport = resolveImport(source, absPath);
-      const resolvedLocalImport = resolvedImport && isWithinAllowedRoots(safeRealpath(resolvedImport), allowedRoots) && !resolvedImport.includes(`${import_path33.default.sep}node_modules${import_path33.default.sep}`) ? resolvedImport : null;
+      const resolvedLocalImport = resolvedImport && isWithinAllowedRoots(safeRealpath(resolvedImport), allowedRoots) && !resolvedImport.includes(`${import_path37.default.sep}node_modules${import_path37.default.sep}`) ? resolvedImport : null;
       if (resolvedLocalImport) {
         queue.push({ absPath: resolvedLocalImport, entryRootKey });
         continue;
@@ -10044,21 +11002,21 @@ async function scanDepEntryPaths(options) {
   const entryPaths = /* @__PURE__ */ new Map();
   for (const entry of entries) {
     if (typeof entry !== "string" || entry.length === 0) continue;
-    queue.push(import_path33.default.isAbsolute(entry) ? entry : import_path33.default.resolve(rootDir, entry));
+    queue.push(import_path37.default.isAbsolute(entry) ? entry : import_path37.default.resolve(rootDir, entry));
   }
   while (queue.length) {
     const absPath = safeRealpath(queue.shift());
     if (visitedFiles.has(absPath)) continue;
     visitedFiles.add(absPath);
     if (!isWithinAllowedRoots(absPath, allowedRoots)) continue;
-    if (absPath.includes(`${import_path33.default.sep}node_modules${import_path33.default.sep}`)) continue;
-    const ext = import_path33.default.extname(absPath).toLowerCase();
+    if (absPath.includes(`${import_path37.default.sep}node_modules${import_path37.default.sep}`)) continue;
+    const ext = import_path37.default.extname(absPath).toLowerCase();
     if (!SCAN_EXTS.has(ext)) continue;
     if (absPath.endsWith(".d.ts")) continue;
-    if (!import_fs30.default.existsSync(absPath)) continue;
+    if (!import_fs33.default.existsSync(absPath)) continue;
     let code = "";
     try {
-      code = import_fs30.default.readFileSync(absPath, "utf8");
+      code = import_fs33.default.readFileSync(absPath, "utf8");
     } catch {
       continue;
     }
@@ -10068,7 +11026,7 @@ async function scanDepEntryPaths(options) {
       const source = record.source;
       if (typeof source !== "string" || source.length === 0) continue;
       const resolvedImport = resolveImport(source, absPath);
-      const resolvedLocalImport = resolvedImport && isWithinAllowedRoots(safeRealpath(resolvedImport), allowedRoots) && !resolvedImport.includes(`${import_path33.default.sep}node_modules${import_path33.default.sep}`) ? resolvedImport : null;
+      const resolvedLocalImport = resolvedImport && isWithinAllowedRoots(safeRealpath(resolvedImport), allowedRoots) && !resolvedImport.includes(`${import_path37.default.sep}node_modules${import_path37.default.sep}`) ? resolvedImport : null;
       if (resolvedLocalImport) {
         queue.push(resolvedLocalImport);
         continue;
@@ -10087,13 +11045,13 @@ async function scanDepEntryPaths(options) {
   }
   return Array.from(entryPaths.values()).sort((a, b) => a.entryPath.localeCompare(b.entryPath));
 }
-var import_fs30, import_path33, SCAN_EXTS;
+var import_fs33, import_path37, SCAN_EXTS;
 var init_usage = __esm({
   "src/core/deps/usage.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs30 = __toESM(require("fs"), 1);
-    import_path33 = __toESM(require("path"), 1);
+    import_fs33 = __toESM(require("fs"), 1);
+    import_path37 = __toESM(require("path"), 1);
     init_first_use();
     init_resolver();
     init_native();
@@ -10155,7 +11113,35 @@ function buildDefineRecipe(definitions) {
   }
   return { replacements, importMetaEnvLiteral };
 }
-function buildDefineConfig(userDefine, envValues, envPrefix = ["VITE_", "IONIFY_"]) {
+function publishDependencyDefine(defineConfig, ionifyDir) {
+  const recipe = buildDefineRecipe(defineConfig ?? {});
+  if (recipe.replacements.length === 0 && recipe.importMetaEnvLiteral === null) {
+    delete process.env[DPL_DEFINE_ENV];
+    return;
+  }
+  const json = JSON.stringify(recipe);
+  if (Buffer.byteLength(json) <= DPL_DEFINE_INLINE_LIMIT) {
+    process.env[DPL_DEFINE_ENV] = json;
+    return;
+  }
+  const dir = import_path38.default.join(ionifyDir, "define");
+  const file = import_path38.default.join(dir, `${import_crypto9.default.createHash("sha256").update(json).digest("hex").slice(0, 32)}.json`);
+  if (!import_fs34.default.existsSync(file)) {
+    import_fs34.default.mkdirSync(dir, { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    import_fs34.default.writeFileSync(tmp, json);
+    import_fs34.default.renameSync(tmp, file);
+  }
+  process.env[DPL_DEFINE_ENV] = `@${file}`;
+}
+function resolveEffectiveNodeEnv(userDefine, processNodeEnv) {
+  if (userDefine && Object.prototype.hasOwnProperty.call(userDefine, "process.env.NODE_ENV")) {
+    const value = defineValueOf(userDefine["process.env.NODE_ENV"]);
+    if (typeof value === "string") return { value, fromDefine: true };
+  }
+  return { value: processNodeEnv, fromDefine: false };
+}
+function buildDefineConfig(userDefine, envValues, envPrefix = ["VITE_", "IONIFY_"], options = {}) {
   const define = { ...userDefine || {} };
   for (const key of Object.keys(define)) {
     if (!DEFINE_KEY_PATTERN.test(key)) {
@@ -10195,12 +11181,12 @@ function buildDefineConfig(userDefine, envValues, envPrefix = ["VITE_", "IONIFY_
       }
     }
   } else {
-    const isProductionRuntime = envValues.NODE_ENV === "production";
+    const isProductionRuntime = resolveEffectiveNodeEnv(userDefine, envValues.NODE_ENV).value === "production";
     envObj = {
       MODE: envValues.MODE ?? "development",
       DEV: !isProductionRuntime,
       PROD: isProductionRuntime,
-      BASE_URL: "/",
+      BASE_URL: options.baseUrl ?? "/",
       SSR: false
     };
     for (const [key, value] of Object.entries(prefixedEnvVars)) envObj[key] = value;
@@ -10292,12 +11278,17 @@ function substituteEnvPlaceholders(input, envValues, envPrefix = ["VITE_", "IONI
     return replacement !== void 0 ? replacement : match;
   });
 }
-var DefineConfigError, IMPORT_META_ENV_PREFIX, DEFINE_KEY_PATTERN, ENV_PLACEHOLDER_PATTERN;
+var import_crypto9, import_fs34, import_path38, DPL_DEFINE_ENV, DPL_DEFINE_INLINE_LIMIT, DefineConfigError, IMPORT_META_ENV_PREFIX, DEFINE_KEY_PATTERN, ENV_PLACEHOLDER_PATTERN;
 var init_define = __esm({
   "src/core/utils/define.ts"() {
     "use strict";
     init_cjs_shims();
+    import_crypto9 = __toESM(require("crypto"), 1);
+    import_fs34 = __toESM(require("fs"), 1);
+    import_path38 = __toESM(require("path"), 1);
     init_native();
+    DPL_DEFINE_ENV = "IONIFY_DPL_DEFINE";
+    DPL_DEFINE_INLINE_LIMIT = 32 * 1024;
     DefineConfigError = class extends Error {
       code;
       constructor(code, message) {
@@ -10309,6 +11300,220 @@ var init_define = __esm({
     IMPORT_META_ENV_PREFIX = "import.meta.env.";
     DEFINE_KEY_PATTERN = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
     ENV_PLACEHOLDER_PATTERN = /%([A-Z0-9_]+)%/g;
+  }
+});
+
+// src/core/dpl-refusal.ts
+function firstLine(reason) {
+  const text = reason instanceof Error ? reason.message : String(reason ?? "");
+  return text.split("\n")[0].trim();
+}
+function noteDplRefusal(reason) {
+  const line = firstLine(reason);
+  if (!line || recorded.includes(line) || recorded.length >= MAX_RECORDED) return;
+  recorded.push(line);
+}
+function resetDplRefusals() {
+  recorded.length = 0;
+}
+function dplRefusalGuidance(reason) {
+  const provider = NO_PROVIDER_RE.exec(reason);
+  if (provider) {
+    const globalName = provider[1];
+    const reads = (provider[2] ?? "").split(",").map((read) => read.trim()).filter((read) => read.startsWith(`${globalName}.`) && /^[A-Za-z_$][\w$.]*$/.test(read));
+    const valueRead = reads.find((read) => read.split(".").length > 2) ?? null;
+    const defineExample = valueRead ?? `${globalName}.env.SOME_FLAG`;
+    return `'${globalName}' does not exist in a browser and nothing provides it. ` + (valueRead ? `If the dependency only reads a value, give it one: define: { '${defineExample}': '"..."' }. ` : `If the dependency only reads a value (such as ${defineExample}), give it one with define. `) + `If it needs the object itself, declare the module that provides it: resolve: { runtimeGlobals: { ${globalName}: '<package or ./project/file>' } }. Ionify does not add a polyfill or a provider on its own.`;
+  }
+  const write = WRITE_TARGET_RE.exec(reason);
+  if (write) {
+    return `A dependency writes to ${write[2]} or to a property under it, and define replaces ${write[2]} with a constant value, so the write could never be observed. Remove the define entry for ${write[2]}, or define a more specific key that the dependency only reads.`;
+  }
+  return null;
+}
+function describeDplRefusals(reasons = recorded) {
+  if (reasons.length === 0) return "";
+  const lines = [];
+  const guidance = [];
+  for (const reason of reasons.slice(0, 5)) {
+    lines.push(`
+  cause: ${reason}`);
+    const fix = dplRefusalGuidance(reason);
+    if (fix && !guidance.includes(fix)) guidance.push(fix);
+  }
+  if (reasons.length > 5) lines.push(`
+  (+${reasons.length - 5} more optimizer refusals)`);
+  for (const fix of guidance) lines.push(`
+  fix: ${fix}`);
+  return lines.join("");
+}
+var MAX_RECORDED, recorded, NO_PROVIDER_RE, WRITE_TARGET_RE;
+var init_dpl_refusal = __esm({
+  "src/core/dpl-refusal.ts"() {
+    "use strict";
+    init_cjs_shims();
+    MAX_RECORDED = 16;
+    recorded = [];
+    NO_PROVIDER_RE = /Browser runtime global '([^']+)' has no DPL provider(?: \(reads ([^)]*)\))?/;
+    WRITE_TARGET_RE = /define-write-target: (\S+) \(([^)]+)\)/;
+  }
+});
+
+// src/core/deployment-base.ts
+function normalizeDeploymentBase(raw) {
+  if (raw === void 0 || raw === null) return ROOT_DEPLOYMENT_BASE;
+  if (typeof raw !== "string") {
+    throw new DeploymentBaseError("IONIFY_BASE_UNSUPPORTED", `base must be a string, received ${typeof raw}`);
+  }
+  const value = raw.trim();
+  if (value === "/") return ROOT_DEPLOYMENT_BASE;
+  if (value === "" || value === "./" || value === ".") return { kind: "relative", value: "./" };
+  if (/[\s"'<>`\\]/.test(value) || value.includes("?") || value.includes("#")) {
+    throw new DeploymentBaseError(
+      "IONIFY_BASE_UNSUPPORTED",
+      `base ${JSON.stringify(raw)} holds a character that cannot appear in a deployment base (whitespace, quote, <, >, \\, ? or #)`
+    );
+  }
+  if (ABSOLUTE_URL_RE.test(value) || value.startsWith("/")) {
+    if (!ABSOLUTE_URL_RE.test(value) && value.startsWith("//")) {
+      throw new DeploymentBaseError("IONIFY_BASE_UNSUPPORTED", `base ${JSON.stringify(raw)} is not a path or a URL`);
+    }
+    return { kind: "absolute", value: value.endsWith("/") ? value : `${value}/` };
+  }
+  throw new DeploymentBaseError(
+    "IONIFY_BASE_UNSUPPORTED",
+    `base ${JSON.stringify(raw)} is not supported: use "/" (root), an absolute path such as "/app/", a URL such as "https://cdn.example.com/app/", or "./" for a relative deployment`
+  );
+}
+function deploymentBaseIdentity(base) {
+  return base.kind === "root" ? null : `${base.kind}:${base.value}`;
+}
+function stripLeadingSlash(ref) {
+  return ref.startsWith("/") ? ref.slice(1) : ref;
+}
+function projectDocumentRef(base, canonical) {
+  const rel = stripLeadingSlash(canonical);
+  if (base.kind === "root") return `/${rel}`;
+  return `${base.value}${rel}`;
+}
+function projectModuleRef(base, fromRel, toRel) {
+  const to = stripLeadingSlash(toRel);
+  if (base.kind === "root") return `/${to}`;
+  const rel = import_path39.default.posix.relative(import_path39.default.posix.dirname(stripLeadingSlash(fromRel)), to);
+  return rel.startsWith(".") ? rel : `./${rel}`;
+}
+function baseUrlValue(base) {
+  return base.value;
+}
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function replaceWholeRefs(code, table) {
+  if (table.size === 0) return code;
+  const keys = [...table.keys()].sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
+  const re = new RegExp(keys.map(escapeRegExp).join("|"), "g");
+  return code.replace(re, (match, offset, whole) => {
+    if (offset > 0 && PATH_CHAR_RE.test(whole[offset - 1])) return match;
+    return table.get(match);
+  });
+}
+function projectionTable(scope) {
+  const table = /* @__PURE__ */ new Map();
+  for (const url2 of scope.chunkUrls) table.set(url2, projectModuleRef(scope.base, scope.fromRel, url2));
+  for (const url2 of scope.assetUrls) table.set(url2, projectDocumentRef(scope.base, url2));
+  return table;
+}
+function projectChunkCode(code, scope) {
+  if (scope.base.kind === "root") return code;
+  const table = projectionTable(scope);
+  const projected = replaceWholeRefs(code, table);
+  if (unprojectChunkCode(projected, scope) !== code) {
+    throw new DeploymentBaseError(
+      "IONIFY_BASE_PROJECTION_NOT_REVERSIBLE",
+      `chunk ${scope.fromRel} cannot be projected into base ${scope.base.value} reversibly (its code already holds a deployed form of one of its own references)`
+    );
+  }
+  return projected;
+}
+function unprojectChunkCode(code, scope) {
+  if (scope.base.kind === "root") return code;
+  const inverse = /* @__PURE__ */ new Map();
+  for (const [canonical, deployed] of projectionTable(scope)) inverse.set(deployed, canonical);
+  return replaceWholeRefs(code, inverse);
+}
+function resolveDocumentRef(ref) {
+  const value = ref.trim();
+  if (!value || ABSOLUTE_URL_RE.test(value) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return null;
+  const end = value.search(/[?#]/);
+  const pathPart = end < 0 ? value : value.slice(0, end);
+  if (!pathPart) return null;
+  let decoded = pathPart;
+  try {
+    decoded = decodeURI(pathPart);
+  } catch {
+  }
+  const normalized = import_path39.default.posix.normalize(`/${decoded.replace(/^\/+/, "")}`).slice(1);
+  if (!normalized || normalized === "." || normalized.startsWith("..")) return null;
+  if (!value.startsWith("/") && import_path39.default.posix.normalize(decoded).startsWith("..")) return null;
+  return normalized.replace(/\/$/, "");
+}
+function projectHtmlPublishedRefs(html, base, isPublished) {
+  if (base.kind === "root") return html;
+  return html.replace(HTML_REF_ATTR_RE, (full, head, quote, value) => {
+    if (!value.startsWith("/") || value.startsWith("//")) return full;
+    const rel = resolveDocumentRef(value);
+    if (rel === null || !isPublished(rel)) return full;
+    const end = value.search(/[?#]/);
+    const tail = end < 0 ? "" : value.slice(end);
+    return `${head}${quote}${projectDocumentRef(base, rel)}${tail}${quote}`;
+  });
+}
+function projectCssPublishedRefs(css, base, cssRel, isPublished) {
+  if (base.kind === "root" || !css.includes("url(")) return css;
+  return css.replace(CSS_ROOT_URL_RE, (full, quote, value) => {
+    const rel = resolveDocumentRef(value);
+    if (rel === null || !isPublished(rel)) return full;
+    const end = value.search(/[?#]/);
+    const tail = end < 0 ? "" : value.slice(end);
+    return `url(${quote}${projectModuleRef({ kind: "relative", value: "./" }, cssRel, rel)}${tail}${quote})`;
+  });
+}
+function publicFileProbe(publicDirAbs) {
+  const memo = /* @__PURE__ */ new Map();
+  return (rel) => {
+    if (!publicDirAbs) return false;
+    let known = memo.get(rel);
+    if (known === void 0) {
+      try {
+        known = import_fs35.default.statSync(import_path39.default.join(publicDirAbs, rel)).isFile();
+      } catch {
+        known = false;
+      }
+      memo.set(rel, known);
+    }
+    return known;
+  };
+}
+var import_fs35, import_path39, DeploymentBaseError, ROOT_DEPLOYMENT_BASE, ABSOLUTE_URL_RE, PATH_CHAR_RE, HTML_REF_ATTR_RE, CSS_ROOT_URL_RE;
+var init_deployment_base = __esm({
+  "src/core/deployment-base.ts"() {
+    "use strict";
+    init_cjs_shims();
+    import_fs35 = __toESM(require("fs"), 1);
+    import_path39 = __toESM(require("path"), 1);
+    DeploymentBaseError = class extends Error {
+      code;
+      constructor(code, message) {
+        super(`[DeploymentBase] ${message}`);
+        this.name = "DeploymentBaseError";
+        this.code = code;
+      }
+    };
+    ROOT_DEPLOYMENT_BASE = { kind: "root", value: "/" };
+    ABSOLUTE_URL_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\//;
+    PATH_CHAR_RE = /[A-Za-z0-9_.~%:/-]/;
+    HTML_REF_ATTR_RE = /(\s(?:src|href|poster)\s*=\s*)(["'])([^"']*)\2/gi;
+    CSS_ROOT_URL_RE = /url\(\s*(["']?)(\/(?!\/)[^"')\s]*)\1\s*\)/g;
   }
 });
 
@@ -10351,15 +11556,15 @@ var init_deps_hash = __esm({
 
 // src/core/public-assets.ts
 function writeFileAtomic(dest, bytes) {
-  const dir = import_path36.default.dirname(dest);
-  import_fs33.default.mkdirSync(dir, { recursive: true });
-  const tmp = import_path36.default.join(dir, `.${import_path36.default.basename(dest)}.${process.pid}.${Date.now()}.ionify-tmp`);
+  const dir = import_path42.default.dirname(dest);
+  import_fs38.default.mkdirSync(dir, { recursive: true });
+  const tmp = import_path42.default.join(dir, `.${import_path42.default.basename(dest)}.${process.pid}.${Date.now()}.ionify-tmp`);
   try {
-    import_fs33.default.writeFileSync(tmp, bytes);
-    import_fs33.default.renameSync(tmp, dest);
+    import_fs38.default.writeFileSync(tmp, bytes);
+    import_fs38.default.renameSync(tmp, dest);
   } catch (err) {
     try {
-      import_fs33.default.unlinkSync(tmp);
+      import_fs38.default.unlinkSync(tmp);
     } catch {
     }
     throw err;
@@ -10373,8 +11578,8 @@ function removeOwnedSidecars(fileAbs, ownedHash) {
   ]) {
     const sidecar = fileAbs + suffix;
     try {
-      if (getCacheKey(decode(import_fs33.default.readFileSync(sidecar))) === ownedHash) {
-        import_fs33.default.unlinkSync(sidecar);
+      if (getCacheKey(decode(import_fs38.default.readFileSync(sidecar))) === ownedHash) {
+        import_fs38.default.unlinkSync(sidecar);
         removed.push(sidecar);
       }
     } catch {
@@ -10384,7 +11589,7 @@ function removeOwnedSidecars(fileAbs, ownedHash) {
 }
 function lstatOrNull(filePath) {
   try {
-    return import_fs33.default.lstatSync(filePath);
+    return import_fs38.default.lstatSync(filePath);
   } catch {
     return null;
   }
@@ -10396,12 +11601,12 @@ function listPublicSources(srcRoot, destRoot) {
     const dir = queue.pop();
     let entries;
     try {
-      entries = import_fs33.default.readdirSync(dir, { withFileTypes: true });
+      entries = import_fs38.default.readdirSync(dir, { withFileTypes: true });
     } catch {
       continue;
     }
     for (const entry of entries) {
-      const srcPath = import_path36.default.join(dir, entry.name);
+      const srcPath = import_path42.default.join(dir, entry.name);
       if (isForbiddenFsPath(srcPath)) continue;
       if (entry.isDirectory()) {
         queue.push(srcPath);
@@ -10409,17 +11614,17 @@ function listPublicSources(srcRoot, destRoot) {
       }
       if (!entry.isFile()) continue;
       if (isOsMetadataName(entry.name)) continue;
-      const rel = import_path36.default.relative(srcRoot, srcPath);
+      const rel = import_path42.default.relative(srcRoot, srcPath);
       if (!rel || rel.startsWith("..")) continue;
-      const destPath = import_path36.default.join(destRoot, rel);
-      if (!destPath.startsWith(destRoot + import_path36.default.sep)) continue;
+      const destPath = import_path42.default.join(destRoot, rel);
+      if (!destPath.startsWith(destRoot + import_path42.default.sep)) continue;
       out.push(rel.replace(/\\+/g, "/"));
     }
   }
   return out.sort();
 }
 function reconcilePublicAssets(input) {
-  const destRoot = import_path36.default.resolve(input.outDirAbs);
+  const destRoot = import_path42.default.resolve(input.outDirAbs);
   const result = {
     root: null,
     assets: [],
@@ -10434,22 +11639,22 @@ function reconcilePublicAssets(input) {
     hashedSources: 0,
     hashedOutputs: 0
   };
-  let srcRoot = input.publicDirAbs ? import_path36.default.resolve(input.publicDirAbs) : null;
+  let srcRoot = input.publicDirAbs ? import_path42.default.resolve(input.publicDirAbs) : null;
   if (srcRoot) {
     try {
-      if (!import_fs33.default.statSync(srcRoot).isDirectory()) srcRoot = null;
+      if (!import_fs38.default.statSync(srcRoot).isDirectory()) srcRoot = null;
     } catch {
       srcRoot = null;
     }
   }
   result.root = srcRoot;
-  const evidence = input.previous && (input.previous.outDir === null || import_path36.default.resolve(input.previous.outDir) === destRoot) ? input.previous : null;
+  const evidence = input.previous && (input.previous.outDir === null || import_path42.default.resolve(input.previous.outDir) === destRoot) ? input.previous : null;
   const previousByFile = new Map((evidence?.assets ?? []).map((asset) => [asset.file, asset]));
   const sourceStatsComparable = !!evidence && !!srcRoot && evidence.root === srcRoot;
   const hashOutput = (destPath, st, previous) => {
     if (previous && sameFileStatIdentity(previous.output, st)) return previous.hash;
     result.hashedOutputs += 1;
-    return getCacheKey(import_fs33.default.readFileSync(destPath));
+    return getCacheKey(import_fs38.default.readFileSync(destPath));
   };
   for (const rel of srcRoot ? listPublicSources(srcRoot, destRoot) : []) {
     result.claims.add(rel);
@@ -10457,12 +11662,12 @@ function reconcilePublicAssets(input) {
       result.reserved.push(rel);
       continue;
     }
-    const srcPath = import_path36.default.join(srcRoot, rel);
-    const destPath = import_path36.default.join(destRoot, rel);
+    const srcPath = import_path42.default.join(srcRoot, rel);
+    const destPath = import_path42.default.join(destRoot, rel);
     const previous = previousByFile.get(rel);
     let srcStat;
     try {
-      srcStat = import_fs33.default.statSync(srcPath);
+      srcStat = import_fs38.default.statSync(srcPath);
     } catch {
       continue;
     }
@@ -10471,7 +11676,7 @@ function reconcilePublicAssets(input) {
     if (sourceStatsComparable && previous && sameFileStatIdentity(previous.source, srcStat)) {
       sourceHash = previous.hash;
     } else {
-      srcBytes = import_fs33.default.readFileSync(srcPath);
+      srcBytes = import_fs38.default.readFileSync(srcPath);
       sourceHash = getCacheKey(srcBytes);
       result.hashedSources += 1;
     }
@@ -10507,7 +11712,7 @@ function reconcilePublicAssets(input) {
       }
       removeOwnedSidecars(destPath, outputHash);
     }
-    const bytes = srcBytes ?? import_fs33.default.readFileSync(srcPath);
+    const bytes = srcBytes ?? import_fs38.default.readFileSync(srcPath);
     const hash = srcBytes ? sourceHash : getCacheKey(bytes);
     writeFileAtomic(destPath, bytes);
     (displaced ? result.displaced : result.copied).push(rel);
@@ -10516,13 +11721,13 @@ function reconcilePublicAssets(input) {
       bytes: bytes.length,
       hash,
       source: fileStatIdentity(srcStat),
-      output: fileStatIdentity(import_fs33.default.statSync(destPath))
+      output: fileStatIdentity(import_fs38.default.statSync(destPath))
     });
   }
   for (const previous of evidence?.assets ?? []) {
     if (result.claims.has(previous.file)) continue;
-    const destPath = import_path36.default.join(destRoot, previous.file);
-    if (!destPath.startsWith(destRoot + import_path36.default.sep)) continue;
+    const destPath = import_path42.default.join(destRoot, previous.file);
+    if (!destPath.startsWith(destRoot + import_path42.default.sep)) continue;
     const destStat = lstatOrNull(destPath);
     if (!destStat) continue;
     let outputHash = null;
@@ -10542,7 +11747,7 @@ function reconcilePublicAssets(input) {
       continue;
     }
     removeOwnedSidecars(destPath, outputHash);
-    import_fs33.default.unlinkSync(destPath);
+    import_fs38.default.unlinkSync(destPath);
     result.removed.push(previous.file);
   }
   result.assets.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0);
@@ -10553,13 +11758,13 @@ function reconcilePublicAssets(input) {
 function publicAssetManifestEntries(assets) {
   return assets.map((asset) => ({ file: asset.file, bytes: asset.bytes, hash: asset.hash }));
 }
-var import_fs33, import_path36, import_zlib2;
+var import_fs38, import_path42, import_zlib2;
 var init_public_assets = __esm({
   "src/core/public-assets.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs33 = __toESM(require("fs"), 1);
-    import_path36 = __toESM(require("path"), 1);
+    import_fs38 = __toESM(require("fs"), 1);
+    import_path42 = __toESM(require("path"), 1);
     import_zlib2 = __toESM(require("zlib"), 1);
     init_cache();
     init_file_proof();
@@ -10570,11 +11775,11 @@ var init_public_assets = __esm({
 // src/core/routing-manifest.ts
 function reconcileCompatibilityRoutingManifest(input) {
   if (input.publicClaimsPath) return { state: "withheld-public", hash: null, wrote: false };
-  const dest = import_path37.default.join(input.outDirAbs, COMPATIBILITY_ROUTING_MANIFEST_FILE);
+  const dest = import_path43.default.join(input.outDirAbs, COMPATIBILITY_ROUTING_MANIFEST_FILE);
   const canonicalHash = getCacheKey(input.canonicalBytes);
   let st;
   try {
-    st = import_fs34.default.lstatSync(dest);
+    st = import_fs39.default.lstatSync(dest);
   } catch {
     st = void 0;
   }
@@ -10582,7 +11787,7 @@ function reconcileCompatibilityRoutingManifest(input) {
   if (st) {
     let current;
     try {
-      current = getCacheKey(import_fs34.default.readFileSync(dest));
+      current = getCacheKey(import_fs39.default.readFileSync(dest));
     } catch {
       return { state: "withheld-unproven", hash: null, wrote: false };
     }
@@ -10593,13 +11798,13 @@ function reconcileCompatibilityRoutingManifest(input) {
   writeFileAtomic(dest, input.canonicalBytes);
   return { state: "projected", hash: canonicalHash, wrote: true };
 }
-var import_fs34, import_path37, ROUTING_MANIFEST_FILE, COMPATIBILITY_ROUTING_MANIFEST_FILE;
+var import_fs39, import_path43, ROUTING_MANIFEST_FILE, COMPATIBILITY_ROUTING_MANIFEST_FILE;
 var init_routing_manifest = __esm({
   "src/core/routing-manifest.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs34 = __toESM(require("fs"), 1);
-    import_path37 = __toESM(require("path"), 1);
+    import_fs39 = __toESM(require("fs"), 1);
+    import_path43 = __toESM(require("path"), 1);
     init_cache();
     init_public_assets();
     ROUTING_MANIFEST_FILE = "ionify.manifest.json";
@@ -10629,7 +11834,7 @@ function createStageTextReads(options = {}) {
     if (entry.hash === null && kept.get(entry.key) === entry) kept.delete(entry.key);
   };
   const read = (key) => {
-    const entry = { key, text: import_fs36.default.readFileSync(key, "utf8"), hash: null };
+    const entry = { key, text: import_fs41.default.readFileSync(key, "utf8"), hash: null };
     counts.reads += 1;
     if (closed) return entry;
     kept.set(key, entry);
@@ -10641,7 +11846,7 @@ function createStageTextReads(options = {}) {
     return entry;
   };
   const textOf = (filePath) => {
-    const key = import_path39.default.resolve(filePath);
+    const key = import_path45.default.resolve(filePath);
     const known = closed ? void 0 : kept.get(key);
     if (known && known.text !== null) {
       counts.reusedReads += 1;
@@ -10661,7 +11866,7 @@ function createStageTextReads(options = {}) {
   return {
     text: (filePath) => textOf(filePath).text,
     hash: (filePath) => {
-      const key = import_path39.default.resolve(filePath);
+      const key = import_path45.default.resolve(filePath);
       const known = closed ? void 0 : kept.get(key);
       if (known && known.hash !== null) {
         counts.reusedReads += 1;
@@ -10679,7 +11884,7 @@ function createStageTextReads(options = {}) {
       const keys = [];
       const asked = /* @__PURE__ */ new Set();
       for (const filePath of filePaths) {
-        const key = import_path39.default.resolve(filePath);
+        const key = import_path45.default.resolve(filePath);
         if (asked.has(key) || kept.has(key)) continue;
         asked.add(key);
         keys.push(key);
@@ -10701,7 +11906,7 @@ function createStageTextReads(options = {}) {
       }
     },
     forget: (filePath) => {
-      const key = import_path39.default.resolve(filePath);
+      const key = import_path45.default.resolve(filePath);
       const known = kept.get(key);
       if (!known) return;
       dropText(known);
@@ -10718,18 +11923,18 @@ function createStageTextReads(options = {}) {
   };
 }
 function readStageText(reads, filePath) {
-  return reads ? reads.text(filePath) : import_fs36.default.readFileSync(filePath, "utf8");
+  return reads ? reads.text(filePath) : import_fs41.default.readFileSync(filePath, "utf8");
 }
 function hashStageText(reads, filePath) {
-  return reads ? reads.hash(filePath) : getCacheKey(import_fs36.default.readFileSync(filePath, "utf8"));
+  return reads ? reads.hash(filePath) : getCacheKey(import_fs41.default.readFileSync(filePath, "utf8"));
 }
-var import_fs36, import_path39, STAGE_TEXT_BUDGET, STAGE_SHORT_TEXT, CONTENT_HASH_SHAPE;
+var import_fs41, import_path45, STAGE_TEXT_BUDGET, STAGE_SHORT_TEXT, CONTENT_HASH_SHAPE;
 var init_stage_text_reads = __esm({
   "src/core/stage-text-reads.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs36 = __toESM(require("fs"), 1);
-    import_path39 = __toESM(require("path"), 1);
+    import_fs41 = __toESM(require("fs"), 1);
+    import_path45 = __toESM(require("path"), 1);
     init_cache();
     init_native();
     STAGE_TEXT_BUDGET = 2 * 1024 * 1024;
@@ -10747,36 +11952,36 @@ function dplCasSlotHoldsContentHash(filePath, expectedHash, reads) {
   }
 }
 function slotTempPath(filePath) {
-  return import_path40.default.join(import_path40.default.dirname(filePath), `.${import_path40.default.basename(filePath)}.tmp-${process.pid}-${slotWriteSequence++}`);
+  return import_path46.default.join(import_path46.default.dirname(filePath), `.${import_path46.default.basename(filePath)}.tmp-${process.pid}-${slotWriteSequence++}`);
 }
 function writeDplCasSlotAtomic(filePath, bytes) {
-  import_fs37.default.mkdirSync(import_path40.default.dirname(filePath), { recursive: true });
+  import_fs42.default.mkdirSync(import_path46.default.dirname(filePath), { recursive: true });
   const temp = slotTempPath(filePath);
   try {
-    import_fs37.default.writeFileSync(temp, bytes, "utf8");
-    import_fs37.default.renameSync(temp, filePath);
+    import_fs42.default.writeFileSync(temp, bytes, "utf8");
+    import_fs42.default.renameSync(temp, filePath);
   } finally {
-    import_fs37.default.rmSync(temp, { force: true });
+    import_fs42.default.rmSync(temp, { force: true });
   }
 }
 function createDplCasSlotExclusive(filePath, bytes) {
-  import_fs37.default.mkdirSync(import_path40.default.dirname(filePath), { recursive: true });
+  import_fs42.default.mkdirSync(import_path46.default.dirname(filePath), { recursive: true });
   const temp = slotTempPath(filePath);
   try {
-    import_fs37.default.writeFileSync(temp, bytes, "utf8");
+    import_fs42.default.writeFileSync(temp, bytes, "utf8");
     try {
-      import_fs37.default.linkSync(temp, filePath);
+      import_fs42.default.linkSync(temp, filePath);
     } catch {
     }
   } finally {
-    import_fs37.default.rmSync(temp, { force: true });
+    import_fs42.default.rmSync(temp, { force: true });
   }
 }
 function ensureDplDerivedArtifactSlot(options) {
   const reads = options.reads;
   if (reads) {
     if (!dplCasSlotHoldsContentHash(options.sourceFile, options.contentHash, reads)) return false;
-    if (import_path40.default.resolve(options.sourceFile) === import_path40.default.resolve(options.derivedFile)) return true;
+    if (import_path46.default.resolve(options.sourceFile) === import_path46.default.resolve(options.derivedFile)) return true;
     if (!dplCasSlotHoldsContentHash(options.derivedFile, options.contentHash, reads)) {
       let verified;
       try {
@@ -10792,22 +11997,22 @@ function ensureDplDerivedArtifactSlot(options) {
   }
   let bytes;
   try {
-    bytes = import_fs37.default.readFileSync(options.sourceFile, "utf8");
+    bytes = import_fs42.default.readFileSync(options.sourceFile, "utf8");
   } catch {
     return false;
   }
   if (getCacheKey(bytes) !== options.contentHash) return false;
-  if (import_path40.default.resolve(options.sourceFile) === import_path40.default.resolve(options.derivedFile)) return true;
+  if (import_path46.default.resolve(options.sourceFile) === import_path46.default.resolve(options.derivedFile)) return true;
   if (!dplCasSlotHoldsContentHash(options.derivedFile, options.contentHash)) {
     writeDplCasSlotAtomic(options.derivedFile, bytes);
   }
   return dplCasSlotHoldsContentHash(options.derivedFile, options.contentHash);
 }
 function createDplDerivedArtifactSlotExclusive(options) {
-  if (!import_fs37.default.existsSync(options.derivedFile) && import_path40.default.resolve(options.sourceFile) !== import_path40.default.resolve(options.derivedFile)) {
+  if (!import_fs42.default.existsSync(options.derivedFile) && import_path46.default.resolve(options.sourceFile) !== import_path46.default.resolve(options.derivedFile)) {
     let bytes = null;
     try {
-      bytes = import_fs37.default.readFileSync(options.sourceFile, "utf8");
+      bytes = import_fs42.default.readFileSync(options.sourceFile, "utf8");
     } catch {
       bytes = null;
     }
@@ -10818,7 +12023,7 @@ function createDplDerivedArtifactSlotExclusive(options) {
   return dplCasSlotHoldsContentHash(options.derivedFile, options.contentHash);
 }
 function materializeDplContentSlot(casRoot, configHash, code, hash) {
-  const casFile = import_path40.default.join(getCasArtifactPath(casRoot, configHash, hash), "transformed.js");
+  const casFile = import_path46.default.join(getCasArtifactPath(casRoot, configHash, hash), "transformed.js");
   if (!dplCasSlotHoldsContentHash(casFile, hash)) {
     writeDplCasSlotAtomic(casFile, code);
   }
@@ -10829,43 +12034,43 @@ function classifyDplSweepFailure(message) {
   return "other";
 }
 function recordedArtifactHashes(depsRoot) {
-  const recorded = /* @__PURE__ */ new Map();
+  const recorded2 = /* @__PURE__ */ new Map();
   try {
-    const manifest = JSON.parse(import_fs37.default.readFileSync(import_path40.default.join(depsRoot, "manifest.json"), "utf8"));
+    const manifest = JSON.parse(import_fs42.default.readFileSync(import_path46.default.join(depsRoot, "manifest.json"), "utf8"));
     for (const key of Object.values(manifest.activeEntries ?? {})) {
       const entry = manifest.entries?.[key];
       if (!entry) continue;
-      if (typeof entry.outFile === "string") recorded.set(entry.outFile, entry.artifactHash);
+      if (typeof entry.outFile === "string") recorded2.set(entry.outFile, entry.artifactHash);
       for (const member of entry.publicationMembers ?? []) {
-        if (typeof member?.outFile === "string") recorded.set(member.outFile, member.artifactHash);
+        if (typeof member?.outFile === "string") recorded2.set(member.outFile, member.artifactHash);
       }
     }
   } catch {
   }
-  return recorded;
+  return recorded2;
 }
-function dplOutputProof(depsRoot, recorded, fsPath) {
-  const expected = recorded.get(import_path40.default.relative(depsRoot, import_path40.default.resolve(fsPath)).split(import_path40.default.sep).join("/"));
+function dplOutputProof(depsRoot, recorded2, fsPath) {
+  const expected = recorded2.get(import_path46.default.relative(depsRoot, import_path46.default.resolve(fsPath)).split(import_path46.default.sep).join("/"));
   if (!expected) return "unrecorded";
   try {
-    return import_crypto10.default.createHash("sha256").update(import_fs37.default.readFileSync(fsPath)).digest("hex") === expected ? "proven" : "unproven";
+    return import_crypto12.default.createHash("sha256").update(import_fs42.default.readFileSync(fsPath)).digest("hex") === expected ? "proven" : "unproven";
   } catch {
     return "unproven";
   }
 }
 function manifestGenerationHash(depsRoot) {
   try {
-    return import_crypto10.default.createHash("sha256").update(import_fs37.default.readFileSync(import_path40.default.join(depsRoot, "manifest.json"))).digest("hex");
+    return import_crypto12.default.createHash("sha256").update(import_fs42.default.readFileSync(import_path46.default.join(depsRoot, "manifest.json"))).digest("hex");
   } catch {
     return null;
   }
 }
 function isWithin2(root, file) {
-  const relative = import_path40.default.relative(root, file);
-  return relative.length > 0 && !relative.startsWith("..") && !import_path40.default.isAbsolute(relative);
+  const relative = import_path46.default.relative(root, file);
+  return relative.length > 0 && !relative.startsWith("..") && !import_path46.default.isAbsolute(relative);
 }
 async function repairDplGenerationForPublication(input, authority) {
-  const depsRoot = import_path40.default.resolve(input.depsRoot);
+  const depsRoot = import_path46.default.resolve(input.depsRoot);
   const fail = (reason, detail) => ({
     status: "failed",
     reason,
@@ -10873,13 +12078,13 @@ async function repairDplGenerationForPublication(input, authority) {
     depsHash: input.depsHash,
     manifestHash: manifestGenerationHash(depsRoot)
   });
-  if (depsRoot !== import_path40.default.resolve(input.ionifyDir, "deps", input.depsHash)) {
+  if (depsRoot !== import_path46.default.resolve(input.ionifyDir, "deps", input.depsHash)) {
     return fail("generation-moved", `deps root ${depsRoot} is not the generation of depsHash=${input.depsHash}`);
   }
-  if (!import_fs37.default.existsSync(import_path40.default.join(depsRoot, "manifest.json"))) {
+  if (!import_fs42.default.existsSync(import_path46.default.join(depsRoot, "manifest.json"))) {
     return fail("generation-moved", `no DPL generation at ${depsRoot}`);
   }
-  const foreign = input.modules.filter((module2) => !isWithin2(depsRoot, import_path40.default.resolve(module2.fsPath)));
+  const foreign = input.modules.filter((module2) => !isWithin2(depsRoot, import_path46.default.resolve(module2.fsPath)));
   if (foreign.length > 0) {
     return fail("generation-moved", `DPL output outside the generation: ${foreign.map((module2) => module2.id).join(", ")}`);
   }
@@ -10897,11 +12102,11 @@ async function repairDplGenerationForPublication(input, authority) {
   }
   const sweepFailure = sweepError === null ? null : classifyDplSweepFailure(sweepError);
   if (sweepFailure === "busy") return fail("generation-busy", sweepError);
-  const recorded = recordedArtifactHashes(depsRoot);
-  const proofs = input.modules.map((module2) => ({ module: module2, proof: dplOutputProof(depsRoot, recorded, module2.fsPath) }));
-  const unproven = proofs.filter(({ proof }) => proof === "unproven").map(({ module: module2 }) => module2.id);
+  const recorded2 = recordedArtifactHashes(depsRoot);
+  const proofs = input.modules.map((module2) => ({ module: module2, proof: dplOutputProof(depsRoot, recorded2, module2.fsPath) }));
+  const unproven2 = proofs.filter(({ proof }) => proof === "unproven").map(({ module: module2 }) => module2.id);
   let admitted = false;
-  if (republished + groups > 0 || sweepFailure === "unproven" || unproven.length > 0) {
+  if (republished + groups > 0 || sweepFailure === "unproven" || unproven2.length > 0) {
     try {
       await authority.admitGeneration({
         rootDir: input.rootDir,
@@ -10920,7 +12125,7 @@ async function repairDplGenerationForPublication(input, authority) {
     }
   }
   if (sweepError !== null) return fail("sweep-failed", sweepError);
-  if (unproven.length > 0) return fail("sweep-failed", `DPL W5 left unproven outputs: ${unproven.join(", ")}`);
+  if (unproven2.length > 0) return fail("sweep-failed", `DPL W5 left unproven outputs: ${unproven2.join(", ")}`);
   const changed = proofs.filter(({ module: module2, proof }) => proof === "unrecorded" || !dplCasSlotHoldsContentHash(module2.fsPath, module2.contentHash)).map(({ module: module2 }) => module2.id);
   if (changed.length > 0) {
     return fail("identity-changed", `DPL output not at the plan's content hash: ${changed.join(", ")}`);
@@ -10929,7 +12134,7 @@ async function repairDplGenerationForPublication(input, authority) {
   for (const module2 of input.modules) {
     let bytes;
     try {
-      bytes = import_fs37.default.readFileSync(module2.fsPath, "utf8");
+      bytes = import_fs42.default.readFileSync(module2.fsPath, "utf8");
     } catch (err) {
       return fail("identity-changed", `DPL output of ${module2.id} is unreadable: ${String(err?.message ?? err)}`);
     }
@@ -10938,10 +12143,10 @@ async function repairDplGenerationForPublication(input, authority) {
     }
     const slots = /* @__PURE__ */ new Set([module2.contentHash, module2.loadedHash]);
     for (const hash of slots) {
-      const slot = import_path40.default.join(getCasArtifactPath(input.casRoot, input.configHash, hash), "transformed.js");
+      const slot = import_path46.default.join(getCasArtifactPath(input.casRoot, input.configHash, hash), "transformed.js");
       if (dplCasSlotHoldsContentHash(slot, module2.contentHash)) continue;
       try {
-        if (import_fs37.default.existsSync(slot)) writeDplCasSlotAtomic(slot, bytes);
+        if (import_fs42.default.existsSync(slot)) writeDplCasSlotAtomic(slot, bytes);
         else createDplCasSlotExclusive(slot, bytes);
       } catch (err) {
         return fail("mirror-failed", `${module2.id}: ${String(err?.message ?? err)}`);
@@ -10962,14 +12167,14 @@ async function repairDplGenerationForPublication(input, authority) {
     admitted
   };
 }
-var import_fs37, import_path40, import_crypto10, slotWriteSequence;
+var import_fs42, import_path46, import_crypto12, slotWriteSequence;
 var init_dpl_publication_repair = __esm({
   "src/core/deps/dpl-publication-repair.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs37 = __toESM(require("fs"), 1);
-    import_path40 = __toESM(require("path"), 1);
-    import_crypto10 = __toESM(require("crypto"), 1);
+    import_fs42 = __toESM(require("fs"), 1);
+    import_path46 = __toESM(require("path"), 1);
+    import_crypto12 = __toESM(require("crypto"), 1);
     init_cache();
     init_stage_text_reads();
     init_cas();
@@ -11380,12 +12585,12 @@ function delinkChunkCode(code, urls) {
   const known = new Set(urls.values());
   return code.replace(HASHED_URL_RE, (url2, id) => known.has(url2) ? `/chunks/${id}/${id}.native.js` : url2);
 }
-var import_crypto11, LOGICAL_TOKEN_RE, HASHED_URL_RE, HASHED_BASENAME_RE, ChunkLinkError, sha2562, NATIVE_SUFFIX, isIdByte, HEX_NAME_RE, NATIVE_SUFFIX_BYTES, CHUNKS_PREFIX_BYTES;
+var import_crypto13, LOGICAL_TOKEN_RE, HASHED_URL_RE, HASHED_BASENAME_RE, ChunkLinkError, sha2562, NATIVE_SUFFIX, isIdByte, HEX_NAME_RE, NATIVE_SUFFIX_BYTES, CHUNKS_PREFIX_BYTES;
 var init_chunk_link = __esm({
   "src/core/chunk-link.ts"() {
     "use strict";
     init_cjs_shims();
-    import_crypto11 = __toESM(require("crypto"), 1);
+    import_crypto13 = __toESM(require("crypto"), 1);
     LOGICAL_TOKEN_RE = /\/chunks\/([A-Za-z0-9_-]+)\/\1\.native\.js/g;
     HASHED_URL_RE = /\/chunks\/([A-Za-z0-9_-]+)\/([0-9a-f]{16,64})\.native\.js/g;
     HASHED_BASENAME_RE = /^[0-9a-f]{16,64}\.native\.js$/;
@@ -11397,7 +12602,7 @@ var init_chunk_link = __esm({
         this.code = code;
       }
     };
-    sha2562 = (value) => import_crypto11.default.createHash("sha256").update(value, "utf8").digest("hex");
+    sha2562 = (value) => import_crypto13.default.createHash("sha256").update(value, "utf8").digest("hex");
     NATIVE_SUFFIX = ".native.js";
     isIdByte = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 45;
     HEX_NAME_RE = /^[0-9a-f]{16,64}$/;
@@ -11423,22 +12628,32 @@ function planTransformSourceType(plan) {
   }
   return null;
 }
+function takeVerifiedPlanPublication(plan) {
+  if (!plan) return null;
+  const publication = verifiedPlanPublication.get(plan) ?? null;
+  verifiedPlanPublication.delete(plan);
+  return publication;
+}
+function isWellFormedPlanPublication(value) {
+  const candidate = value;
+  return !!candidate && typeof candidate === "object" && typeof candidate.planHash === "string" && candidate.planHash.length > 0 && typeof candidate.planFileHash === "string" && candidate.planFileHash.length > 0;
+}
 function resolveProductionPublicationDir(ionifyDir) {
-  return import_path41.default.join(ionifyDir, "production-publication");
+  return import_path47.default.join(ionifyDir, "production-publication");
 }
 function resolveProductionPublicationStatePath(ionifyDir) {
-  return import_path41.default.join(resolveProductionPublicationDir(ionifyDir), "state.v2.json");
+  return import_path47.default.join(resolveProductionPublicationDir(ionifyDir), "state.v2.json");
 }
 function resolveProductionPublicationPlanPath(ionifyDir, planHash) {
-  return import_path41.default.join(resolveProductionPublicationDir(ionifyDir), "plans", "v2", `${planHash}.json`);
+  return import_path47.default.join(resolveProductionPublicationDir(ionifyDir), "plans", "v2", `${planHash}.json`);
 }
 function resolveProductionPublicationProgressPath(ionifyDir) {
-  return import_path41.default.join(resolveProductionPublicationDir(ionifyDir), "transaction.v2.json");
+  return import_path47.default.join(resolveProductionPublicationDir(ionifyDir), "transaction.v2.json");
 }
 function readProductionPublicationState(ionifyDir) {
   const statePath = resolveProductionPublicationStatePath(ionifyDir);
   try {
-    const parsed = JSON.parse(import_fs38.default.readFileSync(statePath, "utf8"));
+    const parsed = JSON.parse(import_fs43.default.readFileSync(statePath, "utf8"));
     if (parsed?.version !== 2 || parsed?.noDistWrites !== true) return null;
     return parsed;
   } catch {
@@ -11462,7 +12677,7 @@ function readProductionPublicationPlan(ionifyDir, expectedIdentity, committedSta
   }
   try {
     if (!state.planHash) return null;
-    const planFile = import_fs38.default.readFileSync(
+    const planFile = import_fs43.default.readFileSync(
       resolveProductionPublicationPlanPath(ionifyDir, state.planHash)
     );
     if (typeof state.planFileHash === "string" && state.planFileHash.length > 0 && getCacheKey(planFile) !== state.planFileHash) {
@@ -11484,14 +12699,17 @@ function readProductionPublicationPlan(ionifyDir, expectedIdentity, committedSta
     if (requiredJsonModule && parsed.jsonModule !== requiredJsonModule) {
       return null;
     }
+    if (typeof state.planFileHash === "string" && state.planFileHash.length > 0) {
+      verifiedPlanPublication.set(parsed.plan, { planHash: state.planHash, planFileHash: state.planFileHash });
+    }
     return parsed.plan;
   } catch {
     return null;
   }
 }
 function writeProductionPublicationPlanEnvelope(planPath, identity, planHash, plan) {
-  const tmp = import_path41.default.join(import_path41.default.dirname(planPath), `.${planHash}.${process.pid}.${Date.now()}.tmp`);
-  import_fs38.default.writeFileSync(
+  const tmp = import_path47.default.join(import_path47.default.dirname(planPath), `.${planHash}.${process.pid}.${Date.now()}.tmp`);
+  import_fs43.default.writeFileSync(
     tmp,
     `${JSON.stringify({
       version: 2,
@@ -11505,21 +12723,21 @@ function writeProductionPublicationPlanEnvelope(planPath, identity, planHash, pl
 `,
     "utf8"
   );
-  import_fs38.default.renameSync(tmp, planPath);
+  import_fs43.default.renameSync(tmp, planPath);
 }
 function writeProductionPublicationPlan(ionifyDir, identity, plan) {
   const planBytes = JSON.stringify(plan);
   const planHash = getCacheKey(planBytes);
   const planPath = resolveProductionPublicationPlanPath(ionifyDir, planHash);
-  import_fs38.default.mkdirSync(import_path41.default.dirname(planPath), { recursive: true });
-  if (import_fs38.default.existsSync(planPath)) return planHash;
+  import_fs43.default.mkdirSync(import_path47.default.dirname(planPath), { recursive: true });
+  if (import_fs43.default.existsSync(planPath)) return planHash;
   writeProductionPublicationPlanEnvelope(planPath, identity, planHash, plan);
   return planHash;
 }
 function productionPublicationPlanEnvelopeServes(planPath, planHash, planBytes, identity) {
   let raw;
   try {
-    raw = import_fs38.default.readFileSync(planPath, "utf8");
+    raw = import_fs43.default.readFileSync(planPath, "utf8");
   } catch (error) {
     if (error?.code === "ENOENT") return false;
     throw error;
@@ -11536,7 +12754,7 @@ function writeProductionBuildPublicationPlan(ionifyDir, identity, plan) {
   const planBytes = JSON.stringify(plan);
   const planHash = getCacheKey(planBytes);
   const planPath = resolveProductionPublicationPlanPath(ionifyDir, planHash);
-  import_fs38.default.mkdirSync(import_path41.default.dirname(planPath), { recursive: true });
+  import_fs43.default.mkdirSync(import_path47.default.dirname(planPath), { recursive: true });
   if (productionPublicationPlanEnvelopeServes(planPath, planHash, planBytes, identity)) return planHash;
   writeProductionPublicationPlanEnvelope(planPath, identity, planHash, plan);
   return planHash;
@@ -11577,18 +12795,19 @@ function writeProductionBuildPlanProof(ionifyDir, identity, plan, plannedDefineH
     reason: "Direct build emitted deploy-ready output; this record carries planner proof only"
   };
   state.timingsMs = { ...timingsMs, plan: planMs };
-  writeProductionPublicationState(ionifyDir, state);
+  const committed = writeProductionPublicationState(ionifyDir, state);
+  return committed && committed.planHash === planHash ? { plan, ...committed } : null;
 }
 function writeProductionPublicationState(ionifyDir, state) {
   const statePath = resolveProductionPublicationStatePath(ionifyDir);
-  const dir = import_path41.default.dirname(statePath);
-  import_fs38.default.mkdirSync(dir, { recursive: true });
-  const tmp = import_path41.default.join(dir, `.state.v2.${process.pid}.${Date.now()}.tmp`);
+  const dir = import_path47.default.dirname(statePath);
+  import_fs43.default.mkdirSync(dir, { recursive: true });
+  const tmp = import_path47.default.join(dir, `.state.v2.${process.pid}.${Date.now()}.tmp`);
   const committedState = { ...state };
   if (committedState.planHash) {
     try {
       committedState.planFileHash = getCacheKey(
-        import_fs38.default.readFileSync(resolveProductionPublicationPlanPath(ionifyDir, committedState.planHash))
+        import_fs43.default.readFileSync(resolveProductionPublicationPlanPath(ionifyDir, committedState.planHash))
       );
     } catch {
       committedState.planFileHash = null;
@@ -11596,22 +12815,23 @@ function writeProductionPublicationState(ionifyDir, state) {
   } else {
     committedState.planFileHash = null;
   }
-  import_fs38.default.writeFileSync(tmp, `${JSON.stringify(committedState, null, 2)}
+  import_fs43.default.writeFileSync(tmp, `${JSON.stringify(committedState, null, 2)}
 `, "utf8");
-  import_fs38.default.renameSync(tmp, statePath);
+  import_fs43.default.renameSync(tmp, statePath);
+  return committedState.planHash && committedState.planFileHash ? { planHash: committedState.planHash, planFileHash: committedState.planFileHash } : null;
 }
 function writeProductionPublicationProgress(ionifyDir, state) {
   const progressPath = resolveProductionPublicationProgressPath(ionifyDir);
-  const dir = import_path41.default.dirname(progressPath);
-  import_fs38.default.mkdirSync(dir, { recursive: true });
-  const tmp = import_path41.default.join(dir, `.transaction.v2.${process.pid}.${Date.now()}.tmp`);
-  import_fs38.default.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}
+  const dir = import_path47.default.dirname(progressPath);
+  import_fs43.default.mkdirSync(dir, { recursive: true });
+  const tmp = import_path47.default.join(dir, `.transaction.v2.${process.pid}.${Date.now()}.tmp`);
+  import_fs43.default.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}
 `, "utf8");
-  import_fs38.default.renameSync(tmp, progressPath);
+  import_fs43.default.renameSync(tmp, progressPath);
 }
 function clearProductionPublicationProgress(ionifyDir) {
   try {
-    import_fs38.default.unlinkSync(resolveProductionPublicationProgressPath(ionifyDir));
+    import_fs43.default.unlinkSync(resolveProductionPublicationProgressPath(ionifyDir));
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
@@ -11644,33 +12864,34 @@ function summarizePlanForPublication(plan) {
     entries: plan.entries.length
   };
 }
-var import_fs38, import_path41, PRODUCTION_PLAN_OUTPUT_VERSION;
+var import_fs43, import_path47, PRODUCTION_PLAN_OUTPUT_VERSION, verifiedPlanPublication;
 var init_production_artifact_publishing = __esm({
   "src/core/production-artifact-publishing.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs38 = __toESM(require("fs"), 1);
-    import_path41 = __toESM(require("path"), 1);
+    import_fs43 = __toESM(require("fs"), 1);
+    import_path47 = __toESM(require("path"), 1);
     init_cache();
     init_transform_source_semantics();
     init_asset();
     PRODUCTION_PLAN_OUTPUT_VERSION = 12;
+    verifiedPlanPublication = /* @__PURE__ */ new WeakMap();
   }
 });
 
 // src/core/bundler.ts
 function resolveIonifyDir4() {
   const fromEnv = process.env.IONIFY_STATE_DIR;
-  if (fromEnv && import_path42.default.isAbsolute(fromEnv)) return fromEnv;
+  if (fromEnv && import_path48.default.isAbsolute(fromEnv)) return fromEnv;
   const projectRoot = process.env.IONIFY_PROJECT_ROOT;
-  if (projectRoot && import_path42.default.isAbsolute(projectRoot)) return import_path42.default.join(projectRoot, ".ionify");
-  return import_path42.default.join(process.cwd(), ".ionify");
+  if (projectRoot && import_path48.default.isAbsolute(projectRoot)) return import_path48.default.join(projectRoot, ".ionify");
+  return import_path48.default.join(process.cwd(), ".ionify");
 }
 function resolvePlanCacheInputIdentity(plannerDepsHash, entryIds) {
   if (!plannerDepsHash) return { identity: null, reason: "no-deps-generation" };
   const depsRootEnv = process.env.IONIFY_DEPS_ROOT?.trim();
   if (!depsRootEnv) return { identity: null, reason: "no-deps-root" };
-  if (import_path42.default.resolve(depsRootEnv) !== import_path42.default.resolve(resolveIonifyDir4(), "deps", plannerDepsHash)) {
+  if (import_path48.default.resolve(depsRootEnv) !== import_path48.default.resolve(resolveIonifyDir4(), "deps", plannerDepsHash)) {
     return { identity: null, reason: "deps-root-not-generation" };
   }
   if (entryIds.length === 0) return { identity: null, reason: "inferred-entries" };
@@ -11697,7 +12918,7 @@ function canonicalIdentityString(value) {
 }
 function classifyModuleKind(id) {
   const raw = stripModuleQuery(id.startsWith(WS_MODULE_PREFIX) ? id.slice(WS_MODULE_PREFIX.length) : id);
-  const ext = import_path42.default.posix.extname(raw.replace(/\\/g, "/")).toLowerCase();
+  const ext = import_path48.default.posix.extname(raw.replace(/\\/g, "/")).toLowerCase();
   if (CSS_EXTENSIONS.has(ext)) return "css";
   if (JS_EXTENSIONS2.has(ext)) return "js";
   return "asset";
@@ -11705,48 +12926,48 @@ function classifyModuleKind(id) {
 async function writeTextFileIfChanged(filePath, contents) {
   const nextBytes = Buffer.byteLength(contents, "utf8");
   try {
-    const stat = await import_fs39.default.promises.stat(filePath);
+    const stat = await import_fs44.default.promises.stat(filePath);
     if (stat.isFile() && stat.size === nextBytes) {
-      const existing = await import_fs39.default.promises.readFile(filePath, "utf8");
+      const existing = await import_fs44.default.promises.readFile(filePath, "utf8");
       if (existing === contents) return false;
     }
   } catch (err) {
     if (err?.code !== "ENOENT") throw err;
   }
-  await import_fs39.default.promises.mkdir(import_path42.default.dirname(filePath), { recursive: true });
+  await import_fs44.default.promises.mkdir(import_path48.default.dirname(filePath), { recursive: true });
   for (const sidecar of [`${filePath}.br`, `${filePath}.gz`]) {
-    await import_fs39.default.promises.rm(sidecar, { force: true });
+    await import_fs44.default.promises.rm(sidecar, { force: true });
   }
-  const tmp = import_path42.default.join(import_path42.default.dirname(filePath), `.${import_path42.default.basename(filePath)}.${process.pid}.${Date.now()}.ionify-tmp`);
-  await import_fs39.default.promises.writeFile(tmp, contents, "utf8");
-  await import_fs39.default.promises.rename(tmp, filePath);
+  const tmp = import_path48.default.join(import_path48.default.dirname(filePath), `.${import_path48.default.basename(filePath)}.${process.pid}.${Date.now()}.ionify-tmp`);
+  await import_fs44.default.promises.writeFile(tmp, contents, "utf8");
+  await import_fs44.default.promises.rename(tmp, filePath);
   return true;
 }
 async function replaceOutputAtomically(filePath, contents) {
-  await import_fs39.default.promises.mkdir(import_path42.default.dirname(filePath), { recursive: true });
-  await import_fs39.default.promises.rm(`${filePath}.br`, { force: true });
-  await import_fs39.default.promises.rm(`${filePath}.gz`, { force: true });
-  const tmp = import_path42.default.join(import_path42.default.dirname(filePath), `.${import_path42.default.basename(filePath)}.${process.pid}.${Date.now()}.ionify-tmp`);
+  await import_fs44.default.promises.mkdir(import_path48.default.dirname(filePath), { recursive: true });
+  await import_fs44.default.promises.rm(`${filePath}.br`, { force: true });
+  await import_fs44.default.promises.rm(`${filePath}.gz`, { force: true });
+  const tmp = import_path48.default.join(import_path48.default.dirname(filePath), `.${import_path48.default.basename(filePath)}.${process.pid}.${Date.now()}.ionify-tmp`);
   try {
-    await import_fs39.default.promises.writeFile(tmp, contents);
-    await import_fs39.default.promises.rename(tmp, filePath);
+    await import_fs44.default.promises.writeFile(tmp, contents);
+    await import_fs44.default.promises.rename(tmp, filePath);
   } catch (err) {
-    await import_fs39.default.promises.rm(tmp, { force: true }).catch(() => {
+    await import_fs44.default.promises.rm(tmp, { force: true }).catch(() => {
     });
     throw err;
   }
 }
 function replaceOutputAtomicallySync(filePath, contents) {
-  import_fs39.default.mkdirSync(import_path42.default.dirname(filePath), { recursive: true });
-  import_fs39.default.rmSync(`${filePath}.br`, { force: true });
-  import_fs39.default.rmSync(`${filePath}.gz`, { force: true });
-  const tmp = import_path42.default.join(import_path42.default.dirname(filePath), `.${import_path42.default.basename(filePath)}.${process.pid}.${Date.now()}.ionify-tmp`);
+  import_fs44.default.mkdirSync(import_path48.default.dirname(filePath), { recursive: true });
+  import_fs44.default.rmSync(`${filePath}.br`, { force: true });
+  import_fs44.default.rmSync(`${filePath}.gz`, { force: true });
+  const tmp = import_path48.default.join(import_path48.default.dirname(filePath), `.${import_path48.default.basename(filePath)}.${process.pid}.${Date.now()}.ionify-tmp`);
   try {
-    import_fs39.default.writeFileSync(tmp, contents);
-    import_fs39.default.renameSync(tmp, filePath);
+    import_fs44.default.writeFileSync(tmp, contents);
+    import_fs44.default.renameSync(tmp, filePath);
   } catch (err) {
     try {
-      import_fs39.default.rmSync(tmp, { force: true });
+      import_fs44.default.rmSync(tmp, { force: true });
     } catch {
     }
     throw err;
@@ -11754,9 +12975,9 @@ function replaceOutputAtomicallySync(filePath, contents) {
 }
 async function writeBufferFileIfChanged(filePath, contents) {
   try {
-    const stat = await import_fs39.default.promises.stat(filePath);
+    const stat = await import_fs44.default.promises.stat(filePath);
     if (stat.isFile() && stat.size === contents.length) {
-      const existing = await import_fs39.default.promises.readFile(filePath);
+      const existing = await import_fs44.default.promises.readFile(filePath);
       if (Buffer.compare(existing, contents) === 0) return false;
     }
   } catch (err) {
@@ -11766,11 +12987,11 @@ async function writeBufferFileIfChanged(filePath, contents) {
   return true;
 }
 function loadPreviousOutputStats(outputDir) {
-  const statsPath = import_path42.default.join(outputDir, "build.stats.json");
+  const statsPath = import_path48.default.join(outputDir, "build.stats.json");
   try {
-    const statsFile = import_fs39.default.statSync(statsPath);
+    const statsFile = import_fs44.default.statSync(statsPath);
     if (!statsFile.isFile()) return null;
-    const raw = import_fs39.default.readFileSync(statsPath, "utf8");
+    const raw = import_fs44.default.readFileSync(statsPath, "utf8");
     const parsed = JSON.parse(raw);
     const files = /* @__PURE__ */ new Map();
     for (const [rel, entry] of Object.entries(parsed)) {
@@ -11784,12 +13005,12 @@ function loadPreviousOutputStats(outputDir) {
   }
 }
 async function writeTextFileIfStatsMatch(outputDir, previousStats, filePath, contents, hash) {
-  const rel = toPosix2(import_path42.default.relative(outputDir, filePath));
+  const rel = toPosix2(import_path48.default.relative(outputDir, filePath));
   const bytes = Buffer.byteLength(contents, "utf8");
   const previous = previousStats?.files.get(rel);
   if (previous && previous.bytes === bytes && previous.hash === hash) {
     try {
-      const stat = await import_fs39.default.promises.stat(filePath);
+      const stat = await import_fs44.default.promises.stat(filePath);
       if (stat.isFile() && stat.size === bytes && stat.mtimeMs <= previousStats.statsMtimeMs + 1) {
         return false;
       }
@@ -11879,11 +13100,11 @@ function minifyCss(input) {
 }
 function cssUrlAssetFileName(mod, bytes) {
   const source = stripModuleQuery((mod.fsPath && mod.fsPath.length > 0 ? mod.fsPath : mod.id).replace(/\\/g, "/"));
-  const stem = import_path42.default.posix.basename(source).replace(/\.[^.]*$/, "");
+  const stem = import_path48.default.posix.basename(source).replace(/\.[^.]*$/, "");
   return `assets/${stem}.${getCacheKey(bytes).slice(0, 8)}.css`;
 }
 function cssUrlAssetPlaceholder(moduleId) {
-  return `__IONIFY_CSS_URL_${import_crypto12.default.createHash("sha256").update(moduleId).digest("hex").slice(0, 16)}__`;
+  return `__IONIFY_CSS_URL_${import_crypto14.default.createHash("sha256").update(moduleId).digest("hex").slice(0, 16)}__`;
 }
 function substituteCssUrlAssetPlaceholders(code, urls, chunkId) {
   return code.replace(CSS_URL_ASSET_PLACEHOLDER_RE, (token) => {
@@ -12088,8 +13309,8 @@ function buildGraphSeedNodesFromEntries(entryPaths, workspaceRoot, depStopMap, e
   const graphSeedNodes = [];
   while (queue.length) {
     const file = queue.shift();
-    if (!import_fs39.default.existsSync(file)) continue;
-    const code = import_fs39.default.readFileSync(file, "utf8");
+    if (!import_fs44.default.existsSync(file)) continue;
+    const code = import_fs44.default.readFileSync(file, "utf8");
     let hash = getCacheKey(code);
     let specs = [];
     let dynamicSpecs = [];
@@ -12143,9 +13364,9 @@ function buildGraphSeedNodesFromEntries(entryPaths, workspaceRoot, depStopMap, e
         if (depStopMap && depStopMap.size > 0) {
           let canonical;
           try {
-            canonical = import_fs39.default.realpathSync.native(dep);
+            canonical = import_fs44.default.realpathSync.native(dep);
           } catch {
-            canonical = import_path42.default.resolve(dep);
+            canonical = import_path48.default.resolve(dep);
           }
           const artifactHash = depStopMap.get(canonical);
           if (artifactHash) {
@@ -12190,9 +13411,9 @@ function rebuildGraphFromEntries(entryPaths, workspaceRoot, depStops, externalSp
     depStops.filter((s) => s.artifactHash.length > 0).map((s) => {
       let canonical;
       try {
-        canonical = import_fs39.default.realpathSync.native(s.entryPath);
+        canonical = import_fs44.default.realpathSync.native(s.entryPath);
       } catch {
-        canonical = import_path42.default.resolve(s.entryPath);
+        canonical = import_path48.default.resolve(s.entryPath);
       }
       return [canonical, s.artifactHash];
     })
@@ -12245,7 +13466,7 @@ function rebuildGraphFromEntries(entryPaths, workspaceRoot, depStops, externalSp
                 waveMaterial += Buffer.byteLength(g.codeA, "utf8") + Buffer.byteLength(g.mapA ?? "", "utf8") + Buffer.byteLength(g.codeB, "utf8");
                 let importerKey;
                 try {
-                  importerKey = import_fs39.default.realpathSync.native(g.filePath);
+                  importerKey = import_fs44.default.realpathSync.native(g.filePath);
                 } catch {
                   importerKey = g.filePath;
                 }
@@ -12305,7 +13526,7 @@ function rebuildGraphFromEntries(entryPaths, workspaceRoot, depStops, externalSp
                 });
               }
             }
-            import_fs39.default.writeFileSync(
+            import_fs44.default.writeFileSync(
               equivPath,
               JSON.stringify(
                 {
@@ -12340,7 +13561,7 @@ function rebuildGraphFromEntries(entryPaths, workspaceRoot, depStops, externalSp
             );
           } catch (e) {
             try {
-              import_fs39.default.writeFileSync(equivPath, `ERROR ${String(e)}
+              import_fs44.default.writeFileSync(equivPath, `ERROR ${String(e)}
 `);
             } catch {
             }
@@ -12364,7 +13585,7 @@ function collectGraphRuntimeMutationInputs(mutations, allowedPaths) {
     const staticSpecifiers = mutation.staticSpecifiers ?? mutation.static_specifiers;
     const dynamicSpecifiers = mutation.dynamicSpecifiers ?? mutation.dynamic_specifiers;
     const runtimeDemands = mutation.runtimeDemands ?? mutation.runtime_demands;
-    if (!filePath || !sourceHash || allowedPaths && !allowedPaths.has(import_path42.default.resolve(filePath)) || !Array.isArray(staticSpecifiers) || !Array.isArray(dynamicSpecifiers) || !Array.isArray(runtimeDemands)) {
+    if (!filePath || !sourceHash || allowedPaths && !allowedPaths.has(import_path48.default.resolve(filePath)) || !Array.isArray(staticSpecifiers) || !Array.isArray(dynamicSpecifiers) || !Array.isArray(runtimeDemands)) {
       return [];
     }
     return [{ filePath, sourceHash, staticSpecifiers, dynamicSpecifiers, runtimeDemands }];
@@ -12373,28 +13594,28 @@ function collectGraphRuntimeMutationInputs(mutations, allowedPaths) {
 function refreshChangedRuntimeGraphNodes(options) {
   const freshnessScanStart = Date.now();
   const ionifyDir = resolveIonifyDir4();
-  const freshnessCacheFile = import_path42.default.join(ionifyDir, "source-freshness.v1.json");
+  const freshnessCacheFile = import_path48.default.join(ionifyDir, "source-freshness.v1.json");
   let cache = {};
   try {
-    const raw = JSON.parse(import_fs39.default.readFileSync(freshnessCacheFile, "utf8"));
+    const raw = JSON.parse(import_fs44.default.readFileSync(freshnessCacheFile, "utf8"));
     if (raw && typeof raw === "object") cache = raw;
   } catch {
   }
-  const changedPaths = options.knownChangedSourcePaths ? Array.from(new Set(options.knownChangedSourcePaths.map((filePath) => import_path42.default.resolve(filePath)))) : [];
+  const changedPaths = options.knownChangedSourcePaths ? Array.from(new Set(options.knownChangedSourcePaths.map((filePath) => import_path48.default.resolve(filePath)))) : [];
   const nextCache = { ...cache };
   for (const [id, node] of options.knownChangedSourcePaths ? [] : Object.entries(options.graph).sort(([a], [b]) => a.localeCompare(b))) {
     const kind = typeof node?.kind === "string" ? node.kind : "js";
     if (kind !== "js" && kind !== "css" && kind !== "asset") continue;
-    const fsPath = id.startsWith(WS_MODULE_PREFIX) ? fromWsModuleId(id, options.workspaceRoot) : import_path42.default.isAbsolute(id) ? id : null;
+    const fsPath = id.startsWith(WS_MODULE_PREFIX) ? fromWsModuleId(id, options.workspaceRoot) : import_path48.default.isAbsolute(id) ? id : null;
     if (!fsPath || !isSourceFreshnessScoped(fsPath, kind)) {
       continue;
     }
     try {
-      const stat = import_fs39.default.statSync(fsPath);
+      const stat = import_fs44.default.statSync(fsPath);
       const cacheKey = `${id}
 ${fsPath}`;
-      const cached = cache[cacheKey];
-      const diskHash = cached && cached.fsPath === fsPath && cached.dev === stat.dev && cached.ino === stat.ino && cached.mtimeMs === stat.mtimeMs && cached.ctimeMs === stat.ctimeMs && cached.size === stat.size && typeof cached.hash === "string" && cached.hash.length > 0 ? cached.hash : getCacheKey(import_fs39.default.readFileSync(fsPath));
+      const cached2 = cache[cacheKey];
+      const diskHash = cached2 && cached2.fsPath === fsPath && cached2.dev === stat.dev && cached2.ino === stat.ino && cached2.mtimeMs === stat.mtimeMs && cached2.ctimeMs === stat.ctimeMs && cached2.size === stat.size && typeof cached2.hash === "string" && cached2.hash.length > 0 ? cached2.hash : getCacheKey(import_fs44.default.readFileSync(fsPath));
       nextCache[cacheKey] = {
         fsPath,
         dev: stat.dev,
@@ -12410,11 +13631,11 @@ ${fsPath}`;
   }
   if (!options.knownChangedSourcePaths) {
     try {
-      import_fs39.default.mkdirSync(ionifyDir, { recursive: true });
+      import_fs44.default.mkdirSync(ionifyDir, { recursive: true });
       const tempPath = `${freshnessCacheFile}.${process.pid}.${Date.now()}.tmp`;
-      import_fs39.default.writeFileSync(tempPath, `${JSON.stringify(nextCache)}
+      import_fs44.default.writeFileSync(tempPath, `${JSON.stringify(nextCache)}
 `, "utf8");
-      import_fs39.default.renameSync(tempPath, freshnessCacheFile);
+      import_fs44.default.renameSync(tempPath, freshnessCacheFile);
     } catch {
     }
   }
@@ -12424,7 +13645,7 @@ ${fsPath}`;
     throw new Error("Native emitted-runtime graph refresh authority is unavailable");
   }
   const nativeRefreshStart = Date.now();
-  const changedSet = new Set(changedPaths.map((filePath) => import_path42.default.resolve(filePath)));
+  const changedSet = new Set(changedPaths.map((filePath) => import_path48.default.resolve(filePath)));
   const runtimeFacts = collectGraphRuntimeMutationInputs(
     options.runtimeMutations ?? [],
     changedSet
@@ -12441,14 +13662,14 @@ ${fsPath}`;
         options.externalSpecifiers.length ? Array.from(options.externalSpecifiers) : null
       );
       closureNodes += result.moduleCount;
-      refreshedFromFacts = new Set(runtimeFacts.map((fact) => import_path42.default.resolve(fact.filePath)));
+      refreshedFromFacts = new Set(runtimeFacts.map((fact) => import_path48.default.resolve(fact.filePath)));
     } catch (error) {
       logWarn(
         `[Build] Canonical runtime mutation fact rejected; using full native graph refresh (${String(error)})`
       );
     }
   }
-  const fallbackPaths = changedPaths.filter((filePath) => !refreshedFromFacts.has(import_path42.default.resolve(filePath)));
+  const fallbackPaths = changedPaths.filter((filePath) => !refreshedFromFacts.has(import_path48.default.resolve(filePath)));
   if (fallbackPaths.length > 0) {
     const result = native.graphRefreshFromEntries(
       fallbackPaths,
@@ -12470,24 +13691,24 @@ async function generateBuildPlan(entries, versionInputs, depStops, externalSpeci
   const entryIds = Array.isArray(entries) ? entries.map((entry) => {
     if (typeof entry !== "string" || entry.length === 0) return null;
     if (entry.startsWith(WS_MODULE_PREFIX)) return entry;
-    if (!import_path42.default.isAbsolute(entry)) return null;
+    if (!import_path48.default.isAbsolute(entry)) return null;
     return toWsModuleId(entry, workspaceRoot);
   }).filter((id) => typeof id === "string" && id.length > 0) : [];
   const entryPaths = Array.isArray(entries) ? entries.map((entry) => {
     if (typeof entry !== "string" || entry.length === 0) return null;
-    if (import_path42.default.isAbsolute(entry)) return entry;
+    if (import_path48.default.isAbsolute(entry)) return entry;
     if (entry.startsWith(WS_MODULE_PREFIX)) return fromWsModuleId(entry, workspaceRoot);
     return null;
   }).filter((p) => typeof p === "string" && p.length > 0) : [];
   const version = versionInputs ? computeGraphVersion(versionInputs) : void 0;
   logInfo(`Graph version: ${version || "default"}`);
-  const graphDbPath = import_path42.default.join(resolveIonifyDir4(), "graph.db");
+  const graphDbPath = import_path48.default.join(resolveIonifyDir4(), "graph.db");
   const graphInitStart = Date.now();
   let nativeGraphReady;
   let usingBuildLocalGraph = false;
   if (coldGraphRecords && coldGraphRecords.length > 0) {
-    const publicationGraphDbPath = import_path42.default.join(resolveIonifyDir4(), "build", "publication-graph.db");
-    import_fs39.default.rmSync(publicationGraphDbPath, { recursive: true, force: true });
+    const publicationGraphDbPath = import_path48.default.join(resolveIonifyDir4(), "build", "publication-graph.db");
+    import_fs44.default.rmSync(publicationGraphDbPath, { recursive: true, force: true });
     nativeGraphReady = ensureNativeGraph(publicationGraphDbPath, version ? `${version}-publication` : "publication");
     if (nativeGraphReady && native?.graphRecordBatch) {
       const admitted = native.graphRecordBatch([...coldGraphRecords]);
@@ -12531,9 +13752,9 @@ async function generateBuildPlan(entries, versionInputs, depStops, externalSpeci
   }
   if (!graphValidation.ok && entryPaths.length > 0 && native) {
     if (!nativeGraphReady) {
-      const buildGraphDbPath = import_path42.default.join(resolveIonifyDir4(), "build", "graph.db");
+      const buildGraphDbPath = import_path48.default.join(resolveIonifyDir4(), "build", "graph.db");
       try {
-        import_fs39.default.rmSync(buildGraphDbPath, { recursive: true, force: true });
+        import_fs44.default.rmSync(buildGraphDbPath, { recursive: true, force: true });
       } catch {
       }
       const buildGraphVersion = version ? `${version}-build` : "build";
@@ -12588,9 +13809,9 @@ async function generateBuildPlan(entries, versionInputs, depStops, externalSpeci
     }
   }
   if (canonicalPlanCandidate && canonicalDepsRoot && knownChangedSourcePaths && runtimeMutations && dplPublicationEdges && native?.plannerRefreshCanonicalPlan) {
-    const changedSet = new Set(knownChangedSourcePaths.map((filePath) => import_path42.default.resolve(filePath)));
+    const changedSet = new Set(knownChangedSourcePaths.map((filePath) => import_path48.default.resolve(filePath)));
     const runtimeFacts = collectGraphRuntimeMutationInputs(runtimeMutations, changedSet);
-    const factPaths = new Set(runtimeFacts.map((fact) => import_path42.default.resolve(fact.filePath)));
+    const factPaths = new Set(runtimeFacts.map((fact) => import_path48.default.resolve(fact.filePath)));
     const hasCompleteMutationSet = runtimeFacts.length === changedSet.size && factPaths.size === changedSet.size && Array.from(changedSet).every((filePath) => factPaths.has(filePath));
     if (hasCompleteMutationSet) {
       const refreshStart = Date.now();
@@ -12624,24 +13845,24 @@ async function generateBuildPlan(entries, versionInputs, depStops, externalSpeci
       profileLog(`planFingerprint_ms=${Date.now() - fpStart}`);
       if (fp) {
         planTopologyFingerprint = fp;
-        planCachePath = import_path42.default.join(resolveIonifyDir4(), "cas", version, "plan-v3", `${fp}.json`);
-        if (import_fs39.default.existsSync(planCachePath)) {
+        planCachePath = import_path48.default.join(resolveIonifyDir4(), "cas", version, "plan-v3", `${fp}.json`);
+        if (import_fs44.default.existsSync(planCachePath)) {
           try {
             const planReadStart = Date.now();
-            const cached = JSON.parse(import_fs39.default.readFileSync(planCachePath, "utf8"));
-            if (cached.version !== PLAN_CACHE_ENVELOPE_VERSION || canonicalIdentityString(cached.inputIdentity ?? null) !== canonicalIdentityString(planCacheIdentity)) {
+            const cached2 = JSON.parse(import_fs44.default.readFileSync(planCachePath, "utf8"));
+            if (cached2.version !== PLAN_CACHE_ENVELOPE_VERSION || canonicalIdentityString(cached2.inputIdentity ?? null) !== canonicalIdentityString(planCacheIdentity)) {
               throw new Error(
                 "planned under other Planner inputs (envelope version, dependency generation, Planner output contract, entries or chunk policy)"
               );
             }
-            if (cached.topologyFingerprint !== fp || !cached.plan || cached.planHash !== getCacheKey(JSON.stringify(cached.plan)) || !native.plannerRefreshPlanHashes) {
+            if (cached2.topologyFingerprint !== fp || !cached2.plan || cached2.planHash !== getCacheKey(JSON.stringify(cached2.plan)) || !native.plannerRefreshPlanHashes) {
               throw new Error("invalid Planner topology-cache proof");
             }
-            const cachedJsonModule = planJsonModule(cached.plan);
-            if (cachedJsonModule && cached.jsonModule !== cachedJsonModule) {
+            const cachedJsonModule = planJsonModule(cached2.plan);
+            if (cachedJsonModule && cached2.jsonModule !== cachedJsonModule) {
               throw new Error("planned under other JSON module semantics");
             }
-            const refreshed = native.plannerRefreshPlanHashes(normalizePlan(cached.plan), fp);
+            const refreshed = native.plannerRefreshPlanHashes(normalizePlan(cached2.plan), fp);
             profileLog(`planCacheRead_ms=${Date.now() - planReadStart}`);
             logInfo(`[Planner] Topology cache HIT (fp=${fp.slice(0, 8)}): refreshed graph-owned hashes, skipped BFS`);
             return normalizePlan(refreshed);
@@ -12667,7 +13888,7 @@ async function generateBuildPlan(entries, versionInputs, depStops, externalSpeci
       const normalized = normalizePlan(plan);
       if (planCachePath && planTopologyFingerprint) {
         try {
-          import_fs39.default.mkdirSync(import_path42.default.dirname(planCachePath), { recursive: true });
+          import_fs44.default.mkdirSync(import_path48.default.dirname(planCachePath), { recursive: true });
           const envelope = {
             version: PLAN_CACHE_ENVELOPE_VERSION,
             topologyFingerprint: planTopologyFingerprint,
@@ -12677,8 +13898,8 @@ async function generateBuildPlan(entries, versionInputs, depStops, externalSpeci
             ...planJsonModule(normalized) ? { jsonModule: planJsonModule(normalized) } : {}
           };
           const tempPath = `${planCachePath}.${process.pid}.${Date.now()}.tmp`;
-          import_fs39.default.writeFileSync(tempPath, JSON.stringify(envelope), "utf8");
-          import_fs39.default.renameSync(tempPath, planCachePath);
+          import_fs44.default.writeFileSync(tempPath, JSON.stringify(envelope), "utf8");
+          import_fs44.default.renameSync(tempPath, planCachePath);
         } catch {
         }
       }
@@ -12710,9 +13931,9 @@ function admitCanonicalBuildPlanMutation(options) {
     return null;
   }
   const workspaceRoot = resolveWorkspaceRoot(null);
-  const changedSet = new Set(options.changedSourcePaths.map((filePath) => import_path42.default.resolve(filePath)));
+  const changedSet = new Set(options.changedSourcePaths.map((filePath) => import_path48.default.resolve(filePath)));
   const runtimeFacts = collectGraphRuntimeMutationInputs(options.runtimeMutations, changedSet);
-  const factPaths = new Set(runtimeFacts.map((fact) => import_path42.default.resolve(fact.filePath)));
+  const factPaths = new Set(runtimeFacts.map((fact) => import_path48.default.resolve(fact.filePath)));
   const hasCompleteMutationSet = runtimeFacts.length === changedSet.size && factPaths.size === changedSet.size && Array.from(changedSet).every((filePath) => factPaths.has(filePath));
   if (!hasCompleteMutationSet) return null;
   const refreshStart = Date.now();
@@ -12757,7 +13978,7 @@ function admitCanonicalBuildPlanMutation(options) {
     const graphVersion = computeGraphVersion(options.versionInputs);
     const graphCommitStart = process.hrtime.bigint();
     const stagedRecords = native.graphStageCanonicalMutations(
-      import_path42.default.join(resolveIonifyDir4(), "graph.db"),
+      import_path48.default.join(resolveIonifyDir4(), "graph.db"),
       graphVersion,
       refreshed.graphRecords
     );
@@ -12823,14 +14044,14 @@ function admitCssOnlyBuildPlanMutation(options) {
   const canonicalChunkIds = new Set(options.plan.chunks.map((chunk) => chunk.id));
   if (affectedChunkIds.some((chunkId) => !canonicalChunkIds.has(chunkId))) return null;
   let patched = 0;
-  const recorded = /* @__PURE__ */ new Set();
+  const recorded2 = /* @__PURE__ */ new Set();
   for (const module2 of staleModules) {
     const hash = options.cssSourceHashes[module2.id];
     if (typeof hash !== "string" || hash.length === 0 || module2.hash === hash) continue;
     module2.hash = hash;
     patched += 1;
-    if (recorded.has(module2.id) || !native?.graphRecord) continue;
-    recorded.add(module2.id);
+    if (recorded2.has(module2.id) || !native?.graphRecord) continue;
+    recorded2.add(module2.id);
     try {
       native.graphRecord(module2.id, hash, module2.deps ?? [], module2.dynamicDeps ?? [], module2.kind, null);
     } catch {
@@ -12844,17 +14065,17 @@ function admitCssOnlyBuildPlanMutation(options) {
 }
 function admitAssetOnlyBuildPlanMutation(options) {
   const workspaceRoot = resolveWorkspaceRoot(null);
-  const changed = new Set(options.changedSourcePaths.map((filePath) => import_path42.default.resolve(filePath)));
+  const changed = new Set(options.changedSourcePaths.map((filePath) => import_path48.default.resolve(filePath)));
   const assetModules = [];
   const matched = /* @__PURE__ */ new Set();
   const carrierChunkIds = /* @__PURE__ */ new Set();
   for (const chunk of options.plan.chunks) {
     for (const module2 of chunk.modules) {
       const fsPath = typeof module2.fsPath === "string" && module2.fsPath.length > 0 ? module2.fsPath : typeof module2.id === "string" && module2.id.startsWith(WS_MODULE_PREFIX) ? fromWsModuleId(module2.id, workspaceRoot) : null;
-      if (!fsPath || !changed.has(import_path42.default.resolve(fsPath))) continue;
+      if (!fsPath || !changed.has(import_path48.default.resolve(fsPath))) continue;
       if (module2.kind !== "asset") return "not-asset-only";
-      assetModules.push({ module: module2, fsPath: import_path42.default.resolve(fsPath) });
-      matched.add(import_path42.default.resolve(fsPath));
+      assetModules.push({ module: module2, fsPath: import_path48.default.resolve(fsPath) });
+      matched.add(import_path48.default.resolve(fsPath));
       carrierChunkIds.add(chunk.id);
     }
   }
@@ -12873,7 +14094,7 @@ function admitAssetOnlyBuildPlanMutation(options) {
   const hashes = /* @__PURE__ */ new Map();
   for (const filePath of matched) {
     try {
-      hashes.set(filePath, getCacheKey(import_fs39.default.readFileSync(filePath)));
+      hashes.set(filePath, getCacheKey(import_fs44.default.readFileSync(filePath)));
     } catch {
       return null;
     }
@@ -12889,13 +14110,13 @@ function admitAssetOnlyBuildPlanMutation(options) {
   if (affectedChunkIds.length === 0) return null;
   const canonicalChunkIds = new Set(options.plan.chunks.map((chunk) => chunk.id));
   if (affectedChunkIds.some((chunkId) => !canonicalChunkIds.has(chunkId))) return null;
-  const recorded = /* @__PURE__ */ new Set();
+  const recorded2 = /* @__PURE__ */ new Set();
   for (const { module: module2, fsPath } of assetModules) {
     const hash = hashes.get(fsPath);
     if (module2.hash === hash) continue;
     module2.hash = hash;
-    if (recorded.has(module2.id) || !native?.graphRecord) continue;
-    recorded.add(module2.id);
+    if (recorded2.has(module2.id) || !native?.graphRecord) continue;
+    recorded2.add(module2.id);
     try {
       native.graphRecord(module2.id, hash, module2.deps ?? [], module2.dynamicDeps ?? [], module2.kind, null);
     } catch {
@@ -12928,14 +14149,14 @@ async function writeBuildManifest(outputDir, plan, artifacts, options) {
     })),
     federation: options?.federation ?? void 0
   };
-  const dir = import_path42.default.resolve(outputDir);
-  await import_fs39.default.promises.mkdir(dir, { recursive: true });
-  const file = import_path42.default.join(dir, ROUTING_MANIFEST_FILE);
+  const dir = import_path48.default.resolve(outputDir);
+  await import_fs44.default.promises.mkdir(dir, { recursive: true });
+  const file = import_path48.default.join(dir, ROUTING_MANIFEST_FILE);
   const contents = `${JSON.stringify(manifest)}
 `;
   await writeTextFileIfChanged(file, contents);
   return {
-    file: toPosix2(import_path42.default.relative(dir, file)),
+    file: toPosix2(import_path48.default.relative(dir, file)),
     bytes: Buffer.byteLength(contents, "utf8"),
     hash: getCacheKey(contents)
   };
@@ -12962,7 +14183,7 @@ function inlineOneCssImport(match, fromFsPath, visited, ctx) {
   if (/^(?:[a-z]+:)?\/\//i.test(spec) || spec.startsWith("data:")) return full;
   let target = null;
   if (spec.startsWith(".")) {
-    target = import_path42.default.resolve(import_path42.default.dirname(fromFsPath), spec);
+    target = import_path48.default.resolve(import_path48.default.dirname(fromFsPath), spec);
   } else {
     try {
       const r = native?.resolveModule?.(spec, fromFsPath);
@@ -12973,10 +14194,10 @@ function inlineOneCssImport(match, fromFsPath, visited, ctx) {
   }
   if (!target) return full;
   target = target.split("?")[0].split("#")[0];
-  if (!import_fs39.default.existsSync(target)) return full;
+  if (!import_fs44.default.existsSync(target)) return full;
   let real;
   try {
-    real = import_fs39.default.realpathSync(target);
+    real = import_fs44.default.realpathSync(target);
   } catch {
     real = target;
   }
@@ -12984,7 +14205,7 @@ function inlineOneCssImport(match, fromFsPath, visited, ctx) {
   visited.add(real);
   let imported;
   try {
-    imported = import_fs39.default.readFileSync(target, "utf8");
+    imported = import_fs44.default.readFileSync(target, "utf8");
   } catch {
     return full;
   }
@@ -12994,7 +14215,11 @@ ${imported}
 }` : imported;
 }
 async function emitChunks(outputDir, plan, moduleOutputs, opts) {
-  const emitOptions = { untrustedPreviousStats: opts?.untrustedPreviousStats === true };
+  const emitOptions = {
+    untrustedPreviousStats: opts?.untrustedPreviousStats === true,
+    deploymentBase: opts?.deploymentBase ?? ROOT_DEPLOYMENT_BASE,
+    publicDirAbs: opts?.publicDirAbs ?? null
+  };
   if (!native?.buildChunks) {
     logWarn("Native buildChunks binding is not available; using JS fallback emitter.");
     const rawArtifacts2 = buildJsFallbackArtifacts(plan, moduleOutputs);
@@ -13031,23 +14256,23 @@ ${output.code}`);
       const assetPath = idToFsPath.get(assetId);
       if (!assetPath) continue;
       try {
-        const data = import_fs39.default.readFileSync(assetPath);
+        const data = import_fs44.default.readFileSync(assetPath);
         if (data.length < 4096) {
-          const mime = contentTypeForAsset(import_path42.default.extname(assetPath).toLowerCase());
+          const mime = contentTypeForAsset(import_path48.default.extname(assetPath).toLowerCase());
           const inline = `data:${mime};base64,${data.toString("base64")}`;
           jsParts.push(`// ${assetId}
 export const __ionify_asset = "${inline}";`);
           continue;
         }
-        const hash = import_crypto12.default.createHash("sha256").update(data).digest("hex").slice(0, 16);
-        const ext = import_path42.default.extname(assetPath) || ".bin";
+        const hash = import_crypto14.default.createHash("sha256").update(data).digest("hex").slice(0, 16);
+        const ext = import_path48.default.extname(assetPath) || ".bin";
         const fileName = `assets/${hash}${ext}`;
         assets.push({
           source: assetPath,
           file_name: fileName
         });
       } catch {
-        const fileName = import_path42.default.basename(assetPath) || "asset";
+        const fileName = import_path48.default.basename(assetPath) || "asset";
         assets.push({
           source: assetPath,
           file_name: fileName
@@ -13080,7 +14305,7 @@ function normalizeNativeArtifact(raw) {
   const map_bytes = typeof raw.map_bytes === "number" ? raw.map_bytes : map ? Buffer.byteLength(map, "utf8") : 0;
   const assets = Array.isArray(raw.assets) ? raw.assets.map((asset) => ({
     source: asset.source,
-    file_name: asset.file_name ?? asset.fileName ?? import_path42.default.basename(asset.source ?? "asset")
+    file_name: asset.file_name ?? asset.fileName ?? import_path48.default.basename(asset.source ?? "asset")
   })) : [];
   return { id, file_name, code, map, assets, code_bytes, map_bytes };
 }
@@ -13092,31 +14317,39 @@ function compiledCssOutput(moduleOutputs, moduleId, chunkId) {
   return output.code;
 }
 async function writeFileAtomicIfDifferent(outputDir, previousStats, absPath, contents, hash) {
-  const rel = toPosix2(import_path42.default.relative(outputDir, absPath));
+  const rel = toPosix2(import_path48.default.relative(outputDir, absPath));
   const bytes = typeof contents === "string" ? Buffer.byteLength(contents, "utf8") : contents.length;
   const previous = previousStats?.files.get(rel);
   if (previous && previous.bytes === bytes && previous.hash === hash) {
     try {
-      const stat = await import_fs39.default.promises.stat(absPath);
+      const stat = await import_fs44.default.promises.stat(absPath);
       if (stat.isFile() && stat.size === bytes && stat.mtimeMs <= previousStats.statsMtimeMs + 1) return false;
     } catch (err) {
       if (err?.code !== "ENOENT") throw err;
     }
   }
   try {
-    const existing = await import_fs39.default.promises.readFile(absPath);
+    const existing = await import_fs44.default.promises.readFile(absPath);
     if (getCacheKey(existing) === hash) return false;
   } catch (err) {
     if (err?.code !== "ENOENT") throw err;
   }
-  await import_fs39.default.promises.mkdir(import_path42.default.dirname(absPath), { recursive: true });
-  const tmp = import_path42.default.join(import_path42.default.dirname(absPath), `.${import_path42.default.basename(absPath)}.${process.pid}.${Date.now()}.ionify-tmp`);
-  await import_fs39.default.promises.writeFile(tmp, contents);
-  await import_fs39.default.promises.rename(tmp, absPath);
+  await import_fs44.default.promises.mkdir(import_path48.default.dirname(absPath), { recursive: true });
+  const tmp = import_path48.default.join(import_path48.default.dirname(absPath), `.${import_path48.default.basename(absPath)}.${process.pid}.${Date.now()}.ionify-tmp`);
+  await import_fs44.default.promises.writeFile(tmp, contents);
+  await import_fs44.default.promises.rename(tmp, absPath);
   return true;
 }
 async function linkAndWriteChunkJs(input) {
   const { outputDir, plan, buildStats } = input;
+  const deploymentBase = input.deploymentBase;
+  const projectsRefs = deploymentBase.kind !== "root";
+  const assetUrls = /* @__PURE__ */ new Set();
+  if (projectsRefs) {
+    for (const stats of [buildStats, input.baseStats ?? {}]) {
+      for (const rel of Object.keys(stats)) if (rel.startsWith("assets/")) assetUrls.add(`/${rel}`);
+    }
+  }
   const planIds = new Set(plan.chunks.map((chunk) => chunk.id));
   const ownerOf = /* @__PURE__ */ new Map();
   for (const chunk of plan.chunks) for (const mod of chunk.modules) ownerOf.set(mod.id, chunk.id);
@@ -13136,7 +14369,7 @@ async function linkAndWriteChunkJs(input) {
     const rel = artifact.files.js.find((file) => !file.endsWith(".map"));
     if (!rel || !planIds.has(artifact.id)) continue;
     if (!isHashedChunkFile(rel) && !/^chunks\/[^/]+\/[0-9a-f]{16,64}\.fallback\.js$/.test(rel)) continue;
-    const name = import_path42.default.posix.basename(rel).replace(/\.(native|fallback)\.js$/, "");
+    const name = import_path48.default.posix.basename(rel).replace(/\.(native|fallback)\.js$/, "");
     baseUrls.set(artifact.id, chunkUrl(artifact.id, name));
   }
   const reusedRel = /* @__PURE__ */ new Map();
@@ -13145,7 +14378,7 @@ async function linkAndWriteChunkJs(input) {
     if (!rel || !isHashedChunkFile(rel) && !/^chunks\/[^/]+\/[0-9a-f]{16,64}\.fallback\.js$/.test(rel)) {
       throw new ChunkLinkError("IONIFY_CHUNK_LINK_BASE_UNPROVEN", `reused chunk ${chunk.id} has no content-linked file (${rel ?? "none"})`);
     }
-    const name = import_path42.default.posix.basename(rel).replace(/\.(native|fallback)\.js$/, "");
+    const name = import_path48.default.posix.basename(rel).replace(/\.(native|fallback)\.js$/, "");
     baseUrls.set(chunk.id, chunkUrl(chunk.id, name));
     reusedRel.set(chunk.id, {
       rel,
@@ -13172,32 +14405,44 @@ async function linkAndWriteChunkJs(input) {
   };
   for (const [from, targets] of allowedTargets) for (const to of targets) addReverse(from, to);
   const seeds = new Set(input.pendingLink.map((pending) => pending.chunk.id));
-  const unproven = (message) => ({ ok: false, error: new ChunkLinkError("IONIFY_CHUNK_LINK_BASE_UNPROVEN", message) });
+  const unproven2 = (message) => ({ ok: false, error: new ChunkLinkError("IONIFY_CHUNK_LINK_BASE_UNPROVEN", message) });
   const proveReused = async (chunkId) => {
     const base = reusedRel.get(chunkId);
     const expected = input.baseStats?.[base.rel]?.hash;
     let bytes;
     try {
-      bytes = await import_fs39.default.promises.readFile(import_path42.default.join(outputDir, base.rel));
+      bytes = await import_fs44.default.promises.readFile(import_path48.default.join(outputDir, base.rel));
     } catch {
-      return unproven(`reused chunk file ${base.rel} is missing`);
+      return unproven2(`reused chunk file ${base.rel} is missing`);
     }
     if (typeof expected !== "string" || getCacheKey(bytes) !== expected) {
-      return unproven(`reused chunk file ${base.rel} does not match its recorded hash`);
+      return unproven2(`reused chunk file ${base.rel} does not match its recorded hash`);
     }
     let mapHash = null;
     let trailerLength = 0;
     const trailerAt = bytes.lastIndexOf(SOURCE_MAP_TRAILER_BYTES);
     const trailer = trailerAt === -1 ? null : bytes.toString("utf8", trailerAt).match(SOURCE_MAP_TRAILER_RE);
     if (trailer) {
-      if (!base.map) return unproven(`reused chunk ${base.rel} names a map that is not recorded`);
-      const mapBytes = await import_fs39.default.promises.readFile(import_path42.default.join(outputDir, base.map)).catch(() => null);
+      if (!base.map) return unproven2(`reused chunk ${base.rel} names a map that is not recorded`);
+      const mapBytes = await import_fs44.default.promises.readFile(import_path48.default.join(outputDir, base.map)).catch(() => null);
       const actualMapHash = mapBytes ? getCacheKey(mapBytes) : null;
       if (!actualMapHash || actualMapHash !== input.baseStats?.[base.map]?.hash) {
-        return unproven(`reused chunk map ${base.map} does not match its recorded hash`);
+        return unproven2(`reused chunk map ${base.map} does not match its recorded hash`);
       }
       mapHash = actualMapHash;
       trailerLength = bytes.length - trailerAt;
+    }
+    if (projectsRefs) {
+      const scope = { base: deploymentBase, fromRel: base.rel, chunkUrls: [...baseUrls.values()], assetUrls };
+      const published2 = bytes.toString("utf8");
+      const notProjection = () => unproven2(`reused chunk file ${base.rel} is not the projection of a canonical chunk into base ${deploymentBase.value}`);
+      try {
+        const canonical = unprojectChunkCode(published2, scope);
+        if (projectChunkCode(canonical, scope) !== published2) return notProjection();
+        bytes = Buffer.from(canonical, "utf8");
+      } catch {
+        return notProjection();
+      }
     }
     return { ok: true, bytes, mapHash, trailerLength };
   };
@@ -13251,6 +14496,8 @@ async function linkAndWriteChunkJs(input) {
   for (const foreign of linked.foreignTokens) {
     logWarn(`[Bundler] ${foreign.chunk} holds ${foreign.token}, which names no chunk of this build; left unchanged`);
   }
+  const generationChunkUrls = new Set(fixedUrls.values());
+  for (const chunk of linked.chunks) generationChunkUrls.add(chunkUrl(chunk.id, chunk.name));
   const pendingById = new Map(input.pendingLink.map((pending) => [pending.chunk.id, pending]));
   const reusedById = new Map(input.reusedForLink.map((reused) => [reused.chunk.id, reused]));
   let relinked = 0;
@@ -13262,20 +14509,20 @@ async function linkAndWriteChunkJs(input) {
     const base = reused ? reusedRel.get(chunk.id) : null;
     if (base && base.rel === rel) continue;
     let mapContents = pending?.map ?? null;
-    if (base?.map) mapContents = await import_fs39.default.promises.readFile(import_path42.default.join(outputDir, base.map), "utf8");
-    let code = chunk.code;
+    if (base?.map) mapContents = await import_fs44.default.promises.readFile(import_path48.default.join(outputDir, base.map), "utf8");
+    let code = projectsRefs ? projectChunkCode(chunk.code, { base: deploymentBase, fromRel: rel, chunkUrls: generationChunkUrls, assetUrls }) : chunk.code;
     const files = [];
     if (mapContents) {
       const relMap = `${rel}.map`;
       const mapHash = getCacheKey(mapContents);
-      await writeFileAtomicIfDifferent(outputDir, input.previousStats, import_path42.default.join(outputDir, relMap), mapContents, mapHash);
+      await writeFileAtomicIfDifferent(outputDir, input.previousStats, import_path48.default.join(outputDir, relMap), mapContents, mapHash);
       code = `${code}
-//# sourceMappingURL=${import_path42.default.posix.basename(relMap)}`;
+//# sourceMappingURL=${import_path48.default.posix.basename(relMap)}`;
       buildStats[relMap] = { bytes: Buffer.byteLength(mapContents, "utf8"), hash: mapHash, emitter: "native", type: "map" };
       files.push(relMap);
     }
     const hash = getCacheKey(code);
-    await writeFileAtomicIfDifferent(outputDir, input.previousStats, import_path42.default.join(outputDir, rel), code, hash);
+    await writeFileAtomicIfDifferent(outputDir, input.previousStats, import_path48.default.join(outputDir, rel), code, hash);
     buildStats[rel] = { bytes: Buffer.byteLength(code, "utf8"), hash, emitter: "native", type: "js" };
     const target = (pending ?? reused).result.files;
     if (base) {
@@ -13301,11 +14548,14 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
   let publicationChangedNs = 0n;
   let publicationReusedChunks = 0;
   let publicationChangedChunks = 0;
-  const chunkDir = import_path42.default.join(outputDir, "chunks");
-  await import_fs39.default.promises.mkdir(chunkDir, { recursive: true });
-  const assetsDir = import_path42.default.join(outputDir, "assets");
-  await import_fs39.default.promises.mkdir(assetsDir, { recursive: true });
+  const chunkDir = import_path48.default.join(outputDir, "chunks");
+  await import_fs44.default.promises.mkdir(chunkDir, { recursive: true });
+  const assetsDir = import_path48.default.join(outputDir, "assets");
+  await import_fs44.default.promises.mkdir(assetsDir, { recursive: true });
   const previousOutputStats = emitOptions.untrustedPreviousStats ? null : loadPreviousOutputStats(outputDir);
+  const cssDeploymentBase = emitOptions.deploymentBase ?? ROOT_DEPLOYMENT_BASE;
+  const isPublicFile = publicFileProbe(emitOptions.publicDirAbs);
+  const projectEmittedCss = (css) => projectCssPublishedRefs(css, cssDeploymentBase, "assets/stylesheet.css", isPublicFile);
   const enableSourceMaps = process.env.IONIFY_SOURCEMAPS === "true";
   const cssProfile = isBundleProfileEnabled() ? {
     chunksWithCss: 0,
@@ -13343,17 +14593,17 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
     rootDir: cssUrlRootDir,
     emitUrlAsset: (absPath) => {
       try {
-        if (isForbiddenFsPath(absPath) || !import_fs39.default.existsSync(absPath)) return null;
-        const data = import_fs39.default.readFileSync(absPath);
-        const ext = import_path42.default.extname(absPath);
-        const safeBase = import_path42.default.basename(absPath, ext).replace(/[^a-zA-Z0-9._-]/g, "_") || "asset";
+        if (isForbiddenFsPath(absPath) || !import_fs44.default.existsSync(absPath)) return null;
+        const data = import_fs44.default.readFileSync(absPath);
+        const ext = import_path48.default.extname(absPath);
+        const safeBase = import_path48.default.basename(absPath, ext).replace(/[^a-zA-Z0-9._-]/g, "_") || "asset";
         const hash = getCacheKey(data).slice(0, 8);
         const fileName = `${safeBase}.${hash}${ext}`;
         if (!emittedUrlAssets.has(fileName)) {
-          const destAbs = import_path42.default.join(assetsDir, fileName);
+          const destAbs = import_path48.default.join(assetsDir, fileName);
           let needWrite = true;
           try {
-            if (import_fs39.default.existsSync(destAbs) && import_fs39.default.readFileSync(destAbs).equals(data)) needWrite = false;
+            if (import_fs44.default.existsSync(destAbs) && import_fs44.default.readFileSync(destAbs).equals(data)) needWrite = false;
           } catch {
           }
           if (needWrite) replaceOutputAtomicallySync(destAbs, data);
@@ -13410,8 +14660,8 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
         delete buildStats[rel];
       }
     }
-    const chunkOutDir = import_path42.default.join(chunkDir, chunk.id);
-    await import_fs39.default.promises.mkdir(chunkOutDir, { recursive: true });
+    const chunkOutDir = import_path48.default.join(chunkDir, chunk.id);
+    await import_fs44.default.promises.mkdir(chunkOutDir, { recursive: true });
     artifacts.sort((a, b) => {
       if (a.id === chunk.id) return -1;
       if (b.id === chunk.id) return 1;
@@ -13431,13 +14681,13 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
     const copyAssets = async (assets) => {
       for (const asset of assets) {
         if (!asset?.source) continue;
-        const relName = asset.file_name ?? import_path42.default.basename(asset.source);
-        const assetFile = import_path42.default.join(outputDir, relName);
+        const relName = asset.file_name ?? import_path48.default.basename(asset.source);
+        const assetFile = import_path48.default.join(outputDir, relName);
         if (assetWritten.has(assetFile)) continue;
         try {
-          const data = await import_fs39.default.promises.readFile(asset.source);
+          const data = await import_fs44.default.promises.readFile(asset.source);
           await writeBufferFileIfChanged(assetFile, data);
-          const rel = toPosix2(import_path42.default.relative(outputDir, assetFile));
+          const rel = toPosix2(import_path48.default.relative(outputDir, assetFile));
           buildStats[rel] = {
             bytes: data.length,
             hash: getCacheKey(data),
@@ -13470,7 +14720,7 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
         cssSource = makeCssSelfContained(cssSource, cssPath, /* @__PURE__ */ new Set(), cssCtx);
         if (cssProfile) cssProfile.cssInputBytes += Buffer.byteLength(cssSource, "utf8");
         const minifyStart = cssProfile ? process.hrtime.bigint() : 0n;
-        const minified = minifyCss(cssSource);
+        const minified = projectEmittedCss(minifyCss(cssSource));
         if (cssProfile) cssProfile.nsMinify += process.hrtime.bigint() - minifyStart;
         if (!minified.length) continue;
         const key = getCacheKey(minified);
@@ -13486,7 +14736,7 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
         if (cssProfile) cssProfile.cssOutputBytes += Buffer.byteLength(combinedCss, "utf8");
         const cssHash = getCacheKey(combinedCss).slice(0, 8);
         const cssFileName = `assets/${chunk.id}.${cssHash}.css`;
-        const cssFilePath = import_path42.default.join(outputDir, cssFileName);
+        const cssFilePath = import_path48.default.join(outputDir, cssFileName);
         const cssFullHash = getCacheKey(combinedCss);
         const emitStart = cssProfile ? process.hrtime.bigint() : 0n;
         const cssChanged = await writeTextFileIfStatsMatch(
@@ -13500,7 +14750,7 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
           cssProfile.nsEmit += process.hrtime.bigint() - emitStart;
           if (cssChanged) cssProfile.cssFilesWritten += 1;
         }
-        cssFileRel = toPosix2(import_path42.default.relative(outputDir, cssFilePath));
+        cssFileRel = toPosix2(import_path48.default.relative(outputDir, cssFilePath));
         buildStats[cssFileRel] = {
           bytes: Buffer.byteLength(combinedCss),
           hash: cssFullHash,
@@ -13515,7 +14765,7 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
       if (mod.kind !== "css" || cssImportMode(mod.id) !== "url") continue;
       const cssSource = compiledCssOutput(moduleOutputs, mod.id, chunk.id);
       const cssPath = idToFsPath.get(mod.id) ?? null;
-      const selfContained = minifyCss(makeCssSelfContained(cssSource, cssPath, /* @__PURE__ */ new Set(), cssCtx));
+      const selfContained = projectEmittedCss(minifyCss(makeCssSelfContained(cssSource, cssPath, /* @__PURE__ */ new Set(), cssCtx)));
       const fileName = cssUrlAssetFileName(mod, selfContained);
       cssUrlAssetUrls.set(cssUrlAssetPlaceholder(mod.id), `/${fileName}`);
       if (reuseVerifiedResources && !assetFiles.includes(fileName)) {
@@ -13524,10 +14774,10 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
         );
       }
       if (!reuseVerifiedResources) {
-        const assetFile = import_path42.default.join(outputDir, fileName);
+        const assetFile = import_path48.default.join(outputDir, fileName);
         const assetHash = getCacheKey(selfContained);
         await writeTextFileIfStatsMatch(outputDir, previousOutputStats, assetFile, selfContained, assetHash);
-        const rel = toPosix2(import_path42.default.relative(outputDir, assetFile));
+        const rel = toPosix2(import_path48.default.relative(outputDir, assetFile));
         buildStats[rel] = {
           bytes: Buffer.byteLength(selfContained, "utf8"),
           hash: assetHash,
@@ -13546,11 +14796,11 @@ async function emitChunksFromArtifacts(outputDir, plan, moduleOutputs, rawArtifa
     }
     const chunkResult = { id: chunk.id, files: { js: jsFiles, css: cssFiles, assets: assetFiles } };
     for (const artifact of artifacts) {
-      const nativeFile = import_path42.default.join(chunkOutDir, `${chunk.id}.native.js`);
+      const nativeFile = import_path48.default.join(chunkOutDir, `${chunk.id}.native.js`);
       let nativeCode = substituteCssUrlAssetPlaceholders(artifact.code, cssUrlAssetUrls, chunk.id);
       if (cssFileRel && !chunk.entry) {
-        const absCss = import_path42.default.join(outputDir, cssFileRel);
-        const relCss = toPosix2(import_path42.default.relative(import_path42.default.dirname(nativeFile), absCss));
+        const absCss = import_path48.default.join(outputDir, cssFileRel);
+        const relCss = toPosix2(import_path48.default.relative(import_path48.default.dirname(nativeFile), absCss));
         nativeCode = `${chunkStylesheetAttachCode(relCss, isLazyPlanChunkId(chunk.id))}
 ${nativeCode}`;
       }
@@ -13579,17 +14829,18 @@ ${nativeCode}`;
     buildStats,
     baseArtifacts: incrementalBase?.artifacts ?? [],
     baseStats: incrementalBase?.stats ?? null,
-    previousStats: previousOutputStats
+    previousStats: previousOutputStats,
+    deploymentBase: emitOptions.deploymentBase ?? ROOT_DEPLOYMENT_BASE
   });
   for (const result of results) {
     for (const rel of result.files.assets) {
       if (buildStats[rel]) continue;
       try {
-        const data = import_fs39.default.readFileSync(import_path42.default.join(outputDir, rel));
+        const data = import_fs44.default.readFileSync(import_path48.default.join(outputDir, rel));
         buildStats[rel] = {
           bytes: data.length,
           hash: getCacheKey(data),
-          emitter: emittedUrlAssets.has(import_path42.default.basename(rel)) ? "css-url" : "native",
+          emitter: emittedUrlAssets.has(import_path48.default.basename(rel)) ? "css-url" : "native",
           type: "asset"
         };
       } catch {
@@ -13636,32 +14887,33 @@ ${nativeCode}`;
   return { artifacts: results, stats: buildStats };
 }
 async function writeAssetsManifest(outputDir, artifacts) {
-  const dir = import_path42.default.resolve(outputDir);
-  await import_fs39.default.promises.mkdir(dir, { recursive: true });
-  const file = import_path42.default.join(dir, "manifest.assets.json");
+  const dir = import_path48.default.resolve(outputDir);
+  await import_fs44.default.promises.mkdir(dir, { recursive: true });
+  const file = import_path48.default.join(dir, "manifest.assets.json");
   const payload = {
     chunks: artifacts
   };
   const contents = JSON.stringify(payload, null, 2);
   await writeTextFileIfChanged(file, contents);
   return {
-    file: toPosix2(import_path42.default.relative(dir, file)),
+    file: toPosix2(import_path48.default.relative(dir, file)),
     bytes: Buffer.byteLength(contents, "utf8"),
     hash: getCacheKey(contents)
   };
 }
-var import_fs39, import_path42, import_crypto12, PLAN_CACHE_ENVELOPE_VERSION, JS_EXTENSIONS2, CSS_EXTENSIONS, isNonEmptyString, toPosix2, isBundleProfileEnabled, nsToMs, profileLog, CSS_URL_ASSET_PLACEHOLDER_RE, CSS_AT_IMPORT_RE_SRC, CssArtifactUnavailableError, SOURCE_MAP_TRAILER_RE, SOURCE_MAP_TRAILER_BYTES;
+var import_fs44, import_path48, import_crypto14, PLAN_CACHE_ENVELOPE_VERSION, JS_EXTENSIONS2, CSS_EXTENSIONS, isNonEmptyString, toPosix2, isBundleProfileEnabled, nsToMs, profileLog, CSS_URL_ASSET_PLACEHOLDER_RE, CSS_AT_IMPORT_RE_SRC, CssArtifactUnavailableError, SOURCE_MAP_TRAILER_RE, SOURCE_MAP_TRAILER_BYTES;
 var init_bundler = __esm({
   "src/core/bundler.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs39 = __toESM(require("fs"), 1);
+    import_fs44 = __toESM(require("fs"), 1);
     init_routing_manifest();
-    import_path42 = __toESM(require("path"), 1);
-    import_crypto12 = __toESM(require("crypto"), 1);
+    import_path48 = __toESM(require("path"), 1);
+    import_crypto14 = __toESM(require("crypto"), 1);
     init_native();
     init_logger();
     init_cache();
+    init_deployment_base();
     init_chunk_link();
     init_production_artifact_publishing();
     init_css();
@@ -13676,7 +14928,7 @@ var init_bundler = __esm({
     JS_EXTENSIONS2 = /* @__PURE__ */ new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"]);
     CSS_EXTENSIONS = new Set(CSS_LIKE_EXTENSIONS);
     isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
-    toPosix2 = (p) => p.split(import_path42.default.sep).join("/");
+    toPosix2 = (p) => p.split(import_path48.default.sep).join("/");
     isBundleProfileEnabled = () => process.env.IONIFY_BUNDLE_PROFILE === "1" || process.env.IONIFY_BUNDLE_PROFILE === "true";
     nsToMs = (value) => Number(value) / 1e6;
     profileLog = (message) => {
@@ -13702,21 +14954,21 @@ var init_bundler = __esm({
 
 // src/core/transform-artifact-proof.ts
 function proofPathOf(dir) {
-  return import_path43.default.join(dir, TRANSFORM_PROOF_FILE);
+  return import_path49.default.join(dir, TRANSFORM_PROOF_FILE);
 }
 function jsPathOf(dir) {
-  return import_path43.default.join(dir, "transformed.js");
+  return import_path49.default.join(dir, "transformed.js");
 }
 function mapPathOf(dir) {
-  return import_path43.default.join(dir, "transformed.js.map");
+  return import_path49.default.join(dir, "transformed.js.map");
 }
 function writeTemp(target, data) {
   const tmp = `${target}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  import_fs40.default.writeFileSync(tmp, data);
+  import_fs45.default.writeFileSync(tmp, data);
   return tmp;
 }
 function writeTransformArtifact(opts) {
-  import_fs40.default.mkdirSync(opts.dir, { recursive: true });
+  import_fs45.default.mkdirSync(opts.dir, { recursive: true });
   const jsPath = jsPathOf(opts.dir);
   const mapPath = mapPathOf(opts.dir);
   const proofPath2 = proofPathOf(opts.dir);
@@ -13728,13 +14980,13 @@ function writeTransformArtifact(opts) {
     map: opts.map != null ? { mapHash: getCacheKey(opts.map) } : { authoritativeAbsence: true },
     ...opts.identity
   };
-  import_fs40.default.renameSync(tmpJs, jsPath);
+  import_fs45.default.renameSync(tmpJs, jsPath);
   if (tmpMap) {
-    import_fs40.default.renameSync(tmpMap, mapPath);
-  } else if (import_fs40.default.existsSync(mapPath)) {
-    import_fs40.default.rmSync(mapPath);
+    import_fs45.default.renameSync(tmpMap, mapPath);
+  } else if (import_fs45.default.existsSync(mapPath)) {
+    import_fs45.default.rmSync(mapPath);
   }
-  import_fs40.default.renameSync(writeTemp(proofPath2, `${JSON.stringify(proof)}
+  import_fs45.default.renameSync(writeTemp(proofPath2, `${JSON.stringify(proof)}
 `), proofPath2);
   return proof;
 }
@@ -13742,7 +14994,7 @@ function admitTransformArtifact(dir, exp, reads) {
   const proofPath2 = proofPathOf(dir);
   const jsPath = jsPathOf(dir);
   const mapPath = mapPathOf(dir);
-  if (!import_fs40.default.existsSync(proofPath2) || !import_fs40.default.existsSync(jsPath)) {
+  if (!import_fs45.default.existsSync(proofPath2) || !import_fs45.default.existsSync(jsPath)) {
     return { admissible: false, reason: "missing artifact or proof" };
   }
   let proof;
@@ -13770,21 +15022,21 @@ function admitTransformArtifact(dir, exp, reads) {
     return { admissible: false, reason: "outputHash mismatch" };
   }
   if ("authoritativeAbsence" in proof.map) {
-    if (import_fs40.default.existsSync(mapPath)) {
+    if (import_fs45.default.existsSync(mapPath)) {
       return { admissible: false, reason: "unexpected map present" };
     }
-  } else if (!import_fs40.default.existsSync(mapPath) || hashStageText(reads, mapPath) !== proof.map.mapHash) {
+  } else if (!import_fs45.default.existsSync(mapPath) || hashStageText(reads, mapPath) !== proof.map.mapHash) {
     return { admissible: false, reason: "map integrity mismatch" };
   }
   return { admissible: true, proof };
 }
-var import_fs40, import_path43, TRANSFORM_PROOF_VERSION, TRANSFORM_PROOF_FILE;
+var import_fs45, import_path49, TRANSFORM_PROOF_VERSION, TRANSFORM_PROOF_FILE;
 var init_transform_artifact_proof = __esm({
   "src/core/transform-artifact-proof.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs40 = __toESM(require("fs"), 1);
-    import_path43 = __toESM(require("path"), 1);
+    import_fs45 = __toESM(require("fs"), 1);
+    import_path49 = __toESM(require("path"), 1);
     init_cache();
     init_stage_text_reads();
     TRANSFORM_PROOF_VERSION = 1;
@@ -13929,6 +15181,7 @@ async function executeCssJobs(jobs, cssOptions, options = {}) {
         deps: compiled.deps.map((dep) => dep.filePath),
         urlDeps: compiled.urlDeps.map((dep) => dep.filePath),
         pipelineHash: compiled.pipelineHash,
+        postcssConfigFile: compiled.postcssConfigFile,
         tailwindGraphContent: compiled.tailwindGraphContent ?? null,
         dirDeps: compiled.dirDeps ?? null,
         cssProfile: compiled.profile
@@ -13936,15 +15189,45 @@ async function executeCssJobs(jobs, cssOptions, options = {}) {
     }
     return results;
   }
+  const rootOf = (job) => job.rootDir ?? process.env.IONIFY_PROJECT_ROOT ?? process.cwd();
+  const declaredByRoot = /* @__PURE__ */ new Map();
+  const declaredFor = (rootDir) => {
+    if (!declaredByRoot.has(rootDir)) declaredByRoot.set(rootDir, postcssConfigDiscovery(rootDir).selected);
+    return declaredByRoot.get(rootDir);
+  };
   const pool = new TransformWorkerPool({ size: options.workers });
   try {
-    return await pool.runMany(
+    const results = await pool.runMany(
       jobs.map((job) => ({
         ...job,
         cssModulesOptions: cloneWorkerSafe(modulesOptions),
-        cssPreprocessorOptions: cloneWorkerSafe(preprocessorOptions)
+        cssPreprocessorOptions: cloneWorkerSafe(preprocessorOptions),
+        postcssConfigSelected: declaredFor(rootOf(job))
       }))
     );
+    const rootByFile = new Map(jobs.map((job) => [job.filePath, job.rootDir]));
+    const jobById = new Map(jobs.map((job) => [job.id, job]));
+    for (const result of results) {
+      const unloadable = `${POSTCSS_CONFIG_UNLOADABLE}: `;
+      if (typeof result.error === "string" && result.error.startsWith(unloadable)) {
+        const job = jobById.get(result.id);
+        const rootDir = job ? rootOf(job) : process.env.IONIFY_PROJECT_ROOT ?? process.cwd();
+        result.error = postcssConfigUnloadableMessage({
+          rootDir,
+          configFile: declaredFor(rootDir) ?? "(the PostCSS config)",
+          failure: result.error.slice(unloadable.length),
+          filePath: result.filePath
+        });
+        continue;
+      }
+      if (result.error || result.type !== "css" || typeof result.code !== "string") continue;
+      await assertCssCompiled({
+        css: result.code,
+        filePath: result.filePath,
+        rootDir: rootByFile.get(result.filePath) ?? process.env.IONIFY_PROJECT_ROOT ?? process.cwd()
+      });
+    }
+    return results;
   } finally {
     await pool.close();
   }
@@ -13953,6 +15236,8 @@ var init_css_jobs = __esm({
   "src/core/css-jobs.ts"() {
     "use strict";
     init_cjs_shims();
+    init_css_compiler_requirement();
+    init_css_cas_proof();
     init_css();
     init_callable();
     init_pool();
@@ -13989,7 +15274,7 @@ function forEachFilenameToken(text, visit) {
   }
 }
 function isSafeOutputRel(rel) {
-  return rel.length > 0 && !import_path44.default.isAbsolute(rel) && !rel.includes("\\") && !rel.includes("\0") && !rel.split("/").includes("..");
+  return rel.length > 0 && !import_path50.default.isAbsolute(rel) && !rel.includes("\\") && !rel.includes("\0") && !rel.split("/").includes("..");
 }
 function listedOutputs(stats) {
   const out = /* @__PURE__ */ new Map();
@@ -14013,7 +15298,7 @@ function publicOutputs(stats) {
 }
 function statsRoots(stats) {
   const out = /* @__PURE__ */ new Map();
-  const roots = stats?.[ROOTS_KEY];
+  const roots = carriesRetentionHead(stats) ? readRetentionHead(stats)?.roots : stats?.[ROOTS_KEY];
   if (!roots || typeof roots !== "object" || Array.isArray(roots)) return out;
   for (const [rel, hash] of Object.entries(roots)) {
     if (typeof hash === "string" && isSafeOutputRel(rel)) out.set(rel, hash);
@@ -14022,12 +15307,12 @@ function statsRoots(stats) {
 }
 function generationId(listed) {
   const lines = [...listed].map(([rel, proof]) => `${rel}\0${proof.hash}`).sort();
-  return import_crypto13.default.createHash("sha256").update(`ionify.output-generation.v1
+  return import_crypto15.default.createHash("sha256").update(`ionify.output-generation.v1
 ${lines.join("\n")}`, "utf8").digest("hex");
 }
 function readVerified(outDirAbs, rel, hash) {
   try {
-    const bytes = import_fs41.default.readFileSync(import_path44.default.join(outDirAbs, ...rel.split("/")));
+    const bytes = import_fs46.default.readFileSync(import_path50.default.join(outDirAbs, ...rel.split("/")));
     return getCacheKey(bytes) === hash ? bytes : null;
   } catch {
     return null;
@@ -14038,7 +15323,7 @@ function candidateNames(candidates) {
   const irregularByBase = /* @__PURE__ */ new Map();
   const tracked = /* @__PURE__ */ new Set();
   for (const rel of candidates) {
-    const base = import_path44.default.posix.basename(rel);
+    const base = import_path50.default.posix.basename(rel);
     if (REGULAR_BASENAME_RE.test(base)) {
       const list = byBasename.get(base);
       if (list) list.push(rel);
@@ -14210,11 +15495,11 @@ function readRetainedRecord(stats) {
 }
 function snapshotPreviousGeneration(outDirAbs, evidence) {
   if (!evidence) return null;
-  if (evidence.outDir && import_path44.default.resolve(evidence.outDir) !== import_path44.default.resolve(outDirAbs)) return null;
+  if (evidence.outDir && import_path50.default.resolve(evidence.outDir) !== import_path50.default.resolve(outDirAbs)) return null;
   const t0 = performance.now();
   let statsBytes;
   try {
-    statsBytes = import_fs41.default.readFileSync(import_path44.default.join(outDirAbs, "build.stats.json"));
+    statsBytes = import_fs46.default.readFileSync(import_path50.default.join(outDirAbs, "build.stats.json"));
   } catch {
     return null;
   }
@@ -14231,7 +15516,8 @@ function snapshotPreviousGeneration(outDirAbs, evidence) {
   const publicFiles = publicOutputs(stats);
   const legacy = [...listed.keys()].some(isLegacyChunkFile);
   const t1 = performance.now();
-  const rootHashes = stats[ROOTS_KEY];
+  const head = readRetentionHead(stats);
+  const rootHashes = carriesRetentionHead(stats) ? head?.roots : stats[ROOTS_KEY];
   let roots = null;
   if (rootHashes && typeof rootHashes === "object" && !Array.isArray(rootHashes)) {
     roots = /* @__PURE__ */ new Map();
@@ -14256,16 +15542,40 @@ function snapshotPreviousGeneration(outDirAbs, evidence) {
   const closure = roots ? computeReachableClosure(outDirAbs, candidates, roots, refs, closureCounters) : null;
   if (stats[OUTPUT_REFS_KEY] !== void 0 && !refs) closureCounters.refs = "rejected";
   const t3 = performance.now();
-  const carried = readRetainedRecord(stats);
-  const present = (rel) => {
+  const carried = head ? readRetainedRecord(null) : readRetainedRecord(stats);
+  if (head?.unreachable) carried.unreachable = { ...head.unreachable };
+  if (head?.lastWarningBytes !== void 0) carried.lastWarningBytes = head.lastWarningBytes;
+  const listings = /* @__PURE__ */ new Map();
+  const answers = /* @__PURE__ */ new Map();
+  const statIsFile = (rel) => {
     try {
-      return import_fs41.default.statSync(import_path44.default.join(outDirAbs, ...rel.split("/"))).isFile();
+      return import_fs46.default.statSync(import_path50.default.join(outDirAbs, ...rel.split("/"))).isFile();
     } catch {
       return false;
     }
   };
+  const present = (rel) => {
+    const known = answers.get(rel);
+    if (known !== void 0) return known;
+    const slash = rel.lastIndexOf("/");
+    const dirRel = slash < 0 ? "" : rel.slice(0, slash);
+    let listing = listings.get(dirRel);
+    if (listing === void 0) {
+      try {
+        const dirAbs = dirRel ? import_path50.default.join(outDirAbs, ...dirRel.split("/")) : outDirAbs;
+        listing = new Map(import_fs46.default.readdirSync(dirAbs, { withFileTypes: true }).map((entry2) => [entry2.name, entry2]));
+      } catch {
+        listing = null;
+      }
+      listings.set(dirRel, listing);
+    }
+    const entry = listing?.get(rel.slice(slash + 1));
+    const answer = entry?.isFile() ? true : statIsFile(rel);
+    answers.set(rel, answer);
+    return answer;
+  };
   carried.generations = carried.generations.map((g) => ({ ...g, files: Object.fromEntries(Object.entries(g.files).filter(([rel]) => present(rel))) })).filter((g) => Object.keys(g.files).length > 0);
-  if (carried.unreachable) {
+  if (carried.unreachable && !head) {
     carried.unreachable = Object.fromEntries(Object.entries(carried.unreachable).filter(([rel]) => present(rel)));
   }
   const t4 = performance.now();
@@ -14283,7 +15593,9 @@ function snapshotPreviousGeneration(outDirAbs, evidence) {
     legacy,
     refs,
     closureCounters,
-    split: { statsMs: t1 - t0, rootsMs: t2 - t1, closureMs: t3 - t2, retainedPresenceMs: t4 - t3 }
+    split: { statsMs: t1 - t0, rootsMs: t2 - t1, closureMs: t3 - t2, retainedPresenceMs: t4 - t3 },
+    stats,
+    head
   };
 }
 function retainedOutputPaths(stats) {
@@ -14291,55 +15603,8 @@ function retainedOutputPaths(stats) {
   for (const g of readRetainedRecord(stats).generations) for (const rel of Object.keys(g.files)) out.add(rel);
   return out;
 }
-function planRetention(input) {
-  const { snapshot } = input;
-  if (!snapshot) {
-    return { record: { v: 2, generations: [] }, retainedPaths: /* @__PURE__ */ new Set(), relinquish: [] };
-  }
-  const currentGen = generationId(input.currentListed);
-  const generations = [];
-  if (snapshot.gen !== currentGen) {
-    const files = {};
-    const source = snapshot.closure ?? /* @__PURE__ */ new Set([...snapshot.listed.keys(), ...snapshot.publicFiles.keys()]);
-    for (const rel of [...source].sort()) {
-      const proof = snapshot.listed.get(rel) ?? snapshot.publicFiles.get(rel);
-      if (proof) files[rel] = proof;
-    }
-    generations.push({
-      gen: snapshot.gen,
-      kind: snapshot.legacy ? "legacy" : "hashed",
-      unclosable: snapshot.unclosable,
-      supersededAt: input.now,
-      roots: snapshot.roots,
-      files
-    });
-  }
-  for (const carried of snapshot.carried) {
-    if (carried.gen === currentGen) continue;
-    const existing = generations.find((g) => g.gen === carried.gen);
-    if (existing) {
-      if (carried.supersededAt > existing.supersededAt) existing.supersededAt = carried.supersededAt;
-      continue;
-    }
-    generations.push(carried);
-  }
-  const retainedPaths = /* @__PURE__ */ new Set();
-  for (const g of generations) for (const rel of Object.keys(g.files)) retainedPaths.add(rel);
-  const relinquish = /* @__PURE__ */ new Map();
-  for (const [rel, proof] of [...snapshot.listed, ...snapshot.carriedUnreachable]) {
-    if (input.currentListed.has(rel) || retainedPaths.has(rel) || relinquish.has(rel)) continue;
-    relinquish.set(rel, { rel, hash: proof.hash, bytes: proof.bytes });
-  }
-  const record = { v: 2, generations };
-  if (snapshot.lastWarningBytes !== null) record.lastWarningBytes = snapshot.lastWarningBytes;
-  return {
-    record,
-    retainedPaths,
-    relinquish: [...relinquish.values()].sort((a, b) => a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)
-  };
-}
-function accountRetention(record, currentListed, outDirAbs, currentPaths) {
-  const isCurrent = (rel) => currentListed.has(rel) || !!currentPaths?.has(rel);
+function accountRetention(record, currentListed, sidecars, currentPaths2) {
+  const isCurrent = (rel) => currentListed.has(rel) || !!currentPaths2?.has(rel);
   const unique = /* @__PURE__ */ new Map();
   const perGeneration = [];
   for (const g of record.generations) {
@@ -14357,40 +15622,44 @@ function accountRetention(record, currentListed, outDirAbs, currentPaths) {
   for (const proof of currentListed.values()) currentBytes += proof.bytes;
   let bytes = 0;
   for (const value of unique.values()) bytes += value;
-  let sidecarBytes = 0;
-  if (outDirAbs) {
-    for (const rel of unique.keys()) {
-      for (const suffix of [".br", ".gz"]) {
-        try {
-          sidecarBytes += import_fs41.default.statSync(import_path44.default.join(outDirAbs, ...rel.split("/")) + suffix).size;
-        } catch {
-        }
-      }
-    }
-  }
+  const paths = new Set(unique.keys());
   const last = record.lastWarningBytes;
   const warn = record.generations.length > 0 && (bytes > 2 * Math.max(1, currentBytes) || typeof last === "number" && last > 0 && bytes > 1.5 * last);
-  return { generations: record.generations.length, files: unique.size, bytes, sidecarBytes, currentBytes, perGeneration, warn };
+  return {
+    generations: record.generations.length,
+    files: unique.size,
+    bytes,
+    sidecarBytes: sidecars ? retainedSidecarBytes(paths, sidecars) : 0,
+    currentBytes,
+    perGeneration,
+    warn,
+    paths
+  };
+}
+function retainedSidecarBytes(paths, sidecars) {
+  let total = 0;
+  for (const [rel, bytes] of sidecars) if (paths.has(rel)) total += bytes;
+  return total;
 }
 function relinquishUnreachable(input) {
-  const outDirAbs = import_path44.default.resolve(input.outDirAbs);
+  const outDirAbs = import_path50.default.resolve(input.outDirAbs);
   const outcome = { removed: [], sidecars: [], changed: [], failed: /* @__PURE__ */ new Map() };
   const touchedDirs = /* @__PURE__ */ new Set();
   for (const candidate of input.candidates) {
     if (!isSafeOutputRel(candidate.rel) || input.isProtected(candidate.rel)) continue;
-    const abs = import_path44.default.join(outDirAbs, ...candidate.rel.split("/"));
-    if (!isInside(outDirAbs, abs) || abs === outDirAbs || isInside(input.ionifyDir, abs)) continue;
+    const abs = import_path50.default.join(outDirAbs, ...candidate.rel.split("/"));
+    if (!isInside2(outDirAbs, abs) || abs === outDirAbs || isInside2(input.ionifyDir, abs)) continue;
     let bytes = null;
     try {
-      bytes = import_fs41.default.lstatSync(abs).isFile() ? import_fs41.default.readFileSync(abs) : null;
+      bytes = import_fs46.default.lstatSync(abs).isFile() ? import_fs46.default.readFileSync(abs) : null;
     } catch {
       bytes = null;
     }
     if (bytes && getCacheKey(bytes) === candidate.hash) {
       try {
-        import_fs41.default.unlinkSync(abs);
+        import_fs46.default.unlinkSync(abs);
         outcome.removed.push(candidate.rel);
-        touchedDirs.add(import_path44.default.dirname(abs));
+        touchedDirs.add(import_path50.default.dirname(abs));
       } catch {
         outcome.failed.set(candidate.rel, { bytes: candidate.bytes, hash: candidate.hash });
         continue;
@@ -14399,33 +15668,1354 @@ function relinquishUnreachable(input) {
       outcome.changed.push(candidate.rel);
     }
     for (const sidecar of input.removeOwnedSidecars(abs, candidate.hash)) {
-      outcome.sidecars.push(import_path44.default.relative(outDirAbs, sidecar).split(import_path44.default.sep).join("/"));
-      touchedDirs.add(import_path44.default.dirname(abs));
+      outcome.sidecars.push(import_path50.default.relative(outDirAbs, sidecar).split(import_path50.default.sep).join("/"));
+      touchedDirs.add(import_path50.default.dirname(abs));
     }
   }
   for (const dir of [...touchedDirs].sort((a, b) => b.length - a.length)) {
-    if (dir === outDirAbs || !isInside(outDirAbs, dir) || isInside(input.ionifyDir, dir)) continue;
+    if (dir === outDirAbs || !isInside2(outDirAbs, dir) || isInside2(input.ionifyDir, dir)) continue;
     try {
-      import_fs41.default.rmdirSync(dir);
+      import_fs46.default.rmdirSync(dir);
     } catch {
     }
   }
   return outcome;
 }
-function isInside(dir, abs) {
-  const rel = import_path44.default.relative(import_path44.default.resolve(dir), import_path44.default.resolve(abs));
-  return rel === "" || !rel.startsWith("..") && !import_path44.default.isAbsolute(rel);
+function carriesRetentionHead(stats) {
+  return !!stats && stats[RETENTION_KEY] !== void 0 && stats[ROOTS_KEY] === void 0 && stats[RETAINED_OUTPUTS_KEY] === void 0;
 }
-var import_fs41, import_path44, import_crypto13, ROOTS_KEY, RETAINED_OUTPUTS_KEY, RETAINED_OUTPUTS_VERSION, OUTPUT_REFS_KEY, OUTPUT_REFS_VERSION, TEXT_EXTENSIONS, FILENAME_TOKEN_RE, REGULAR_BASENAME_RE, SHAPED_TOKEN_RE, OUTPUT_REFS_GRAMMAR, isAlnumCode, isNameCode, isTextOutput, isSubset;
+function retentionOutKey(projectRoot, outDirAbs) {
+  const rel = import_path50.default.relative(import_path50.default.resolve(projectRoot), import_path50.default.resolve(outDirAbs));
+  const id = rel === "" ? "." : !rel.startsWith("..") && !import_path50.default.isAbsolute(rel) ? rel.split(import_path50.default.sep).join("/") : import_path50.default.resolve(outDirAbs);
+  return sha256Hex(`ionify.output-retention.outdir.v1\0${id}`).slice(0, 16);
+}
+function retentionStateRoot(ionifyDir, outKey) {
+  return import_path50.default.join(ionifyDir, RETENTION_STATE_DIR, "v3", outKey);
+}
+function parseTotals(raw) {
+  if (!raw || !isCount(raw.generations) || !isCount(raw.files) || !isCount(raw.bytes) || !isCount(raw.sidecarBytes)) return null;
+  return { generations: raw.generations, files: raw.files, bytes: raw.bytes, sidecarBytes: raw.sidecarBytes };
+}
+function readRetentionHead(stats) {
+  if (!carriesRetentionHead(stats)) return null;
+  const raw = stats[RETENTION_KEY];
+  if (!raw || typeof raw !== "object" || raw.v !== RETENTION_VERSION) return null;
+  if (typeof raw.outKey !== "string" || !HEX16_RE.test(raw.outKey) || typeof raw.epoch !== "string" || !HEX16_RE.test(raw.epoch)) {
+    return null;
+  }
+  if (!raw.anchor || !isCount(raw.anchor.seq) || typeof raw.anchor.entry !== "string" || !HEX64_RE.test(raw.anchor.entry)) return null;
+  const totals = parseTotals(raw.totals);
+  if (!totals || !Array.isArray(raw.protected) || !raw.roots || typeof raw.roots !== "object" || Array.isArray(raw.roots)) return null;
+  const roots = {};
+  for (const [rel, hash] of Object.entries(raw.roots)) {
+    if (typeof hash !== "string" || !isSafeOutputRel(rel)) return null;
+    roots[rel] = hash;
+  }
+  const head = {
+    v: 3,
+    outKey: raw.outKey,
+    epoch: raw.epoch,
+    anchor: { seq: raw.anchor.seq, entry: raw.anchor.entry },
+    roots,
+    protected: raw.protected.filter((rel) => typeof rel === "string" && isSafeOutputRel(rel)),
+    totals,
+    compressionPolicy: raw.compressionPolicy === "enabled" || raw.compressionPolicy === "disabled" ? raw.compressionPolicy : "unknown",
+    recent: Array.isArray(raw.recent) ? raw.recent.filter(
+      (r) => typeof r?.gen === "string" && isCount(r.seq) && typeof r.at === "string" && isCount(r.files) && isCount(r.bytes)
+    ) : []
+  };
+  if (isCount(raw.lastWarningBytes)) head.lastWarningBytes = raw.lastWarningBytes;
+  if (raw.unreconciled && typeof raw.unreconciled.at === "string" && typeof raw.unreconciled.reason === "string") {
+    head.unreconciled = { at: raw.unreconciled.at, reason: raw.unreconciled.reason };
+  }
+  const unreachable = parseProofMap(raw.unreachable);
+  if (Object.keys(unreachable).length) head.unreachable = unreachable;
+  return head;
+}
+function outputLeaseTarget(outDirAbs) {
+  const abs = import_path50.default.resolve(outDirAbs);
+  let present = true;
+  try {
+    import_fs46.default.lstatSync(abs);
+  } catch (err) {
+    if (errnoCode(err) !== "ENOENT") throw new OutputLeaseUnsafeError(abs, null, `its identity cannot be read (${errnoCode(err)})`);
+    present = false;
+  }
+  let canonical;
+  if (present) {
+    try {
+      canonical = import_fs46.default.realpathSync.native(abs);
+    } catch (err) {
+      throw new OutputLeaseUnsafeError(abs, null, `its real path cannot be resolved, for example a symlink whose target is missing (${errnoCode(err)})`);
+    }
+  } else {
+    const parent = import_path50.default.dirname(abs);
+    if (parent === abs) throw new OutputLeaseUnsafeError(abs, null, "a filesystem root has no place beside it for the lease");
+    try {
+      import_fs46.default.mkdirSync(parent, { recursive: true });
+      canonical = import_path50.default.join(import_fs46.default.realpathSync.native(parent), import_path50.default.basename(abs));
+    } catch (err) {
+      throw new OutputLeaseUnsafeError(abs, null, `its parent directory cannot be created or resolved (${errnoCode(err)})`);
+    }
+  }
+  const dir = import_path50.default.dirname(canonical);
+  if (dir === canonical) throw new OutputLeaseUnsafeError(canonical, null, "a filesystem root has no place beside it for the lease");
+  return { outDir: canonical, file: import_path50.default.join(dir, `.${import_path50.default.basename(canonical)}${OUTPUT_LEASE_SUFFIX}`) };
+}
+function parseLeaseHolder(raw) {
+  try {
+    const v = JSON.parse(raw);
+    if (v?.type === OUTPUT_LEASE_TYPE && Number.isInteger(v.pid) && typeof v.host === "string" && typeof v.startedAt === "string" && typeof v.op === "string") {
+      return { pid: v.pid, host: v.host, startedAt: v.startedAt, op: v.op };
+    }
+  } catch {
+  }
+  return null;
+}
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+function staleHere(holder) {
+  return holder.host === import_os6.default.hostname() && holder.pid !== process.pid && !processAlive(holder.pid);
+}
+function readLeaseOccupant(outDir, file, what) {
+  try {
+    if (!import_fs46.default.lstatSync(file).isFile()) {
+      throw new OutputLeaseUnsafeError(outDir, file, `the ${what} path is taken by something that is not an Ionify output lease; it is left untouched`);
+    }
+    return import_fs46.default.readFileSync(file, "utf8");
+  } catch (err) {
+    if (err instanceof OutputLeaseUnsafeError) throw err;
+    if (errnoCode(err) === "ENOENT") return null;
+    throw new OutputLeaseUnsafeError(outDir, file, `the ${what} cannot be read (${errnoCode(err)})`);
+  }
+}
+function recoverStaleLease(target, op) {
+  const guard = { outDir: target.outDir, file: `${target.file}${OUTPUT_LEASE_RECOVERY_SUFFIX}` };
+  const guardBody = JSON.stringify({
+    type: OUTPUT_LEASE_TYPE,
+    v: 1,
+    outDir: target.outDir,
+    pid: process.pid,
+    host: import_os6.default.hostname(),
+    startedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    op: `stale-lease recovery (${op})`,
+    token: import_crypto15.default.randomBytes(8).toString("hex")
+  });
+  if (createLeaseFile(guard, guardBody) === null) {
+    const raw = readLeaseOccupant(guard.outDir, guard.file, "stale-lease recovery guard");
+    if (raw === null) return { replaced: null, waitOn: null };
+    const other = parseLeaseHolder(raw);
+    if (!other) {
+      throw new OutputLeaseUnsafeError(target.outDir, guard.file, "the stale-lease recovery guard path holds a file that is not an Ionify output lease; it is left untouched");
+    }
+    if (staleHere(other)) {
+      throw new OutputLeaseUnsafeError(
+        target.outDir,
+        guard.file,
+        `a stale-lease recovery by pid ${other.pid} (${other.op}, since ${other.startedAt}) was interrupted and is not repaired automatically. Make sure no Ionify build, purge or repair is writing ${target.outDir}; then delete ${guard.file}, and also ${target.file} if the process it names is not running`
+      );
+    }
+    return { replaced: null, waitOn: other };
+  }
+  try {
+    const raw = readLeaseOccupant(target.outDir, target.file, "lease");
+    if (raw === null) return { replaced: null, waitOn: null };
+    const holder = parseLeaseHolder(raw);
+    if (!holder) {
+      throw new OutputLeaseUnsafeError(target.outDir, target.file, "the lease path holds a file that is not an Ionify output lease; it is left untouched");
+    }
+    if (!staleHere(holder)) return { replaced: null, waitOn: holder };
+    try {
+      import_fs46.default.unlinkSync(target.file);
+    } catch (err) {
+      if (errnoCode(err) === "ENOENT") return { replaced: null, waitOn: null };
+      throw new OutputLeaseUnsafeError(target.outDir, target.file, `the stale lease cannot be removed (${errnoCode(err)}); it is left in place`);
+    }
+    return { replaced: holder, waitOn: null };
+  } finally {
+    try {
+      if (import_fs46.default.readFileSync(guard.file, "utf8") === guardBody) import_fs46.default.unlinkSync(guard.file);
+    } catch {
+    }
+  }
+}
+function createLeaseFile(target, body) {
+  const tmp = `${target.file}.${process.pid}.${import_crypto15.default.randomBytes(6).toString("hex")}.tmp`;
+  let fd;
+  try {
+    fd = import_fs46.default.openSync(tmp, "wx");
+  } catch (err) {
+    throw new OutputLeaseUnsafeError(target.outDir, target.file, `the lease cannot be created beside the output directory (${errnoCode(err)})`);
+  }
+  try {
+    let acquiredAtMs = 0;
+    try {
+      import_fs46.default.writeSync(fd, body);
+      acquiredAtMs = import_fs46.default.fstatSync(fd).mtimeMs;
+    } finally {
+      import_fs46.default.closeSync(fd);
+    }
+    try {
+      import_fs46.default.linkSync(tmp, target.file);
+      return acquiredAtMs;
+    } catch (err) {
+      if (errnoCode(err) === "EEXIST") return null;
+      throw new OutputLeaseUnsafeError(target.outDir, target.file, `the filesystem refused the exclusive link the lease needs (${errnoCode(err)})`);
+    }
+  } finally {
+    try {
+      import_fs46.default.unlinkSync(tmp);
+    } catch {
+    }
+  }
+}
+async function acquireOutputLease(input) {
+  const target = outputLeaseTarget(input.outDirAbs);
+  const outKey = retentionOutKey(input.projectRoot, input.outDirAbs);
+  const root = retentionStateRoot(input.ionifyDir, outKey);
+  const body = JSON.stringify({
+    type: OUTPUT_LEASE_TYPE,
+    v: 1,
+    outDir: target.outDir,
+    pid: process.pid,
+    host: import_os6.default.hostname(),
+    startedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    op: input.op,
+    token: import_crypto15.default.randomBytes(8).toString("hex")
+  });
+  const waitMs = input.waitMs ?? LEASE_WAIT_MS;
+  const deadline = Date.now() + waitMs;
+  let replacedStale = null;
+  for (; ; ) {
+    const acquiredAtMs = createLeaseFile(target, body);
+    if (acquiredAtMs !== null) {
+      let released = false;
+      return {
+        outKey,
+        root,
+        outDir: target.outDir,
+        file: target.file,
+        acquiredAtMs,
+        replacedStale,
+        release() {
+          if (released) return;
+          released = true;
+          try {
+            if (import_fs46.default.readFileSync(target.file, "utf8") === body) import_fs46.default.unlinkSync(target.file);
+          } catch {
+          }
+        }
+      };
+    }
+    const raw = readLeaseOccupant(target.outDir, target.file, "lease");
+    const holder = raw === null ? null : parseLeaseHolder(raw);
+    if (raw !== null && holder === null) {
+      throw new OutputLeaseUnsafeError(target.outDir, target.file, "the lease path holds a file that is not an Ionify output lease; it is left untouched");
+    }
+    let waitOn = holder;
+    if (holder && staleHere(holder)) {
+      const recovered = recoverStaleLease(target, input.op);
+      if (recovered.replaced) {
+        replacedStale = recovered.replaced;
+        continue;
+      }
+      waitOn = recovered.waitOn ?? holder;
+    }
+    if (Date.now() >= deadline) throw new OutputBusyError(input.outDirAbs, waitOn, waitMs);
+    if (raw !== null) await new Promise((resolve) => setTimeout(resolve, input.pollMs ?? 100));
+  }
+}
+function markerFile(epochDir, rel) {
+  const k = sha256Hex(`ionify.output-retention.path.v1\0${rel}`);
+  return import_path50.default.join(epochDir, "idx", k.slice(0, 2), k);
+}
+function resetRetentionIo() {
+  for (const key of Object.keys(retentionIo)) retentionIo[key] = 0;
+}
+function formatRetentionIo() {
+  return Object.entries(retentionIo).map(([key, value]) => `${key}:${value}`).join(",");
+}
+function readRetentionMarker(epochDir, rel) {
+  retentionIo.markersRead += 1;
+  try {
+    const v = JSON.parse(import_fs46.default.readFileSync(markerFile(epochDir, rel), "utf8"));
+    if (v?.rel === rel && typeof v.e === "string" && isCount(v.b) && isCount(v.s)) return { rel, e: v.e, b: v.b, s: v.s };
+  } catch {
+  }
+  return null;
+}
+function writeMarker(epochDir, marker) {
+  retentionIo.markersWritten += 1;
+  writeFileAtomic(markerFile(epochDir, marker.rel), Buffer.from(JSON.stringify({ rel: marker.rel, e: marker.e, b: marker.b, s: marker.s })));
+}
+function removeMarker(epochDir, rel) {
+  retentionIo.markersRemoved += 1;
+  try {
+    import_fs46.default.unlinkSync(markerFile(epochDir, rel));
+  } catch {
+  }
+}
+function writeGenerationRecord(epochDir, record) {
+  const bytes = Buffer.from(JSON.stringify(record));
+  const digest = sha256Hex(bytes);
+  const file = import_path50.default.join(epochDir, "gen", `${digest}.json`);
+  if (!import_fs46.default.existsSync(file)) {
+    retentionIo.recordsWritten += 1;
+    writeFileAtomic(file, bytes);
+  }
+  return digest;
+}
+function readGenerationRecord(epochDir, digest) {
+  if (!HEX64_RE.test(digest)) return null;
+  retentionIo.recordsRead += 1;
+  try {
+    const bytes = import_fs46.default.readFileSync(import_path50.default.join(epochDir, "gen", `${digest}.json`));
+    if (sha256Hex(bytes) !== digest) return null;
+    const v = JSON.parse(bytes.toString("utf8"));
+    if (v?.v !== RETENTION_VERSION || v.type !== RETENTION_GENERATION_TYPE || typeof v.gen !== "string") return null;
+    const sidecars = {};
+    for (const [rel, sc] of Object.entries(v.sidecars ?? {})) {
+      if (isSafeOutputRel(rel) && isCount(sc?.br) && isCount(sc?.gz)) sidecars[rel] = { br: sc.br, gz: sc.gz };
+    }
+    return {
+      v: 3,
+      type: RETENTION_GENERATION_TYPE,
+      gen: v.gen,
+      kind: v.kind === "legacy" ? "legacy" : "hashed",
+      unclosable: v.unclosable === true,
+      roots: Array.isArray(v.roots) ? v.roots.filter((r) => typeof r === "string" && isSafeOutputRel(r)) : [],
+      files: parseProofMap(v.files),
+      sidecars
+    };
+  } catch {
+    return null;
+  }
+}
+function gensFile(epochDir, genId) {
+  return import_path50.default.join(epochDir, "gens", genId);
+}
+function readGenerationMarker(epochDir, genId) {
+  if (!HEX64_RE.test(genId)) return null;
+  retentionIo.markersRead += 1;
+  try {
+    const value = import_fs46.default.readFileSync(gensFile(epochDir, genId), "utf8").trim();
+    return HEX64_RE.test(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+function listGenerationMarkers(epochDir) {
+  const out = /* @__PURE__ */ new Map();
+  let names = [];
+  try {
+    names = import_fs46.default.readdirSync(import_path50.default.join(epochDir, "gens"));
+  } catch {
+    return out;
+  }
+  for (const name of names.sort()) {
+    const digest = readGenerationMarker(epochDir, name);
+    if (digest) out.set(name, digest);
+  }
+  return out;
+}
+function readEntry(epochDir, seq) {
+  let bytes;
+  try {
+    bytes = import_fs46.default.readFileSync(import_path50.default.join(epochDir, "log", slotName(seq)));
+  } catch (err) {
+    return err.code === "ENOENT" ? "absent" : "corrupt";
+  }
+  retentionIo.entriesRead += 1;
+  let entry;
+  try {
+    entry = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    return "corrupt";
+  }
+  if (entry?.v !== RETENTION_VERSION || entry.type !== RETENTION_ENTRY_TYPE || entry.seq !== seq || !KNOWN_OPS.has(entry.op) || !parseTotals(entry.totalsAfter)) {
+    return "corrupt";
+  }
+  return { entry, digest: sha256Hex(bytes) };
+}
+function appendEntry(chain, body) {
+  const seq = chain.tip ? chain.tip.seq + 1 : 0;
+  const entry = {
+    v: 3,
+    type: RETENTION_ENTRY_TYPE,
+    outKey: chain.outKey,
+    epoch: chain.epoch,
+    seq,
+    prev: chain.tip?.entry ?? null,
+    ...body
+  };
+  const bytes = Buffer.from(JSON.stringify(entry));
+  const digest = sha256Hex(bytes);
+  retentionIo.entriesWritten += 1;
+  const dir = import_path50.default.join(chain.epochDir, "log");
+  import_fs46.default.mkdirSync(dir, { recursive: true });
+  const tmp = import_path50.default.join(dir, `.${slotName(seq)}.${process.pid}.${import_crypto15.default.randomBytes(6).toString("hex")}.tmp`);
+  import_fs46.default.writeFileSync(tmp, bytes);
+  try {
+    import_fs46.default.linkSync(tmp, import_path50.default.join(dir, slotName(seq)));
+  } catch (err) {
+    if (err.code === "EEXIST") {
+      throw new RetentionChainConflictError(`slot ${seq} of epoch ${chain.epoch} is already taken (concurrent writer)`);
+    }
+    throw err;
+  } finally {
+    try {
+      import_fs46.default.unlinkSync(tmp);
+    } catch {
+    }
+  }
+  chain.tip = { seq, entry: digest };
+  return { entry, digest };
+}
+function walkChain(epochDir, head) {
+  const anchor = readEntry(epochDir, head.anchor.seq);
+  if (anchor === "absent") return { ok: false, reason: "the anchor entry is missing" };
+  if (anchor === "corrupt") return { ok: false, reason: "the anchor entry is unreadable" };
+  if (anchor.digest !== head.anchor.entry) return { ok: false, reason: "the anchor entry digest does not match the head" };
+  if (anchor.entry.outKey !== head.outKey || anchor.entry.epoch !== head.epoch) {
+    return { ok: false, reason: "the anchor entry names another chain" };
+  }
+  const committed = [];
+  const tail = [];
+  let prev = anchor.digest;
+  for (let seq = head.anchor.seq + 1; ; seq += 1) {
+    const next = readEntry(epochDir, seq);
+    if (next === "absent") break;
+    if (next === "corrupt" || next.entry.prev !== prev || next.entry.outKey !== head.outKey || next.entry.epoch !== head.epoch) {
+      return { ok: false, reason: `entry ${seq} after the anchor does not continue the chain` };
+    }
+    if (tail.length || BUILD_OPS.has(next.entry.op)) tail.push(next);
+    else committed.push(next);
+    prev = next.digest;
+  }
+  if (tail.some((t) => !BUILD_OPS.has(t.entry.op))) {
+    return { ok: false, reason: "an administrative entry follows an uncommitted build entry" };
+  }
+  return { ok: true, committed, tail };
+}
+function undoBuildEntry(epochDir, item) {
+  const e16 = item.digest.slice(0, 16);
+  for (const insert of item.entry.inserts ?? []) {
+    const marker = readRetentionMarker(epochDir, insert.rel);
+    if (!marker || marker.e !== e16) continue;
+    if (insert.prior) {
+      writeMarker(epochDir, { rel: insert.rel, e: insert.prior.entry, b: insert.prior.bytes, s: insert.prior.sidecarBytes });
+    } else {
+      removeMarker(epochDir, insert.rel);
+    }
+  }
+  const gm = item.entry.genMarker;
+  if (gm && item.entry.gen && readGenerationMarker(epochDir, gm.genId) === item.entry.gen) {
+    if (gm.prior) {
+      retentionIo.markersWritten += 1;
+      writeFileAtomic(gensFile(epochDir, gm.genId), Buffer.from(gm.prior));
+    } else {
+      try {
+        import_fs46.default.unlinkSync(gensFile(epochDir, gm.genId));
+      } catch {
+      }
+    }
+  }
+  const undone = import_path50.default.join(epochDir, "undone");
+  import_fs46.default.mkdirSync(undone, { recursive: true });
+  import_fs46.default.renameSync(import_path50.default.join(epochDir, "log", slotName(item.entry.seq)), import_path50.default.join(undone, `${slotName(item.entry.seq)}-${e16}`));
+}
+function applyPurgeReleases(chain, start, outcomes) {
+  const releases = [];
+  const kept = [];
+  for (const candidate of start.candidates ?? []) {
+    const outcome = outcomes.get(candidate.rel) ?? { kept: "interrupted" };
+    if (typeof outcome === "object") {
+      kept.push({ rel: candidate.rel, reason: outcome.kept });
+      continue;
+    }
+    const prior = candidate.prior ?? null;
+    releases.push({ rel: candidate.rel, prior, outcome });
+    if (prior) {
+      removeMarker(chain.epochDir, candidate.rel);
+      if (!chain.protected.has(candidate.rel)) {
+        chain.totals.files = Math.max(0, chain.totals.files - 1);
+        chain.totals.bytes = Math.max(0, chain.totals.bytes - prior.bytes);
+        chain.totals.sidecarBytes = Math.max(0, chain.totals.sidecarBytes - prior.sidecarBytes);
+      }
+    }
+    chain.unreachable.delete(candidate.rel);
+  }
+  const released = new Set(releases.map((r) => r.rel));
+  const releasedGenerations = [];
+  for (const g of start.releaseGenerations ?? []) {
+    if (!g.rels.every((rel) => released.has(rel))) continue;
+    try {
+      import_fs46.default.unlinkSync(gensFile(chain.epochDir, g.genId));
+    } catch (err) {
+      if (err.code !== "ENOENT") continue;
+    }
+    releasedGenerations.push(g.genId);
+    chain.totals.generations = Math.max(0, chain.totals.generations - 1);
+  }
+  return { releases, kept, releasedGenerations };
+}
+function completeInterruptedPurge(chain, start, outDirAbs, at) {
+  const outcomes = /* @__PURE__ */ new Map();
+  for (const candidate of start.candidates ?? []) {
+    let present = false;
+    try {
+      present = import_fs46.default.lstatSync(outputAbs(outDirAbs, candidate.rel)).isFile();
+    } catch {
+      present = false;
+    }
+    outcomes.set(candidate.rel, present ? { kept: "interrupted" } : "absent");
+  }
+  const receipt = applyPurgeReleases(chain, start, outcomes);
+  appendEntry(chain, {
+    op: "purge-interrupted",
+    at,
+    releases: receipt.releases,
+    kept: receipt.kept,
+    releasedGenerations: receipt.releasedGenerations,
+    ...start.listHash ? { listHash: start.listHash } : {},
+    totalsAfter: { ...chain.totals }
+  });
+  chain.pendingPurge = false;
+}
+function completePolicyPass(chain, outDirAbs, at) {
+  let removed = 0;
+  const done = /* @__PURE__ */ new Set();
+  for (const digest of listGenerationMarkers(chain.epochDir).values()) {
+    const record = readGenerationRecord(chain.epochDir, digest);
+    if (!record) continue;
+    for (const [rel, proof] of Object.entries(record.files)) {
+      const key = `${rel}\0${proof.hash}`;
+      if (done.has(key)) continue;
+      done.add(key);
+      removed += removeOwnedSidecars(outputAbs(outDirAbs, rel), proof.hash).length;
+      const marker = readRetentionMarker(chain.epochDir, rel);
+      if (marker && marker.s !== 0) writeMarker(chain.epochDir, { ...marker, s: 0 });
+    }
+  }
+  chain.totals = { ...chain.totals, sidecarBytes: 0 };
+  chain.compressionPolicy = "disabled";
+  appendEntry(chain, { op: "policy", at, compressionPolicy: "disabled", totalsAfter: { ...chain.totals } });
+  return removed;
+}
+function newChain(outKey, root, epoch, mode, status, writable) {
+  return {
+    outKey,
+    root,
+    epoch,
+    epochDir: import_path50.default.join(root, epoch),
+    mode,
+    status,
+    tip: null,
+    writable,
+    protected: /* @__PURE__ */ new Set(),
+    totals: zeroTotals(),
+    unreachable: /* @__PURE__ */ new Map(),
+    lastWarningBytes: null,
+    unreconciled: null,
+    compressionPolicy: "unknown",
+    recent: [],
+    brokenAnchor: null,
+    pendingPurge: false,
+    notes: []
+  };
+}
+function migrateV2(chain, snapshot, sidecars, at) {
+  const bytes = /* @__PURE__ */ new Map();
+  const sidecarBytes = /* @__PURE__ */ new Map();
+  const generations = [];
+  for (const g of snapshot.carried) {
+    const recordSidecars = /* @__PURE__ */ new Map();
+    for (const rel of Object.keys(g.files)) {
+      const sc = sidecars.get(rel);
+      if (sc && sc.br + sc.gz > 0) recordSidecars.set(rel, sc);
+    }
+    const digest = writeGenerationRecord(chain.epochDir, {
+      v: 3,
+      type: RETENTION_GENERATION_TYPE,
+      gen: g.gen,
+      kind: g.kind,
+      unclosable: g.unclosable,
+      roots: [...g.roots].sort(byKey),
+      files: sortedRecord(Object.entries(g.files)),
+      sidecars: sortedRecord(recordSidecars)
+    });
+    generations.push({ gen: g.gen, record: digest, supersededAt: g.supersededAt });
+    for (const [rel, proof] of Object.entries(g.files)) {
+      bytes.set(rel, proof.bytes);
+      const sc = recordSidecars.get(rel);
+      sidecarBytes.set(rel, sc ? sc.br + sc.gz : 0);
+    }
+  }
+  const current = /* @__PURE__ */ new Set([...snapshot.listed.keys(), ...snapshot.publicFiles.keys()]);
+  const accounting = accountRetention(
+    { v: 2, generations: snapshot.carried },
+    snapshot.listed,
+    sidecarBytes,
+    new Set(snapshot.publicFiles.keys())
+  );
+  chain.totals = {
+    generations: accounting.generations,
+    files: accounting.files,
+    bytes: accounting.bytes,
+    sidecarBytes: accounting.sidecarBytes
+  };
+  const written = appendEntry(chain, { op: "migrate", at, generations, totalsAfter: { ...chain.totals } });
+  const e16 = written.digest.slice(0, 16);
+  for (const [rel, b] of bytes) writeMarker(chain.epochDir, { rel, e: e16, b, s: sidecarBytes.get(rel) ?? 0 });
+  for (const g of generations) {
+    retentionIo.markersWritten += 1;
+    writeFileAtomic(gensFile(chain.epochDir, g.gen), Buffer.from(g.record));
+  }
+  chain.protected = new Set([...bytes.keys()].filter((rel) => current.has(rel)));
+  chain.unreachable = new Map(snapshot.carriedUnreachable);
+  chain.lastWarningBytes = snapshot.lastWarningBytes;
+  chain.compressionPolicy = "unknown";
+}
+function openRetentionChain(input) {
+  const outKey = retentionOutKey(input.projectRoot, input.outDirAbs);
+  const root = retentionStateRoot(input.ionifyDir, outKey);
+  const writable = input.lease !== null;
+  const stats = input.stats;
+  const head = stats ? readRetentionHead(stats) : null;
+  let broken = null;
+  let chain = null;
+  if (stats && head && head.outKey === outKey) {
+    const epochDir = import_path50.default.join(root, head.epoch);
+    const walked = walkChain(epochDir, head);
+    if (walked.ok) {
+      chain = newChain(outKey, root, head.epoch, "proven", "proven", writable);
+      chain.tip = { ...head.anchor };
+      chain.protected = new Set(head.protected);
+      chain.totals = { ...head.totals };
+      chain.unreachable = new Map(Object.entries(head.unreachable ?? {}));
+      chain.lastWarningBytes = head.lastWarningBytes ?? null;
+      chain.unreconciled = head.unreconciled ?? null;
+      chain.compressionPolicy = head.compressionPolicy;
+      chain.recent = head.recent.slice();
+      let pendingPurge = null;
+      let pendingPolicy = false;
+      for (const item of walked.committed) {
+        chain.tip = { seq: item.entry.seq, entry: item.digest };
+        chain.totals = { ...item.entry.totalsAfter };
+        if (item.entry.op === "purge-start") pendingPurge = item;
+        else if (item.entry.op === "purge" || item.entry.op === "purge-interrupted") {
+          pendingPurge = null;
+          for (const release of item.entry.releases ?? []) chain.unreachable.delete(release.rel);
+        }
+        if (item.entry.op === "index-repair") chain.unreconciled = null;
+        if (item.entry.op === "policy-start") pendingPolicy = true;
+        else if (item.entry.op === "policy") {
+          pendingPolicy = false;
+          chain.compressionPolicy = item.entry.compressionPolicy ?? "disabled";
+        }
+      }
+      chain.pendingPurge = pendingPurge !== null;
+      if (writable) {
+        for (const item of walked.tail.slice().reverse()) undoBuildEntry(epochDir, item);
+        if (walked.tail.length) chain.notes.push(`recovered: ${walked.tail.length} uncommitted build entr${walked.tail.length === 1 ? "y" : "ies"} undone`);
+        if (pendingPurge) {
+          completeInterruptedPurge(chain, pendingPurge.entry, input.outDirAbs, input.at);
+          chain.notes.push("recovered: an interrupted purge was recorded (purge-interrupted); recovery removed no file");
+        }
+        if (pendingPolicy) {
+          completePolicyPass(chain, input.outDirAbs, input.at);
+          chain.notes.push("recovered: the interrupted compression-policy pass was completed");
+        }
+      } else if (walked.tail.length) {
+        chain.notes.push(`${walked.tail.length} uncommitted build entr${walked.tail.length === 1 ? "y awaits" : "ies await"} recovery`);
+      }
+    } else {
+      broken = { epoch: head.epoch, seq: head.anchor.seq, entry: head.anchor.entry, reason: walked.reason };
+    }
+  } else if (stats && head) {
+    broken = { epoch: head.epoch, seq: head.anchor.seq, entry: head.anchor.entry, reason: "the head names another output directory" };
+  } else if (carriesRetentionHead(stats)) {
+    broken = { epoch: "", seq: 0, entry: "", reason: "the retention head is malformed" };
+  }
+  if (!chain) {
+    const epoch = import_crypto15.default.randomBytes(8).toString("hex");
+    if (broken) {
+      chain = newChain(outKey, root, epoch, "rebase", "rebased", writable);
+      chain.brokenAnchor = broken;
+      chain.unreachable = new Map(Object.entries(head?.unreachable ?? {}));
+      chain.compressionPolicy = input.compressionEnabled === false ? "disabled" : "unknown";
+      if (writable) appendEntry(chain, { op: "rebase", at: input.at, brokenAnchor: broken, totalsAfter: zeroTotals() });
+    } else if (stats && input.snapshot) {
+      chain = newChain(outKey, root, epoch, "migrate", "proven", writable);
+      if (writable) migrateV2(chain, input.snapshot, input.previousSidecars ?? /* @__PURE__ */ new Map(), input.at);
+    } else {
+      chain = newChain(outKey, root, epoch, "genesis", input.previousStatsPresent ? "unproven" : "proven", writable);
+      chain.compressionPolicy = input.compressionEnabled === false ? "disabled" : "unknown";
+      if (writable) appendEntry(chain, { op: "genesis", at: input.at, totalsAfter: zeroTotals() });
+    }
+  }
+  if (writable && input.lease?.replacedStale) {
+    const h = input.lease.replacedStale;
+    chain.notes.push(`replaced a stale output lease (${h.op}, pid ${h.pid} on ${h.host}, since ${h.startedAt})`);
+  }
+  if (writable && input.compressionEnabled === false && chain.compressionPolicy !== "disabled" && (chain.mode === "proven" || chain.mode === "migrate")) {
+    appendEntry(chain, { op: "policy-start", at: input.at, totalsAfter: { ...chain.totals } });
+    const removed = completePolicyPass(chain, input.outDirAbs, input.at);
+    chain.notes.push(`compression is disabled: removed ${removed} engine-written sidecar(s) of retained outputs (one pass)`);
+  }
+  if (input.compressionEnabled === true) chain.compressionPolicy = "enabled";
+  return chain;
+}
+function hasRetentionObligation(chain, rel) {
+  return chain.unreachable.has(rel) || readRetentionMarker(chain.epochDir, rel) !== null;
+}
+function headOf(chain, roots) {
+  if (!chain.tip) throw new Error("retention head without a chain position");
+  const head = {
+    v: 3,
+    outKey: chain.outKey,
+    epoch: chain.epoch,
+    anchor: { ...chain.tip },
+    roots: sortedRecord(Object.entries(roots)),
+    protected: [...chain.protected].sort(byKey),
+    totals: { ...chain.totals },
+    compressionPolicy: chain.compressionPolicy,
+    recent: chain.recent.slice(-RECENT_GENERATIONS)
+  };
+  const ordered = {
+    v: head.v,
+    outKey: head.outKey,
+    epoch: head.epoch,
+    anchor: head.anchor,
+    roots: head.roots,
+    protected: head.protected,
+    totals: head.totals
+  };
+  if (chain.lastWarningBytes !== null) ordered.lastWarningBytes = chain.lastWarningBytes;
+  if (chain.unreconciled) ordered.unreconciled = { ...chain.unreconciled };
+  if (chain.unreachable.size) ordered.unreachable = sortedRecord(chain.unreachable);
+  ordered.compressionPolicy = head.compressionPolicy;
+  ordered.recent = head.recent;
+  return ordered;
+}
+function retainedRecordIndex(epochDir) {
+  let files = null;
+  let failure = null;
+  const load = () => {
+    if (files) return files;
+    files = /* @__PURE__ */ new Set();
+    let names = [];
+    try {
+      names = import_fs46.default.readdirSync(import_path50.default.join(epochDir, "gens"));
+    } catch (err) {
+      if (err?.code !== "ENOENT") failure = "the retained generation list could not be read";
+    }
+    for (const name of names.sort()) {
+      const digest = readGenerationMarker(epochDir, name);
+      const record = digest ? readGenerationRecord(epochDir, digest) : null;
+      if (!record) {
+        failure ??= `the record of retained generation ${name.slice(0, 12)} could not be read`;
+        continue;
+      }
+      for (const rel of Object.keys(record.files)) files.add(rel);
+    }
+    return files;
+  };
+  return {
+    lists: (rel) => load().has(rel) || failure !== null,
+    unreadable: () => failure
+  };
+}
+function markUnreconciled(chain, at, reason) {
+  if (!chain.unreconciled) chain.unreconciled = { at, reason };
+}
+function planSupersession(input) {
+  const { chain, snapshot } = input;
+  if (!snapshot) {
+    return {
+      newGeneration: false,
+      retainedFiles: /* @__PURE__ */ new Map(),
+      protectedG: /* @__PURE__ */ new Set(),
+      deferRemoval: DEFER_ALL,
+      relinquish: [],
+      unclosable: false,
+      preserved: [],
+      indexGaps: /* @__PURE__ */ new Set(),
+      records: null
+    };
+  }
+  const newGeneration = snapshot.gen !== generationId(input.currentListed);
+  const rebased = chain.mode === "rebase";
+  const unclosable = rebased || snapshot.closure === null;
+  const all = new Map([...snapshot.publicFiles, ...snapshot.listed]);
+  const retainedFiles = /* @__PURE__ */ new Map();
+  if (newGeneration) {
+    if (unclosable) for (const [rel, proof] of all) retainedFiles.set(rel, proof);
+    else {
+      for (const rel of snapshot.closure) {
+        const proof = all.get(rel);
+        if (proof) retainedFiles.set(rel, proof);
+      }
+    }
+  }
+  const protectedG = new Set(chain.protected);
+  if (rebased) {
+    return {
+      newGeneration,
+      retainedFiles,
+      protectedG,
+      deferRemoval: DEFER_ALL,
+      relinquish: [],
+      unclosable,
+      preserved: [],
+      indexGaps: /* @__PURE__ */ new Set(),
+      records: null
+    };
+  }
+  const relinquish = /* @__PURE__ */ new Map();
+  for (const [rel, proof] of [...snapshot.listed, ...chain.unreachable]) {
+    if (input.currentListed.has(rel) || retainedFiles.has(rel) || protectedG.has(rel) || relinquish.has(rel)) continue;
+    if (readRetentionMarker(chain.epochDir, rel)) {
+      protectedG.add(rel);
+      continue;
+    }
+    relinquish.set(rel, { rel, hash: proof.hash, bytes: proof.bytes });
+  }
+  const records = retainedRecordIndex(chain.epochDir);
+  const preserved = [];
+  if (relinquish.size) {
+    for (const rel of [...relinquish.keys()]) {
+      if (!records.lists(rel)) continue;
+      relinquish.delete(rel);
+      preserved.push(rel);
+    }
+  }
+  const indexGaps = /* @__PURE__ */ new Set();
+  return {
+    newGeneration,
+    retainedFiles,
+    protectedG,
+    deferRemoval: {
+      has: (rel) => {
+        if (protectedG.has(rel) || retainedFiles.has(rel)) return true;
+        if (!records.lists(rel)) return false;
+        indexGaps.add(rel);
+        return true;
+      }
+    },
+    relinquish: [...relinquish.values()].sort((a, b) => byKey(a.rel, b.rel)),
+    unclosable,
+    preserved: preserved.sort(byKey),
+    indexGaps,
+    records
+  };
+}
+function commitSupersession(input) {
+  const { chain, plan, snapshot, outDirAbs } = input;
+  if (!chain.writable || !chain.tip) throw new Error("the retention commit needs the output lease");
+  const epochDir = chain.epochDir;
+  const totals = { ...chain.totals };
+  const before = { ...chain.totals };
+  const protectedC = /* @__PURE__ */ new Set();
+  const inserts = [];
+  const markers = /* @__PURE__ */ new Map();
+  const marker = (rel) => {
+    if (!markers.has(rel)) markers.set(rel, readRetentionMarker(epochDir, rel));
+    return markers.get(rel) ?? null;
+  };
+  const priorOf = (m) => m ? { prior: { entry: m.e, bytes: m.b, sidecarBytes: m.s } } : {};
+  const gListed = snapshot?.listed ?? /* @__PURE__ */ new Map();
+  const gPublic = snapshot?.publicFiles ?? /* @__PURE__ */ new Map();
+  const inG = (rel) => gListed.has(rel) || gPublic.has(rel);
+  const inC = (rel) => input.currentListed.has(rel) || input.currentPublic.has(rel);
+  const strip = !input.compressionEnabled;
+  const retained = new Map(plan.retainedFiles);
+  if (plan.newGeneration) {
+    for (const d of input.deferred) if (isSafeOutputRel(d.file) && !retained.has(d.file)) retained.set(d.file, { bytes: d.bytes, hash: d.hash });
+  }
+  const gSidecars = /* @__PURE__ */ new Map();
+  const sidecarOf = (rel, hash) => {
+    const sc = input.previousSidecars.get(rel) ?? null;
+    if (strip && !inC(rel)) {
+      removeOwnedSidecars(outputAbs(outDirAbs, rel), hash);
+      return null;
+    }
+    return sc && sc.br + sc.gz > 0 ? sc : null;
+  };
+  for (const [rel, proof] of retained) {
+    if (plan.protectedG.has(rel)) continue;
+    const sc = sidecarOf(rel, proof.hash);
+    if (sc) gSidecars.set(rel, sc);
+  }
+  const sOf = (rel) => {
+    const sc = gSidecars.get(rel);
+    return sc ? sc.br + sc.gz : 0;
+  };
+  for (const [rel, proof] of retained) {
+    if (plan.protectedG.has(rel)) continue;
+    inserts.push({ rel, bytes: proof.bytes, sidecarBytes: sOf(rel), ...priorOf(marker(rel)) });
+  }
+  if (!plan.newGeneration) {
+    for (const d of input.deferred) {
+      if (!isSafeOutputRel(d.file) || plan.protectedG.has(d.file) || inC(d.file) || marker(d.file)) continue;
+      inserts.push({ rel: d.file, bytes: d.bytes, sidecarBytes: 0 });
+      totals.files += 1;
+      totals.bytes += d.bytes;
+    }
+  }
+  for (const [rel, proof] of new Map([...gPublic, ...gListed])) {
+    if (inC(rel)) {
+      if (plan.protectedG.has(rel) || retained.has(rel)) protectedC.add(rel);
+      continue;
+    }
+    if (plan.protectedG.has(rel)) {
+      const m = marker(rel);
+      const sc = sidecarOf(rel, proof.hash);
+      const s = sc ? sc.br + sc.gz : 0;
+      if (sc) gSidecars.set(rel, sc);
+      if (!m || m.b !== proof.bytes || m.s !== s) inserts.push({ rel, bytes: proof.bytes, sidecarBytes: s, ...priorOf(m) });
+      totals.files += 1;
+      totals.bytes += proof.bytes;
+      totals.sidecarBytes += s;
+    } else if (retained.has(rel)) {
+      totals.files += 1;
+      totals.bytes += retained.get(rel).bytes;
+      totals.sidecarBytes += sOf(rel);
+    }
+  }
+  let adopted = 0;
+  const adoptedListed = [];
+  const records = plan.records ?? retainedRecordIndex(epochDir);
+  for (const rel of /* @__PURE__ */ new Set([...input.currentListed.keys(), ...input.currentPublic.keys()])) {
+    if (inG(rel)) continue;
+    const m = marker(rel);
+    if (m) {
+      protectedC.add(rel);
+      totals.files -= 1;
+      totals.bytes -= m.b;
+      totals.sidecarBytes -= m.s;
+      continue;
+    }
+    let st = null;
+    try {
+      st = import_fs46.default.lstatSync(outputAbs(outDirAbs, rel));
+    } catch {
+      st = null;
+    }
+    if (st?.isFile() && st.mtimeMs < input.preexistedBefore) {
+      inserts.push({ rel, bytes: st.size, sidecarBytes: 0, adopted: true });
+      protectedC.add(rel);
+      adopted += 1;
+      if (records.lists(rel)) adoptedListed.push(rel);
+    }
+  }
+  if (totals.files < 0 || totals.bytes < 0 || totals.sidecarBytes < 0) {
+    chain.notes.push("retention totals went below zero (a marker was lost or changed outside Ionify); clamped \u2014 run `ionify purge-outputs --check`");
+    markUnreconciled(chain, input.at, "the totals went below zero and were clamped (a marker was lost or changed outside Ionify)");
+    totals.files = Math.max(0, totals.files);
+    totals.bytes = Math.max(0, totals.bytes);
+    totals.sidecarBytes = Math.max(0, totals.sidecarBytes);
+  }
+  const unreadable = records.unreadable();
+  if (unreadable) {
+    markUnreconciled(chain, input.at, `${unreadable}; no file was removed on the membership index's word`);
+  } else if (plan.preserved.length || plan.indexGaps.size || adoptedListed.length) {
+    const gaps = /* @__PURE__ */ new Set([...plan.preserved, ...plan.indexGaps, ...adoptedListed]);
+    markUnreconciled(
+      chain,
+      input.at,
+      `a retained generation record lists ${gaps.size} path(s) without a membership marker (changed outside Ionify): ${listOf(gaps)}; kept${adoptedListed.length ? " (adopted paths may be counted twice)" : ""}`
+    );
+  }
+  let reinstated = null;
+  let generationFields = {};
+  let recordDigest = null;
+  let retainedBytes = 0;
+  if (plan.newGeneration && snapshot) {
+    totals.generations += 1;
+    const currentGen = generationId(input.currentListed);
+    if (readGenerationMarker(epochDir, currentGen)) {
+      reinstated = currentGen;
+      totals.generations = Math.max(0, totals.generations - 1);
+    }
+    const files = sortedRecord(retained);
+    for (const proof of retained.values()) retainedBytes += proof.bytes;
+    recordDigest = writeGenerationRecord(epochDir, {
+      v: 3,
+      type: RETENTION_GENERATION_TYPE,
+      gen: snapshot.gen,
+      kind: snapshot.legacy ? "legacy" : "hashed",
+      unclosable: plan.unclosable,
+      roots: plan.unclosable ? [] : snapshot.roots,
+      files,
+      sidecars: sortedRecord([...gSidecars].filter(([rel]) => retained.has(rel)))
+    });
+    generationFields = {
+      gen: recordDigest,
+      genId: snapshot.gen,
+      ...reinstated ? { reinstated } : {},
+      genMarker: { genId: snapshot.gen, prior: readGenerationMarker(epochDir, snapshot.gen) }
+    };
+  }
+  const removed = new Set(input.relinquished.outcome.removed);
+  const changed = new Set(input.relinquished.outcome.changed);
+  const relinquishedRows = [];
+  for (const c of input.relinquished.candidates) {
+    const outcome = removed.has(c.rel) ? "removed" : input.relinquished.outcome.failed.has(c.rel) ? "failed" : changed.has(c.rel) ? "changed" : null;
+    if (outcome) relinquishedRows.push({ rel: c.rel, hash: c.hash, bytes: c.bytes, outcome });
+  }
+  const protectedChanged = protectedC.size !== chain.protected.size || [...protectedC].some((rel) => !chain.protected.has(rel));
+  let entry = null;
+  if (plan.newGeneration || inserts.length || relinquishedRows.length || protectedChanged || !sameTotals(totals, before)) {
+    const written = appendEntry(chain, {
+      op: plan.newGeneration ? "supersede" : "defer-public",
+      at: input.at,
+      ...generationFields,
+      ...inserts.length ? { inserts } : {},
+      ...relinquishedRows.length ? { relinquished: relinquishedRows } : {},
+      totalsAfter: { ...totals }
+    });
+    const e16 = written.digest.slice(0, 16);
+    for (const insert of inserts) writeMarker(epochDir, { rel: insert.rel, e: e16, b: insert.bytes, s: insert.sidecarBytes });
+    if (recordDigest && snapshot) {
+      retentionIo.markersWritten += 1;
+      writeFileAtomic(gensFile(epochDir, snapshot.gen), Buffer.from(recordDigest));
+    }
+    entry = written.entry;
+  }
+  chain.totals = totals;
+  chain.protected = protectedC;
+  if (chain.mode !== "rebase") chain.unreachable = new Map(input.relinquished.outcome.failed);
+  if (plan.newGeneration && snapshot && entry) {
+    chain.recent = [...chain.recent, { gen: snapshot.gen, seq: entry.seq, at: input.at, files: retained.size, bytes: retainedBytes }].slice(
+      -RECENT_GENERATIONS
+    );
+  }
+  let currentBytes = 0;
+  for (const proof of input.currentListed.values()) currentBytes += proof.bytes;
+  const last = chain.lastWarningBytes;
+  const warn = totals.generations > 0 && (totals.bytes > 2 * Math.max(1, currentBytes) || typeof last === "number" && last > 0 && totals.bytes > 1.5 * last);
+  if (warn) chain.lastWarningBytes = totals.bytes;
+  chain.compressionPolicy = input.compressionEnabled ? "enabled" : "disabled";
+  return {
+    head: headOf(chain, input.currentRoots),
+    entry,
+    reinstated,
+    inserted: inserts.length,
+    adopted,
+    currentBytes,
+    warn
+  };
+}
+function reuseDeferral(stats, where) {
+  const gaps = /* @__PURE__ */ new Set();
+  const none = () => null;
+  if (!carriesRetentionHead(stats)) {
+    const retained = retainedOutputPaths(stats);
+    return { has: (rel) => retained.has(rel), gaps, unreadable: none };
+  }
+  const head = readRetentionHead(stats);
+  const outKey = retentionOutKey(where.projectRoot, where.outDirAbs);
+  if (!head || head.outKey !== outKey) return { has: () => true, gaps, unreadable: none };
+  const protectedSet = new Set(head.protected);
+  const records = retainedRecordIndex(import_path50.default.join(retentionStateRoot(where.ionifyDir, outKey), head.epoch));
+  return {
+    has: (rel) => {
+      if (protectedSet.has(rel)) return true;
+      if (!records.lists(rel)) return false;
+      gaps.add(rel);
+      return true;
+    },
+    gaps,
+    unreadable: () => records.unreadable()
+  };
+}
+function reconcileReuseRetention(input) {
+  const head = readRetentionHead(input.stats);
+  if (!head) return { head: null, chain: null };
+  const listed = listedOutputs(input.stats);
+  const previousPublic = publicOutputs(input.stats);
+  const leaving = [...previousPublic.keys()].filter((rel) => !input.nextPublic.has(rel) && !listed.has(rel));
+  const returning = [...input.nextPublic.keys()].filter((rel) => !previousPublic.has(rel) && !listed.has(rel));
+  const policyPass = !input.compressionEnabled && head.compressionPolicy !== "disabled";
+  if (!leaving.length && !returning.length && !policyPass) return { head: null, chain: null };
+  const open = { ionifyDir: input.ionifyDir, projectRoot: input.projectRoot, outDirAbs: input.outDirAbs, stats: input.stats, at: input.at };
+  const probe = openRetentionChain({ ...open, lease: null });
+  if (probe.mode !== "proven") return { head: null, chain: probe };
+  const chain = openRetentionChain({
+    ionifyDir: input.ionifyDir,
+    projectRoot: input.projectRoot,
+    outDirAbs: input.outDirAbs,
+    stats: input.stats,
+    lease: input.lease,
+    compressionEnabled: input.compressionEnabled,
+    at: input.at
+  });
+  if (chain.mode !== "proven") return { head: null, chain };
+  const moved = !chain.tip || chain.tip.seq !== head.anchor.seq || chain.tip.entry !== head.anchor.entry;
+  const totals = { ...chain.totals };
+  const protectedNext = new Set(chain.protected);
+  const inserts = [];
+  for (const rel of leaving) {
+    if (!protectedNext.has(rel)) continue;
+    protectedNext.delete(rel);
+    const m = readRetentionMarker(chain.epochDir, rel);
+    const proof = previousPublic.get(rel);
+    if (m) {
+      totals.files += 1;
+      totals.bytes += m.b;
+      totals.sidecarBytes += m.s;
+    } else {
+      inserts.push({ rel, bytes: proof.bytes, sidecarBytes: 0 });
+      totals.files += 1;
+      totals.bytes += proof.bytes;
+    }
+  }
+  const records = retainedRecordIndex(chain.epochDir);
+  const adoptedListed = [];
+  let clamped = false;
+  for (const rel of returning) {
+    const m = readRetentionMarker(chain.epochDir, rel);
+    if (m) {
+      protectedNext.add(rel);
+      if (totals.files < 1 || totals.bytes < m.b || totals.sidecarBytes < m.s) clamped = true;
+      totals.files = Math.max(0, totals.files - 1);
+      totals.bytes = Math.max(0, totals.bytes - m.b);
+      totals.sidecarBytes = Math.max(0, totals.sidecarBytes - m.s);
+      continue;
+    }
+    let st = null;
+    try {
+      st = import_fs46.default.lstatSync(outputAbs(input.outDirAbs, rel));
+    } catch {
+      st = null;
+    }
+    if (st?.isFile() && st.mtimeMs < input.lease.acquiredAtMs) {
+      inserts.push({ rel, bytes: st.size, sidecarBytes: 0, adopted: true });
+      protectedNext.add(rel);
+      if (records.lists(rel)) adoptedListed.push(rel);
+    }
+  }
+  const flagged = chain.unreconciled;
+  const unreadable = input.deferral?.unreadable() ?? records.unreadable();
+  const gaps = /* @__PURE__ */ new Set([...input.deferral?.gaps ?? [], ...adoptedListed]);
+  if (clamped) markUnreconciled(chain, input.at, "the totals went below zero and were clamped (a marker was lost or changed outside Ionify)");
+  else if (unreadable) markUnreconciled(chain, input.at, `${unreadable}; no file was removed on the membership index's word`);
+  else if (gaps.size) {
+    markUnreconciled(
+      chain,
+      input.at,
+      `a retained generation record lists ${gaps.size} path(s) without a membership marker (changed outside Ionify): ${listOf(gaps)}; kept${adoptedListed.length ? " (adopted paths may be counted twice)" : ""}`
+    );
+  }
+  const protectedChanged = protectedNext.size !== chain.protected.size || [...protectedNext].some((rel) => !chain.protected.has(rel));
+  if (!inserts.length && !protectedChanged && sameTotals(totals, chain.totals)) {
+    return { head: moved || chain.unreconciled !== flagged ? headOf(chain, head.roots) : null, chain };
+  }
+  const written = appendEntry(chain, { op: "defer-public", at: input.at, ...inserts.length ? { inserts } : {}, totalsAfter: { ...totals } });
+  const e16 = written.digest.slice(0, 16);
+  for (const insert of inserts) writeMarker(chain.epochDir, { rel: insert.rel, e: e16, b: insert.bytes, s: insert.sidecarBytes });
+  chain.totals = totals;
+  chain.protected = protectedNext;
+  return { head: headOf(chain, head.roots), chain };
+}
+function retentionObligationProbe(input) {
+  if (input.chain) {
+    const chain = input.chain;
+    return (rel) => chain.protected.has(rel) || hasRetentionObligation(chain, rel);
+  }
+  const stats = input.stats;
+  if (!stats) return () => true;
+  if (!carriesRetentionHead(stats)) {
+    const retained = retainedOutputPaths(stats);
+    const unreachable = readRetainedRecord(stats).unreachable ?? {};
+    return (rel) => retained.has(rel) || rel in unreachable;
+  }
+  const head = readRetentionHead(stats);
+  if (!head) return () => true;
+  const epochDir = import_path50.default.join(retentionStateRoot(input.ionifyDir, head.outKey), head.epoch);
+  const protectedSet = new Set(head.protected);
+  return (rel) => protectedSet.has(rel) || !!head.unreachable?.[rel] || readRetentionMarker(epochDir, rel) !== null;
+}
+function readRetentionHistory(chain) {
+  const history = {
+    entries: 0,
+    records: /* @__PURE__ */ new Set(),
+    supersededAt: /* @__PURE__ */ new Map(),
+    obligations: /* @__PURE__ */ new Map(),
+    uncorroborated: [],
+    released: /* @__PURE__ */ new Set()
+  };
+  if (!chain.tip) return { ok: true, history };
+  let zeroed = "no";
+  const lastInsert = /* @__PURE__ */ new Map();
+  const migrated = [];
+  let expected = chain.tip.entry;
+  for (let seq = chain.tip.seq; seq >= 0; seq -= 1) {
+    const item = readEntry(chain.epochDir, seq);
+    if (item === "absent" || item === "corrupt") return { ok: false, reason: `journal entry ${seq} is ${item === "absent" ? "missing" : "unreadable"}` };
+    if (item.digest !== expected || item.entry.outKey !== chain.outKey || item.entry.epoch !== chain.epoch) {
+      return { ok: false, reason: `journal entry ${seq} does not continue the chain` };
+    }
+    const entry = item.entry;
+    const e16 = item.digest.slice(0, 16);
+    if (entry.gen && entry.genId) {
+      history.records.add(entry.gen);
+      if (!history.supersededAt.has(entry.genId)) history.supersededAt.set(entry.genId, entry.at);
+    }
+    for (const g of entry.generations ?? []) {
+      history.records.add(g.record);
+      if (!history.supersededAt.has(g.gen)) history.supersededAt.set(g.gen, g.supersededAt);
+      migrated.push({ e: e16, digest: g.record, zeroed });
+    }
+    for (const insert of entry.inserts ?? []) {
+      if (!lastInsert.has(insert.rel) && !history.released.has(insert.rel)) {
+        lastInsert.set(insert.rel, { e: e16, bytes: insert.bytes, s: insert.sidecarBytes, zeroed });
+      }
+    }
+    for (const release of entry.releases ?? []) if (!lastInsert.has(release.rel)) history.released.add(release.rel);
+    if (entry.op === "policy") zeroed = "yes";
+    else if (entry.op === "policy-start" && zeroed === "no") zeroed = "either";
+    history.entries += 1;
+    if (seq === 0) {
+      if (entry.prev !== null) return { ok: false, reason: "the first journal entry names a predecessor" };
+    } else {
+      if (typeof entry.prev !== "string") return { ok: false, reason: `journal entry ${seq} names no predecessor` };
+      expected = entry.prev;
+    }
+  }
+  for (const [rel, last] of lastInsert) {
+    const marker = readRetentionMarker(chain.epochDir, rel);
+    if (!marker) continue;
+    if (marker.e === last.e && marker.b === last.bytes && sidecarsCorroborated(marker.s, last.s, last.zeroed)) history.obligations.set(rel, marker);
+    else history.uncorroborated.push(rel);
+  }
+  for (const rel of history.released) if (readRetentionMarker(chain.epochDir, rel)) history.uncorroborated.push(rel);
+  const migratedFacts = /* @__PURE__ */ new Map();
+  for (const m of migrated) {
+    const record = readGenerationRecord(chain.epochDir, m.digest);
+    let facts = migratedFacts.get(m.e);
+    if (!facts) migratedFacts.set(m.e, facts = { zeroed: m.zeroed, files: /* @__PURE__ */ new Map() });
+    for (const [rel, proof] of Object.entries(record?.files ?? {})) {
+      const sc = record.sidecars?.[rel];
+      facts.files.set(rel, { b: proof.bytes, s: sc ? sc.br + sc.gz : 0 });
+    }
+  }
+  for (const [e, facts] of migratedFacts) {
+    for (const [rel, f] of facts.files) {
+      if (lastInsert.has(rel) || history.released.has(rel) || history.obligations.has(rel)) continue;
+      const marker = readRetentionMarker(chain.epochDir, rel);
+      if (marker?.e !== e) continue;
+      if (marker.b === f.b && sidecarsCorroborated(marker.s, f.s, facts.zeroed)) history.obligations.set(rel, marker);
+      else history.uncorroborated.push(rel);
+    }
+  }
+  history.uncorroborated.sort(byKey);
+  return { ok: true, history };
+}
+function beginRetentionPurge(chain, input) {
+  if (!chain.writable) throw new Error("purge needs the output lease");
+  const candidates = input.candidates.map((c) => {
+    const marker = readRetentionMarker(chain.epochDir, c.rel);
+    return { rel: c.rel, hash: c.hash, bytes: c.bytes, prior: marker ? { entry: marker.e, bytes: marker.b, sidecarBytes: marker.s } : null };
+  });
+  return appendEntry(chain, {
+    op: "purge-start",
+    at: input.at,
+    candidates,
+    releaseGenerations: input.releaseGenerations.filter((g) => readGenerationMarker(chain.epochDir, g.genId) !== null),
+    listHash: input.listHash,
+    ...input.force ? { force: true } : {},
+    totalsAfter: { ...chain.totals }
+  }).entry;
+}
+function finishRetentionPurge(chain, start, outcomes, at) {
+  const receipt = applyPurgeReleases(chain, start, outcomes);
+  const written = appendEntry(chain, {
+    op: "purge",
+    at,
+    releases: receipt.releases,
+    kept: receipt.kept,
+    releasedGenerations: receipt.releasedGenerations,
+    ...start.listHash ? { listHash: start.listHash } : {},
+    ...start.force ? { force: true } : {},
+    totalsAfter: { ...chain.totals }
+  });
+  chain.pendingPurge = false;
+  return { entry: written.entry, releasedGenerations: receipt.releasedGenerations };
+}
+function repairRetentionIndex(chain, input) {
+  if (!chain.writable) throw new Error("index repair needs the output lease");
+  const inserts = [];
+  const obligations = new Map(input.history.obligations);
+  const seen = /* @__PURE__ */ new Set();
+  for (const record of input.records.values()) {
+    for (const [rel, proof] of Object.entries(record.files)) {
+      if (obligations.has(rel) || seen.has(rel) || input.history.released.has(rel)) continue;
+      seen.add(rel);
+      const sc = record.sidecars[rel];
+      const prior = readRetentionMarker(chain.epochDir, rel);
+      inserts.push({
+        rel,
+        bytes: proof.bytes,
+        sidecarBytes: sc ? sc.br + sc.gz : 0,
+        ...prior ? { prior: { entry: prior.e, bytes: prior.b, sidecarBytes: prior.s } } : {}
+      });
+    }
+  }
+  const totals = zeroTotals();
+  for (const genId of input.records.keys()) if (genId !== input.currentGenId) totals.generations += 1;
+  const counted = /* @__PURE__ */ new Map();
+  for (const [rel, m] of obligations) counted.set(rel, { b: m.b, s: m.s });
+  for (const i of inserts) counted.set(i.rel, { b: i.bytes, s: i.sidecarBytes });
+  for (const [rel, m] of counted) {
+    if (input.current.has(rel)) continue;
+    totals.files += 1;
+    totals.bytes += m.b;
+    totals.sidecarBytes += m.s;
+  }
+  if (!inserts.length && sameTotals(totals, chain.totals) && !chain.unreconciled) return { repaired: [], entry: null };
+  const written = appendEntry(chain, {
+    op: "index-repair",
+    at: input.at,
+    ...inserts.length ? { inserts } : {},
+    totalsAfter: { ...totals }
+  });
+  const e16 = written.digest.slice(0, 16);
+  for (const i of inserts) writeMarker(chain.epochDir, { rel: i.rel, e: e16, b: i.bytes, s: i.sidecarBytes });
+  chain.totals = totals;
+  chain.unreconciled = null;
+  return { repaired: inserts.map((i) => i.rel).sort(byKey), entry: written.entry };
+}
+function otherRetentionEpochs(chain) {
+  try {
+    return import_fs46.default.readdirSync(chain.root, { withFileTypes: true }).filter((d) => d.isDirectory() && HEX16_RE.test(d.name) && d.name !== chain.epoch).map((d) => d.name).sort(byKey);
+  } catch {
+    return [];
+  }
+}
+function isInside2(dir, abs) {
+  const rel = import_path50.default.relative(import_path50.default.resolve(dir), import_path50.default.resolve(abs));
+  return rel === "" || !rel.startsWith("..") && !import_path50.default.isAbsolute(rel);
+}
+var import_fs46, import_os6, import_path50, import_crypto15, ROOTS_KEY, RETAINED_OUTPUTS_KEY, RETAINED_OUTPUTS_VERSION, OUTPUT_REFS_KEY, OUTPUT_REFS_VERSION, TEXT_EXTENSIONS, FILENAME_TOKEN_RE, REGULAR_BASENAME_RE, SHAPED_TOKEN_RE, OUTPUT_REFS_GRAMMAR, isAlnumCode, isNameCode, isTextOutput, isSubset, RETENTION_KEY, RETENTION_VERSION, RETENTION_STATE_DIR, RETENTION_ENTRY_TYPE, RETENTION_GENERATION_TYPE, RECENT_GENERATIONS, LEASE_WAIT_MS, HEX16_RE, HEX64_RE, BUILD_OPS, KNOWN_OPS, sha256Hex, byKey, zeroTotals, isCount, slotName, outputAbs, sortedRecord, sameTotals, OutputBusyError, RetentionChainConflictError, OUTPUT_LEASE_TYPE, OUTPUT_LEASE_SUFFIX, OutputLeaseUnsafeError, errnoCode, OUTPUT_LEASE_RECOVERY_SUFFIX, retentionIo, listOf, DEFER_ALL, sidecarsCorroborated;
 var init_output_retention = __esm({
   "src/core/output-retention.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs41 = __toESM(require("fs"), 1);
-    import_path44 = __toESM(require("path"), 1);
-    import_crypto13 = __toESM(require("crypto"), 1);
+    import_fs46 = __toESM(require("fs"), 1);
+    import_os6 = __toESM(require("os"), 1);
+    import_path50 = __toESM(require("path"), 1);
+    import_crypto15 = __toESM(require("crypto"), 1);
     init_cache();
     init_chunk_link();
+    init_public_assets();
     ROOTS_KEY = "__roots";
     RETAINED_OUTPUTS_KEY = "__retainedOutputs";
     RETAINED_OUTPUTS_VERSION = 2;
@@ -14435,18 +17025,85 @@ var init_output_retention = __esm({
     FILENAME_TOKEN_RE = /[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\.[A-Za-z0-9]{1,12}/g;
     REGULAR_BASENAME_RE = /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\.[A-Za-z0-9]{1,12}$/;
     SHAPED_TOKEN_RE = /[0-9a-f]{8}/;
-    OUTPUT_REFS_GRAMMAR = import_crypto13.default.createHash("sha256").update(
+    OUTPUT_REFS_GRAMMAR = import_crypto15.default.createHash("sha256").update(
       `ionify.output-refs.grammar.v1\0${FILENAME_TOKEN_RE.source}\0${REGULAR_BASENAME_RE.source}\0${SHAPED_TOKEN_RE.source}\0${[...TEXT_EXTENSIONS].sort().join(",")}\0latin1-tokens;irregular:raw|encodeURI|encodeURIComponent`,
       "utf8"
     ).digest("hex").slice(0, 32);
     isAlnumCode = (c) => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122;
     isNameCode = (c) => isAlnumCode(c) || c === 95 || c === 64 || c === 45 || c === 46;
-    isTextOutput = (rel) => TEXT_EXTENSIONS.has(import_path44.default.posix.extname(rel).toLowerCase());
+    isTextOutput = (rel) => TEXT_EXTENSIONS.has(import_path50.default.posix.extname(rel).toLowerCase());
     isSubset = (a, b) => {
       if (a.size > b.size) return false;
       for (const x of a) if (!b.has(x)) return false;
       return true;
     };
+    RETENTION_KEY = "__retention";
+    RETENTION_VERSION = 3;
+    RETENTION_STATE_DIR = "output-retention";
+    RETENTION_ENTRY_TYPE = "ionify.output-retention.entry";
+    RETENTION_GENERATION_TYPE = "ionify.output-retention.generation";
+    RECENT_GENERATIONS = 8;
+    LEASE_WAIT_MS = 3e4;
+    HEX16_RE = /^[0-9a-f]{16}$/;
+    HEX64_RE = /^[0-9a-f]{64}$/;
+    BUILD_OPS = /* @__PURE__ */ new Set(["genesis", "migrate", "rebase", "supersede", "defer-public"]);
+    KNOWN_OPS = /* @__PURE__ */ new Set([
+      ...BUILD_OPS,
+      "purge-start",
+      "purge",
+      "purge-interrupted",
+      "policy-start",
+      "policy",
+      "index-repair"
+    ]);
+    sha256Hex = (data) => import_crypto15.default.createHash("sha256").update(data).digest("hex");
+    byKey = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+    zeroTotals = () => ({ generations: 0, files: 0, bytes: 0, sidecarBytes: 0 });
+    isCount = (value) => typeof value === "number" && Number.isInteger(value) && value >= 0;
+    slotName = (seq) => `${String(seq).padStart(10, "0")}.json`;
+    outputAbs = (outDirAbs, rel) => import_path50.default.join(outDirAbs, ...rel.split("/"));
+    sortedRecord = (entries) => Object.fromEntries([...entries].sort(([a], [b]) => byKey(a, b)));
+    sameTotals = (a, b) => a.generations === b.generations && a.files === b.files && a.bytes === b.bytes && a.sidecarBytes === b.sidecarBytes;
+    OutputBusyError = class extends Error {
+      constructor(outDir, holder, waitedMs) {
+        super(
+          `IONIFY_OUTPUT_BUSY: ${outDir} is being written by ` + (holder ? `\`${holder.op}\` (pid ${holder.pid} on ${holder.host}, since ${holder.startedAt})` : "another operation") + `; waited ${Math.round(waitedMs / 1e3)} s`
+        );
+        this.outDir = outDir;
+        this.holder = holder;
+        this.name = "OutputBusyError";
+      }
+      code = "IONIFY_OUTPUT_BUSY";
+    };
+    RetentionChainConflictError = class extends Error {
+      code = "IONIFY_RETENTION_CHAIN_CONFLICT";
+      constructor(message) {
+        super(`IONIFY_RETENTION_CHAIN_CONFLICT: ${message}`);
+        this.name = "RetentionChainConflictError";
+      }
+    };
+    OUTPUT_LEASE_TYPE = "ionify.output-lease";
+    OUTPUT_LEASE_SUFFIX = ".ionify-output.lease";
+    OutputLeaseUnsafeError = class extends Error {
+      constructor(outDir, file, reason) {
+        super(
+          `IONIFY_OUTPUT_LEASE_UNSAFE: cannot take the output lease for ${outDir}${file ? ` (${file})` : ""}: ${reason}. Nothing was written to the output directory.`
+        );
+        this.outDir = outDir;
+        this.file = file;
+        this.name = "OutputLeaseUnsafeError";
+      }
+      code = "IONIFY_OUTPUT_LEASE_UNSAFE";
+    };
+    errnoCode = (err) => err?.code ?? String(err);
+    OUTPUT_LEASE_RECOVERY_SUFFIX = ".recovery";
+    retentionIo = { entriesRead: 0, recordsRead: 0, markersRead: 0, entriesWritten: 0, recordsWritten: 0, markersWritten: 0, markersRemoved: 0 };
+    listOf = (rels, max = 5) => {
+      const all = [...rels].sort(byKey);
+      return all.slice(0, max).join(", ") + (all.length > max ? `, +${all.length - max} more` : "");
+    };
+    DEFER_ALL = { has: () => true };
+    sidecarsCorroborated = (s, recorded2, zeroed) => zeroed === "no" ? s === recorded2 : zeroed === "yes" ? s === 0 : s === 0 || s === recorded2;
   }
 });
 
@@ -14477,13 +17134,13 @@ function decodePublicationCssRequest(url2, workspaceRoot) {
   return { url: url2, id, wsId, mode, fsPath };
 }
 function readPublicationHeader(artifactPath) {
-  const fd = import_fs42.default.openSync(artifactPath, "r");
+  const fd = import_fs47.default.openSync(artifactPath, "r");
   try {
     const buffer = Buffer.alloc(PUBLICATION_HEADER_BYTES);
-    const read = import_fs42.default.readSync(fd, buffer, 0, PUBLICATION_HEADER_BYTES, 0);
+    const read = import_fs47.default.readSync(fd, buffer, 0, PUBLICATION_HEADER_BYTES, 0);
     return buffer.subarray(0, read).toString("utf8");
   } finally {
-    import_fs42.default.closeSync(fd);
+    import_fs47.default.closeSync(fd);
   }
 }
 function publicationCssDemand(artifactPath, workspaceRoot) {
@@ -14495,12 +17152,12 @@ function publicationCssDemand(artifactPath, workspaceRoot) {
   }
   return demands;
 }
-var import_fs42, PUBLICATION_MODULE_REQUEST_PREFIX, PUBLICATION_HEADER_BYTES, HEADER_IMPORT;
+var import_fs47, PUBLICATION_MODULE_REQUEST_PREFIX, PUBLICATION_HEADER_BYTES, HEADER_IMPORT;
 var init_publication_css_demand = __esm({
   "src/core/deps/publication-css-demand.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs42 = __toESM(require("fs"), 1);
+    import_fs47 = __toESM(require("fs"), 1);
     init_module_id();
     init_css_ext();
     PUBLICATION_MODULE_REQUEST_PREFIX = "/__ionify__/modules/";
@@ -14511,10 +17168,10 @@ var init_publication_css_demand = __esm({
 
 // src/core/deps/dep-stops.ts
 function loadDepStopsFromManifest(depsRoot) {
-  const manifestPath = import_path45.default.join(depsRoot, "manifest.json");
-  if (!import_fs43.default.existsSync(manifestPath)) return [];
+  const manifestPath = import_path51.default.join(depsRoot, "manifest.json");
+  if (!import_fs48.default.existsSync(manifestPath)) return [];
   try {
-    const raw = import_fs43.default.readFileSync(manifestPath, "utf8");
+    const raw = import_fs48.default.readFileSync(manifestPath, "utf8");
     const parsed = JSON.parse(raw);
     const entries = parsed?.entries ?? {};
     const stops = [];
@@ -14528,13 +17185,13 @@ function loadDepStopsFromManifest(depsRoot) {
     return [];
   }
 }
-var import_fs43, import_path45;
+var import_fs48, import_path51;
 var init_dep_stops = __esm({
   "src/core/deps/dep-stops.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs43 = __toESM(require("fs"), 1);
-    import_path45 = __toESM(require("path"), 1);
+    import_fs48 = __toESM(require("fs"), 1);
+    import_path51 = __toESM(require("path"), 1);
   }
 });
 
@@ -14543,8 +17200,22 @@ function isCompressionEvidenceComplete(compression) {
   if (compression.state === "disabled") return compression.manifestHash === null;
   return compression.state === "verified" && !!compression.manifestHash;
 }
+function productionReadinessPartialReasons(record) {
+  if (record.state === "verified") return [];
+  const reasons = [];
+  const conflicts = record.proofs.publicAssets?.conflicts ?? [];
+  if (conflicts.length > 0) {
+    reasons.push(`unproven output ${conflicts.slice(0, 5).join(", ")}${conflicts.length > 5 ? ", ..." : ""}`);
+  }
+  const compression = record.proofs.compression;
+  if (compression && !isCompressionEvidenceComplete(compression)) {
+    reasons.push(`compression evidence ${compression.state}`);
+  }
+  if (reasons.length === 0) reasons.push("outputs not verified");
+  return reasons;
+}
 function resolveProductionReadinessRecordPath(ionifyDir) {
-  return import_path46.default.join(ionifyDir, "production-readiness", "deploy-ready.v1.json");
+  return import_path52.default.join(ionifyDir, "production-readiness", "deploy-ready.v1.json");
 }
 function stableJson(value) {
   return JSON.stringify(normalizeForStableJson(value));
@@ -14554,12 +17225,35 @@ function hashStable(value) {
 }
 function hashFileIfExists(filePath) {
   try {
-    const stat = import_fs44.default.statSync(filePath);
+    const stat = import_fs49.default.statSync(filePath);
     if (!stat.isFile()) return null;
-    return getCacheKey(import_fs44.default.readFileSync(filePath));
+    return getCacheKey(import_fs49.default.readFileSync(filePath));
   } catch {
     return null;
   }
+}
+function takeProductionPlanPublicationShortPaths() {
+  const count = productionPlanPublicationShortPaths;
+  productionPlanPublicationShortPaths = 0;
+  return count;
+}
+function samePlanPublication(left, right) {
+  return isWellFormedPlanPublication(left) && isWellFormedPlanPublication(right) && left.planHash === right.planHash && left.planFileHash === right.planFileHash;
+}
+function bindPlanPublication(plan, productionPlanHash, committed, evidence) {
+  if (committed) {
+    if (committed.plan !== plan || !isWellFormedPlanPublication(committed)) return null;
+    return { planHash: committed.planHash, planFileHash: committed.planFileHash };
+  }
+  const proven = planHashOfReadinessProof.get(plan);
+  if (proven?.publication && proven.hash === productionPlanHash) return { ...proven.publication };
+  for (const record of evidence ?? []) {
+    const publication = record?.identity?.planPublication;
+    if (record && isWellFormedPlanPublication(publication) && record.identity.productionPlanHash === productionPlanHash) {
+      return { planHash: publication.planHash, planFileHash: publication.planFileHash };
+    }
+  }
+  return null;
 }
 function takeProductionPlanHashComputations() {
   const count = productionPlanHashComputations;
@@ -14658,7 +17352,8 @@ function computeProductionEmissionInputsHash(inputs) {
       // The bundler writes .map files only for exactly "true"; native accepts any ASCII case.
       emit: sourcemaps === "true",
       native: sourcemaps.toLowerCase() === "true"
-    }
+    },
+    ...inputs.deploymentBase ? { deploymentBase: inputs.deploymentBase } : {}
   });
 }
 function requireNativeMinifyPrintMode(native2) {
@@ -14686,7 +17381,13 @@ function createProductionReadinessRecord(input) {
     workspaceRoot: input.workspaceRoot,
     projectRoot: input.projectRoot
   });
-  const productionPlanHash = (input.planProvenByReadinessProof ? planHashOfReadinessProof.get(input.plan) : void 0) ?? computeProductionPlanHash(input.plan);
+  const productionPlanHash = (input.planProvenByReadinessProof ? planHashOfReadinessProof.get(input.plan)?.hash : void 0) ?? computeProductionPlanHash(input.plan);
+  const planPublication = bindPlanPublication(
+    input.plan,
+    productionPlanHash,
+    input.committedPlanPublication,
+    input.planPublicationEvidence
+  );
   const tier4ChunkManifestHash = computeTier4ChunkManifestHash(input.artifacts);
   const distOutputManifestHash = computeDistOutputManifestHash(input.dist);
   const publicAssetManifestHash = computePublicAssetManifestHash(input.publicAssets);
@@ -14712,7 +17413,8 @@ function createProductionReadinessRecord(input) {
     depsOptimizerOutputVersion: String(input.depsOptimizerOutputVersion),
     outputLayout: PRODUCTION_OUTPUT_LAYOUT,
     emissionInputsHash: input.emissionInputsHash,
-    ...input.cssPublication ? { cssPublicationHash: computeCssPublicationHash(input.cssPublication) } : {}
+    ...input.cssPublication ? { cssPublicationHash: computeCssPublicationHash(input.cssPublication) } : {},
+    ...planPublication ? { planPublication } : {}
   };
   return {
     version: PRODUCTION_READINESS_AUTHORITY_VERSION,
@@ -14758,6 +17460,13 @@ function createPartialProductionReadinessRecord(input) {
     workspaceRoot: input.workspaceRoot,
     projectRoot: input.projectRoot
   });
+  const productionPlanHash = computeProductionPlanHash(input.plan);
+  const planPublication = bindPlanPublication(
+    input.plan,
+    productionPlanHash,
+    input.committedPlanPublication,
+    input.planPublicationEvidence
+  );
   const identity = {
     praVersion: PRODUCTION_READINESS_AUTHORITY_VERSION,
     kind: PRODUCTION_READINESS_RECORD_KIND,
@@ -14765,7 +17474,7 @@ function createPartialProductionReadinessRecord(input) {
     configHash: input.configHash,
     workspaceHash,
     depsHash: input.depsHash,
-    productionPlanHash: computeProductionPlanHash(input.plan),
+    productionPlanHash,
     tier4ChunkManifestHash: input.tier4ChunkManifestHash ?? null,
     distOutputManifestHash: null,
     compressionManifestHash: null,
@@ -14774,7 +17483,8 @@ function createPartialProductionReadinessRecord(input) {
     integrityPolicyHash: input.integrityPolicyHash ?? null,
     engineVersion: input.engineVersion ?? getIonifyEngineVersion(),
     depsOptimizerOutputVersion: String(input.depsOptimizerOutputVersion),
-    outputLayout: PRODUCTION_OUTPUT_LAYOUT
+    outputLayout: PRODUCTION_OUTPUT_LAYOUT,
+    ...planPublication ? { planPublication } : {}
   };
   return {
     version: PRODUCTION_READINESS_AUTHORITY_VERSION,
@@ -14809,48 +17519,48 @@ function createPartialProductionReadinessRecord(input) {
   };
 }
 function resolveDistContentProofStampDir(ionifyDir) {
-  return import_path46.default.join(ionifyDir, "production-readiness", "dist-content-proof-required");
+  return import_path52.default.join(ionifyDir, "production-readiness", "dist-content-proof-required");
 }
 function stampDistContentProofRequired(ionifyDir, producer) {
   const dir = resolveDistContentProofStampDir(ionifyDir);
-  import_fs44.default.mkdirSync(dir, { recursive: true });
+  import_fs49.default.mkdirSync(dir, { recursive: true });
   const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const tmpPath = import_path46.default.join(dir, `.${token}.tmp`);
-  const fd = import_fs44.default.openSync(tmpPath, "w");
+  const tmpPath = import_path52.default.join(dir, `.${token}.tmp`);
+  const fd = import_fs49.default.openSync(tmpPath, "w");
   try {
-    import_fs44.default.writeFileSync(fd, `${JSON.stringify({ version: 1, producer, token, at: (/* @__PURE__ */ new Date()).toISOString() })}
+    import_fs49.default.writeFileSync(fd, `${JSON.stringify({ version: 1, producer, token, at: (/* @__PURE__ */ new Date()).toISOString() })}
 `, "utf8");
-    import_fs44.default.fsyncSync(fd);
+    import_fs49.default.fsyncSync(fd);
   } finally {
-    import_fs44.default.closeSync(fd);
+    import_fs49.default.closeSync(fd);
   }
-  import_fs44.default.renameSync(tmpPath, import_path46.default.join(dir, `${token}.json`));
+  import_fs49.default.renameSync(tmpPath, import_path52.default.join(dir, `${token}.json`));
   try {
-    const dirFd = import_fs44.default.openSync(dir, "r");
+    const dirFd = import_fs49.default.openSync(dir, "r");
     try {
-      import_fs44.default.fsyncSync(dirFd);
+      import_fs49.default.fsyncSync(dirFd);
     } finally {
-      import_fs44.default.closeSync(dirFd);
+      import_fs49.default.closeSync(dirFd);
     }
   } catch {
   }
 }
 function readDistContentProofStamps(ionifyDir) {
   try {
-    return import_fs44.default.readdirSync(resolveDistContentProofStampDir(ionifyDir)).filter((name) => name.endsWith(".json") && !name.startsWith(".")).map((name) => name.slice(0, -".json".length)).sort();
+    return import_fs49.default.readdirSync(resolveDistContentProofStampDir(ionifyDir)).filter((name) => name.endsWith(".json") && !name.startsWith(".")).map((name) => name.slice(0, -".json".length)).sort();
   } catch {
     return [];
   }
 }
 function clearDistContentProofStamps(ionifyDir, tokens) {
   const dir = resolveDistContentProofStampDir(ionifyDir);
-  for (const token of tokens) import_fs44.default.rmSync(import_path46.default.join(dir, `${token}.json`), { force: true });
+  for (const token of tokens) import_fs49.default.rmSync(import_path52.default.join(dir, `${token}.json`), { force: true });
 }
 function writeProductionReadinessRecord(ionifyDir, record) {
   writeProductionReadinessRecordAtomic(ionifyDir, record);
 }
 function writeProductionReadinessRecordIfChanged(ionifyDir, record, current) {
-  if (current && sameRecordExceptUpdatedAt(record, current) && import_fs44.default.existsSync(resolveProductionReadinessRecordPath(ionifyDir))) {
+  if (current && sameRecordExceptUpdatedAt(record, current) && import_fs49.default.existsSync(resolveProductionReadinessRecordPath(ionifyDir))) {
     return "unchanged";
   }
   writeProductionReadinessRecordAtomic(ionifyDir, record);
@@ -14956,11 +17666,11 @@ function carryOutputOwnershipEvidence(current, record) {
 }
 function writeProductionReadinessRecordAtomic(ionifyDir, record) {
   const recordPath = resolveProductionReadinessRecordPath(ionifyDir);
-  import_fs44.default.mkdirSync(import_path46.default.dirname(recordPath), { recursive: true });
+  import_fs49.default.mkdirSync(import_path52.default.dirname(recordPath), { recursive: true });
   const tmpPath = `${recordPath}.${process.pid}.${Date.now()}.tmp`;
-  import_fs44.default.writeFileSync(tmpPath, `${JSON.stringify(record, null, 2)}
+  import_fs49.default.writeFileSync(tmpPath, `${JSON.stringify(record, null, 2)}
 `, "utf8");
-  import_fs44.default.renameSync(tmpPath, recordPath);
+  import_fs49.default.renameSync(tmpPath, recordPath);
 }
 function sameProductionContractIdentity(left, right) {
   return left.praVersion === right.praVersion && left.kind === right.kind && left.productionPlanOutputVersion === right.productionPlanOutputVersion && left.configHash === right.configHash && left.workspaceHash === right.workspaceHash && left.depsHash === right.depsHash && left.productionPlanHash === right.productionPlanHash && left.integrityPolicyHash === right.integrityPolicyHash && left.engineVersion === right.engineVersion && left.depsOptimizerOutputVersion === right.depsOptimizerOutputVersion && left.outputLayout === right.outputLayout;
@@ -14968,7 +17678,7 @@ function sameProductionContractIdentity(left, right) {
 function readProductionReadinessRecord(ionifyDir) {
   const recordPath = resolveProductionReadinessRecordPath(ionifyDir);
   try {
-    const raw = JSON.parse(import_fs44.default.readFileSync(recordPath, "utf8"));
+    const raw = JSON.parse(import_fs49.default.readFileSync(recordPath, "utf8"));
     if (!isProductionReadinessRecord(raw)) return null;
     return raw;
   } catch {
@@ -14976,6 +17686,7 @@ function readProductionReadinessRecord(ionifyDir) {
   }
 }
 function isVerifiedProductionReadinessForPlan(record, input) {
+  const published2 = input.planReadToken ? takeVerifiedPlanPublication(input.plan) : null;
   if (!record || record.state !== "verified") return false;
   const identity = record.identity;
   if (identity.productionPlanOutputVersion !== PRODUCTION_PLAN_OUTPUT_VERSION) return false;
@@ -14991,9 +17702,19 @@ function isVerifiedProductionReadinessForPlan(record, input) {
   })) {
     return false;
   }
-  const productionPlanHash = computeProductionPlanHash(input.plan);
-  if (identity.productionPlanHash !== productionPlanHash) return false;
-  planHashOfReadinessProof.set(input.plan, productionPlanHash);
+  let productionPlanHash;
+  if (input.planReadToken?.shortPath === true && samePlanPublication(identity.planPublication, published2)) {
+    productionPlanHash = identity.productionPlanHash;
+    productionPlanPublicationShortPaths += 1;
+  } else {
+    productionPlanHash = computeProductionPlanHash(input.plan);
+    if (identity.productionPlanHash !== productionPlanHash) return false;
+  }
+  const previous = planHashOfReadinessProof.get(input.plan);
+  planHashOfReadinessProof.set(input.plan, {
+    hash: productionPlanHash,
+    publication: published2 ?? (previous?.hash === productionPlanHash ? previous.publication : null)
+  });
   return true;
 }
 function isProductionReadinessRecord(value) {
@@ -15020,26 +17741,26 @@ function getIonifyEngineVersion() {
   for (const candidate of candidates) {
     try {
       const pkgUrl = new URL(candidate, importMetaUrl);
-      const pkg = JSON.parse(import_fs44.default.readFileSync(pkgUrl, "utf8"));
+      const pkg = JSON.parse(import_fs49.default.readFileSync(pkgUrl, "utf8"));
       if (typeof pkg.version === "string" && pkg.version.length > 0) return pkg.version;
     } catch {
     }
   }
   try {
-    const pkgPath = import_path46.default.resolve(process.cwd(), "node_modules", "ionify", "package.json");
-    const pkg = JSON.parse(import_fs44.default.readFileSync(pkgPath, "utf8"));
+    const pkgPath = import_path52.default.resolve(process.cwd(), "node_modules", "ionify", "package.json");
+    const pkg = JSON.parse(import_fs49.default.readFileSync(pkgPath, "utf8"));
     if (typeof pkg.version === "string" && pkg.version.length > 0) return pkg.version;
   } catch {
   }
   return "unknown";
 }
-var import_fs44, import_path46, PRODUCTION_READINESS_AUTHORITY_VERSION, PRODUCTION_READINESS_RECORD_KIND, PRODUCTION_OUTPUT_LAYOUT_0139_MEMBERSHIP, PRODUCTION_OUTPUT_LAYOUT, LEGACY_PRODUCTION_OUTPUT_LAYOUT, planHashOfReadinessProof, productionPlanHashComputations, PRODUCTION_EMISSION_INPUTS_VERSION, CSS_LAZY_ATTACH_MODE;
+var import_fs49, import_path52, PRODUCTION_READINESS_AUTHORITY_VERSION, PRODUCTION_READINESS_RECORD_KIND, PRODUCTION_OUTPUT_LAYOUT_0139_MEMBERSHIP, PRODUCTION_OUTPUT_LAYOUT, LEGACY_PRODUCTION_OUTPUT_LAYOUT, planHashOfReadinessProof, productionPlanHashComputations, productionPlanPublicationShortPaths, PRODUCTION_EMISSION_INPUTS_VERSION, CSS_LAZY_ATTACH_MODE;
 var init_production_readiness_authority = __esm({
   "src/core/production-readiness-authority.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs44 = __toESM(require("fs"), 1);
-    import_path46 = __toESM(require("path"), 1);
+    import_fs49 = __toESM(require("fs"), 1);
+    import_path52 = __toESM(require("path"), 1);
     init_cache();
     init_production_artifact_publishing();
     init_routing_manifest();
@@ -15050,6 +17771,7 @@ var init_production_readiness_authority = __esm({
     LEGACY_PRODUCTION_OUTPUT_LAYOUT = `routing-manifest:${COMPATIBILITY_ROUTING_MANIFEST_FILE}`;
     planHashOfReadinessProof = /* @__PURE__ */ new WeakMap();
     productionPlanHashComputations = 0;
+    productionPlanPublicationShortPaths = 0;
     PRODUCTION_EMISSION_INPUTS_VERSION = 2;
     CSS_LAZY_ATTACH_MODE = "route-await-load-v1";
   }
@@ -15057,7 +17779,7 @@ var init_production_readiness_authority = __esm({
 
 // src/core/build-entry-inference.ts
 function resolveConfiguredBuildEntries(config, rootDir) {
-  const configured = config?.entry ? (Array.isArray(config.entry) ? config.entry : [config.entry]).map((entry) => entry.startsWith("/") ? import_path47.default.join(rootDir, entry) : import_path47.default.resolve(rootDir, entry)).filter((entry) => typeof entry === "string" && entry.length > 0) : [];
+  const configured = config?.entry ? (Array.isArray(config.entry) ? config.entry : [config.entry]).map((entry) => entry.startsWith("/") ? import_path53.default.join(rootDir, entry) : import_path53.default.resolve(rootDir, entry)).filter((entry) => typeof entry === "string" && entry.length > 0) : [];
   return configured.length > 0 ? configured : void 0;
 }
 function resolveHtmlModuleEntryPath(htmlInput, rootDir, src) {
@@ -15065,19 +17787,19 @@ function resolveHtmlModuleEntryPath(htmlInput, rootDir, src) {
   if (!trimmed) return null;
   if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(trimmed)) return null;
   if (trimmed.startsWith("data:") || trimmed.startsWith("javascript:") || trimmed.startsWith("#")) return null;
-  const withoutQuery = trimmed.split("#", 1)[0]?.split("?", 1)[0]?.trim() ?? "";
-  if (!withoutQuery) return null;
-  if (withoutQuery.startsWith("/")) {
-    return import_path47.default.join(rootDir, withoutQuery.replace(/^[/\\]+/, ""));
+  const withoutQuery2 = trimmed.split("#", 1)[0]?.split("?", 1)[0]?.trim() ?? "";
+  if (!withoutQuery2) return null;
+  if (withoutQuery2.startsWith("/")) {
+    return import_path53.default.join(rootDir, withoutQuery2.replace(/^[/\\]+/, ""));
   }
-  return import_path47.default.resolve(import_path47.default.dirname(htmlInput), withoutQuery);
+  return import_path53.default.resolve(import_path53.default.dirname(htmlInput), withoutQuery2);
 }
 function inferBuildEntriesFromHtml(rootDir, onWarn) {
-  const htmlInput = import_path47.default.join(rootDir, "index.html");
-  if (!import_fs45.default.existsSync(htmlInput)) return [];
+  const htmlInput = import_path53.default.join(rootDir, "index.html");
+  if (!import_fs50.default.existsSync(htmlInput)) return [];
   let html = "";
   try {
-    html = import_fs45.default.readFileSync(htmlInput, "utf8");
+    html = import_fs50.default.readFileSync(htmlInput, "utf8");
   } catch {
     return [];
   }
@@ -15088,7 +17810,7 @@ function inferBuildEntriesFromHtml(rootDir, onWarn) {
     const src = typeof match[1] === "string" ? match[1] : "";
     const resolved = resolveHtmlModuleEntryPath(htmlInput, rootDir, src);
     if (!resolved) continue;
-    if (!import_fs45.default.existsSync(resolved)) {
+    if (!import_fs50.default.existsSync(resolved)) {
       onWarn?.(`[Build] Skipping inferred entry "${src}" from index.html because the file does not exist`);
       continue;
     }
@@ -15105,13 +17827,13 @@ function resolveProductionBuildEntries(config, rootDir, onWarn) {
   if (inferred.length > 0) return { entries: inferred, source: "html" };
   return { entries: void 0, source: "graph" };
 }
-var import_fs45, import_path47;
+var import_fs50, import_path53;
 var init_build_entry_inference = __esm({
   "src/core/build-entry-inference.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs45 = __toESM(require("fs"), 1);
-    import_path47 = __toESM(require("path"), 1);
+    import_fs50 = __toESM(require("fs"), 1);
+    import_path53 = __toESM(require("path"), 1);
   }
 });
 
@@ -15156,6 +17878,7 @@ function createProductionGraphVersionInputs(options) {
     entry: entries ?? null,
     resolveOptions: {
       alias: config?.resolve?.alias,
+      tsconfigPaths: tsconfigPathsIdentity(getResolutionContext()),
       builtinFallback: config?.resolve?.builtinFallback,
       runtimeGlobals: config?.resolve?.runtimeGlobals,
       extensions: config?.resolve?.extensions,
@@ -15187,6 +17910,7 @@ var init_production_build_identity = __esm({
     init_chunk_policy();
     init_callable();
     init_version();
+    init_resolution_context();
   }
 });
 
@@ -15247,6 +17971,18 @@ function logDefineSitesProfile() {
     "defineSites",
     `prefilterSkips:${p[0]},resolverRuns:${p[1]},sitesFound:${p[2]},sitesFired:${p[3]},factReparse:${p[4]},defineParses:${p[5]}`
   );
+}
+function reportDeployReadiness(elapsedMs, record, notWritten, keptSidecars) {
+  if (record?.state === "verified") {
+    const scope = keptSidecars?.kept ? ` (the current publication; ${keptSidecars.kept} kept sidecar(s) outside it are not covered` + (keptSidecars.mismatched ? `, ${keptSidecars.mismatched} of them mismatched` : "") + `: see the [Build][compress] warning)` : "";
+    logInfo(`[Build] Time-to-deploy-ready: ${elapsedMs}ms${scope}`);
+  } else {
+    const reasons = record ? productionReadinessPartialReasons(record) : [`no readiness record was written${notWritten ? ` (${notWritten instanceof Error ? notWritten.message : String(notWritten)})` : ""}`];
+    logInfo(`[Build] Output written in ${elapsedMs}ms; deploy readiness: ${record?.state ?? "missing"} (${reasons.join("; ")})`);
+  }
+  logBuildProfileDuration("timeToDeployReady", elapsedMs);
+  logBuildProfileText("deployReadiness", record?.state ?? "missing");
+  logBuildProfileText("retentionIo", formatRetentionIo());
 }
 function logBuildProfileValue(label, value) {
   if (!isBuildProfileEnabled()) return;
@@ -15328,7 +18064,7 @@ function profileElapsed(profile, key, fn) {
 function profileCasMkdir(profile, dir) {
   const started = Date.now();
   try {
-    import_fs46.default.mkdirSync(dir, { recursive: true });
+    import_fs51.default.mkdirSync(dir, { recursive: true });
   } finally {
     profile.casMkdirMs += Date.now() - started;
     profile.casMkdirCalls += 1;
@@ -15341,7 +18077,7 @@ function byteLengthOfWriteData(data) {
 function profileCasWrite(profile, filePath, data, kind) {
   const started = Date.now();
   try {
-    import_fs46.default.writeFileSync(filePath, data, "utf8");
+    import_fs51.default.writeFileSync(filePath, data, "utf8");
   } finally {
     const elapsed = Date.now() - started;
     const bytes = byteLengthOfWriteData(data);
@@ -15509,9 +18245,9 @@ function logTopologyValidationProfile(depsRoot) {
   logBuildProfileValue("depsOutputVersionMismatchSeen", depsMeasurementProfile.outputVersionMismatchSeen ? 1 : 0);
 }
 function readJsonFile5(filePath) {
-  if (!import_fs46.default.existsSync(filePath)) return null;
+  if (!import_fs51.default.existsSync(filePath)) return null;
   try {
-    return JSON.parse(import_fs46.default.readFileSync(filePath, "utf8"));
+    return JSON.parse(import_fs51.default.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
@@ -15520,34 +18256,34 @@ function writeJsonFile5(filePath, data) {
   try {
     const next = JSON.stringify(data, null, 2) + "\n";
     try {
-      if (import_fs46.default.existsSync(filePath)) {
-        const prev = import_fs46.default.readFileSync(filePath, "utf8");
+      if (import_fs51.default.existsSync(filePath)) {
+        const prev = import_fs51.default.readFileSync(filePath, "utf8");
         if (prev === next) return;
       }
     } catch {
     }
-    import_fs46.default.writeFileSync(filePath, next, "utf8");
+    import_fs51.default.writeFileSync(filePath, next, "utf8");
   } catch {
   }
 }
 async function writeTextFileIfChanged2(filePath, contents) {
   const nextBytes = Buffer.byteLength(contents, "utf8");
   try {
-    const stat = await import_fs46.default.promises.stat(filePath);
+    const stat = await import_fs51.default.promises.stat(filePath);
     if (stat.isFile() && stat.size === nextBytes) {
-      const existing = await import_fs46.default.promises.readFile(filePath, "utf8");
+      const existing = await import_fs51.default.promises.readFile(filePath, "utf8");
       if (existing === contents) return;
     }
   } catch (err) {
     if (err?.code !== "ENOENT") throw err;
   }
-  await import_fs46.default.promises.mkdir(import_path48.default.dirname(filePath), { recursive: true });
+  await import_fs51.default.promises.mkdir(import_path54.default.dirname(filePath), { recursive: true });
   for (const sidecar of [`${filePath}.br`, `${filePath}.gz`]) {
-    await import_fs46.default.promises.rm(sidecar, { force: true });
+    await import_fs51.default.promises.rm(sidecar, { force: true });
   }
-  const tmp = import_path48.default.join(import_path48.default.dirname(filePath), `.${import_path48.default.basename(filePath)}.${process.pid}.${Date.now()}.ionify-tmp`);
-  await import_fs46.default.promises.writeFile(tmp, contents, "utf8");
-  await import_fs46.default.promises.rename(tmp, filePath);
+  const tmp = import_path54.default.join(import_path54.default.dirname(filePath), `.${import_path54.default.basename(filePath)}.${process.pid}.${Date.now()}.ionify-tmp`);
+  await import_fs51.default.promises.writeFile(tmp, contents, "utf8");
+  await import_fs51.default.promises.rename(tmp, filePath);
 }
 function syncFederationGraphNodes2(graph, nodes) {
   const nextIds = new Set(nodes.map((node) => node.id));
@@ -15570,7 +18306,7 @@ function mergeFederationGraphNodes(...groups) {
 function resolvePublicDir2(rootDir, value) {
   if (value === false) return null;
   const dir = typeof value === "string" && value.trim().length > 0 ? value.trim() : "public";
-  return import_path48.default.isAbsolute(dir) ? dir : import_path48.default.resolve(rootDir, dir);
+  return import_path54.default.isAbsolute(dir) ? dir : import_path54.default.resolve(rootDir, dir);
 }
 function readOutputOwnershipEvidence(ionifyDir, workspaceRoot, projectRoot) {
   const record = readProductionReadinessRecord(ionifyDir);
@@ -15617,7 +18353,7 @@ function admitPublicOutputs(input) {
     conflicts.push(COMPATIBILITY_ROUTING_MANIFEST_FILE);
     conflicts.sort();
   }
-  const outName = import_path48.default.basename(input.outDirAbs);
+  const outName = import_path54.default.basename(input.outDirAbs);
   if (pao.copied.length) {
     logInfo(`[PAO] Published ${pao.copied.length} new or changed public file(s) into ${outName}/`);
   }
@@ -15661,6 +18397,7 @@ function admitPublicOutputs(input) {
     compatibilityManifestHash: compat.hash,
     publicViewChanged,
     publicClaims: pao.claims,
+    deferred: pao.deferred,
     elapsedMs: Date.now() - start
   };
 }
@@ -15669,8 +18406,9 @@ function samePublicNameSet(left, right) {
   const set = new Set(left);
   return right.every((value) => set.has(value));
 }
-async function writeBuildStatsWithPublicAssets(outDirAbs, stats, assets) {
+async function writeBuildStatsWithPublicAssets(outDirAbs, stats, assets, retentionHead = null) {
   const next = { ...stats };
+  if (retentionHead) next[RETENTION_KEY] = retentionHead;
   delete next.publicAssets;
   if (assets.length > 0) next.publicAssets = publicAssetManifestEntries(assets);
   const refsStart = Date.now();
@@ -15681,12 +18419,80 @@ async function writeBuildStatsWithPublicAssets(outDirAbs, stats, assets) {
     refs.recording ? `${refs.action} reused:${refs.recording.reused} scanned:${refs.recording.scanned} scanned_bytes:${refs.recording.scannedBytes} unverified:${refs.recording.unverified}` : refs.action
   );
   const statsJson = JSON.stringify(next, null, 2);
-  await writeTextFileIfChanged2(import_path48.default.join(outDirAbs, "build.stats.json"), statsJson);
+  await writeTextFileIfChanged2(import_path54.default.join(outDirAbs, "build.stats.json"), statsJson);
   return getCacheKey(statsJson);
+}
+function routingNamedOutputs(manifestBytes) {
+  const out = /* @__PURE__ */ new Set();
+  if (!manifestBytes) return out;
+  try {
+    const routing = JSON.parse(manifestBytes.toString("utf8"));
+    for (const chunk of Array.isArray(routing?.chunks) ? routing.chunks : []) {
+      for (const kind of ["js", "css", "assets"]) {
+        for (const file of chunk?.files?.[kind] ?? []) out.add(toPosixPath2(String(file)));
+      }
+    }
+  } catch {
+  }
+  return out;
+}
+function precompressionEnabled(config) {
+  const raw = config?.build?.precompress;
+  return raw === true || !!raw && typeof raw === "object" && !Array.isArray(raw);
+}
+async function reconcileReusedOutputs(input) {
+  const { publicAdmission } = input;
+  const nextPublic = publicOutputs({ publicAssets: publicAssetManifestEntries(publicAdmission.publicAssets.assets) });
+  const reconcileStart = Date.now();
+  const reconciled = input.lease ? reconcileReuseRetention({
+    ionifyDir: input.ionifyDir,
+    projectRoot: input.projectRoot,
+    outDirAbs: input.outDirAbs,
+    stats: input.stats,
+    nextPublic,
+    lease: input.lease,
+    compressionEnabled: input.compressionEnabled,
+    deferral: input.deferral,
+    at: (/* @__PURE__ */ new Date()).toISOString()
+  }) : { head: null, chain: null };
+  if (input.deferral.gaps.size || input.deferral.unreadable()) {
+    logWarn(
+      `[Build][output] Kept ${input.deferral.gaps.size} public output file(s) that a retained generation lists although the membership index has no marker for them (changed outside Ionify${input.deferral.unreadable() ? `; ${input.deferral.unreadable()}` : ""}): ${[...input.deferral.gaps].sort().join(", ")}. Retention accounting is unreconciled; nothing is removed on its word. \`ionify purge-outputs --check --repair-index\` reconciles it.`
+    );
+  }
+  logBuildProfile("retentionReconcile", reconcileStart);
+  for (const note of reconciled.chain?.notes ?? []) logInfo(`[Build][output] Retention: ${note}`);
+  let buildStatsHash = input.recordedStatsHash;
+  if (publicAdmission.publicViewChanged || reconciled.head) {
+    const statsWriteStart = Date.now();
+    buildStatsHash = await writeBuildStatsWithPublicAssets(
+      input.outDirAbs,
+      input.stats,
+      publicAdmission.publicAssets.assets,
+      reconciled.head
+    );
+    logBuildProfileDuration("publicAssetReadiness", publicAdmission.elapsedMs);
+    logBuildProfile("writeBuildStats", statsWriteStart);
+    if (publicAdmission.publicViewChanged) {
+      logInfo("[PAO] Public assets changed; JS/CSS outputs reused, public outputs and build.stats.json updated");
+    }
+  } else {
+    logBuildProfileDuration("publicAssetReadiness", 0);
+    logBuildProfileDuration("writeBuildStats", 0);
+  }
+  const unproven2 = reconciled.chain !== null && reconciled.chain.mode !== "proven";
+  const isRetained = unproven2 ? () => true : retentionObligationProbe({
+    ionifyDir: input.ionifyDir,
+    projectRoot: input.projectRoot,
+    outDirAbs: input.outDirAbs,
+    stats: input.stats,
+    chain: reconciled.chain
+  });
+  return { buildStatsHash, isRetained };
 }
 function cssPublicationArtifactIdentity(input) {
   const cssMeta = readJsonFile5(
-    import_path48.default.join(getCasArtifactPath(input.casRoot, input.configHash, input.baseHash), "meta.json")
+    import_path54.default.join(getCasArtifactPath(input.casRoot, input.configHash, input.baseHash), "meta.json")
   );
   if (!cssMeta || cssMeta.version !== CSS_CAS_META_VERSION || cssMeta.baseHash !== input.baseHash || typeof cssMeta.pipelineHash !== "string" || cssMeta.pipelineHash.length === 0) {
     return { artifactHash: null, materialized: false, reason: "css-meta-stale" };
@@ -15728,8 +18534,8 @@ function cssPublicationArtifactIdentity(input) {
       configEffect
     });
   }
-  const materialized = import_fs46.default.existsSync(
-    import_path48.default.join(getCasArtifactPath(input.casRoot, input.configHash, artifactHash), "transformed.css")
+  const materialized = import_fs51.default.existsSync(
+    import_path54.default.join(getCasArtifactPath(input.casRoot, input.configHash, artifactHash), "transformed.css")
   );
   return { artifactHash, materialized };
 }
@@ -15755,7 +18561,7 @@ function bindEmittedCssPublication(input) {
   return { binding: input.recomputed };
 }
 function auditProductionSourceFreshness(plan, ionifyDir, workspaceRoot, casRoot, configHash, publishedCss) {
-  const freshnessCacheFile = import_path48.default.join(ionifyDir, "source-freshness.v1.json");
+  const freshnessCacheFile = import_path54.default.join(ionifyDir, "source-freshness.v1.json");
   let currentCssConfigEffect = null;
   const cssConfigEffect2 = () => currentCssConfigEffect ??= cssConfigEffect(process.env.IONIFY_PROJECT_ROOT ?? workspaceRoot, ionifyDir);
   const observedPaths = /* @__PURE__ */ new Map();
@@ -15763,7 +18569,7 @@ function auditProductionSourceFreshness(plan, ionifyDir, workspaceRoot, casRoot,
   const evictedCss = /* @__PURE__ */ new Map();
   let freshnessCache = {};
   try {
-    const parsed = JSON.parse(import_fs46.default.readFileSync(freshnessCacheFile, "utf8"));
+    const parsed = JSON.parse(import_fs51.default.readFileSync(freshnessCacheFile, "utf8"));
     if (parsed && typeof parsed === "object") {
       freshnessCache = parsed;
     }
@@ -15776,9 +18582,9 @@ function auditProductionSourceFreshness(plan, ionifyDir, workspaceRoot, casRoot,
   const contentMemberStale = [];
   const canonicalFsPath2 = (p) => {
     try {
-      return import_fs46.default.realpathSync.native(import_path48.default.resolve(p));
+      return import_fs51.default.realpathSync.native(import_path54.default.resolve(p));
     } catch {
-      return import_path48.default.resolve(p);
+      return import_path54.default.resolve(p);
     }
   };
   for (const chunk of plan.chunks) {
@@ -15788,17 +18594,17 @@ function auditProductionSourceFreshness(plan, ionifyDir, workspaceRoot, casRoot,
       if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
         fsPath = fromWsModuleId(mod.id, workspaceRoot);
       }
-      if (!fsPath || !import_path48.default.isAbsolute(fsPath)) continue;
+      if (!fsPath || !import_path54.default.isAbsolute(fsPath)) continue;
       if (!isSourceFreshnessScoped(fsPath, mod.kind)) continue;
       try {
         const st = observePath(observedPaths, fsPath);
         if (!st) throw new Error("source not observable");
         const cacheKey = `${mod.id}
 ${fsPath}`;
-        const cached = freshnessCache[cacheKey];
-        const statMatches = cached && cached.fsPath === fsPath && cached.dev === st.dev && cached.ino === st.ino && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.size === st.size && typeof cached.hash === "string" && cached.hash.length > 0;
-        const diskHash = statMatches ? cached.hash : getCacheKey(import_fs46.default.readFileSync(fsPath));
-        if (!cached || cached.hash !== diskHash) {
+        const cached2 = freshnessCache[cacheKey];
+        const statMatches = cached2 && cached2.fsPath === fsPath && cached2.dev === st.dev && cached2.ino === st.ino && cached2.mtimeMs === st.mtimeMs && cached2.ctimeMs === st.ctimeMs && cached2.size === st.size && typeof cached2.hash === "string" && cached2.hash.length > 0;
+        const diskHash = statMatches ? cached2.hash : getCacheKey(import_fs51.default.readFileSync(fsPath));
+        if (!cached2 || cached2.hash !== diskHash) {
           if (mod.kind === "css") cssStale.set(mod.id, diskHash);
           else {
             changedPaths.push(fsPath);
@@ -15814,7 +18620,7 @@ ${fsPath}`;
         if (mod.kind === "css") {
           const identity = cssPublicationArtifactIdentity({
             id: mod.id,
-            baseHash: cached.hash,
+            baseHash: cached2.hash,
             casRoot,
             configHash,
             workspaceRoot,
@@ -15824,30 +18630,30 @@ ${fsPath}`;
           });
           if (!identity.artifactHash) {
             if (identity.reason === "css-dir-membership-stale") {
-              cssStale.set(mod.id, cached.hash);
+              cssStale.set(mod.id, cached2.hash);
               continue;
             }
             if (identity.reason === "css-content-stale") {
               const moved = "contentMovedMembers" in identity ? identity.contentMovedMembers : void 0;
               if (moved && moved.length > 0) {
-                contentMemberStale.push({ id: mod.id, baseHash: cached.hash, moved });
+                contentMemberStale.push({ id: mod.id, baseHash: cached2.hash, moved });
               } else {
-                cssStale.set(mod.id, cached.hash);
+                cssStale.set(mod.id, cached2.hash);
               }
               continue;
             }
             if (identity.reason === "css-meta-stale") {
-              cssStale.set(mod.id, cached.hash);
+              cssStale.set(mod.id, cached2.hash);
               continue;
             }
             return { current: false, changedPaths: [], reason: identity.reason };
           }
           if (!identity.materialized) {
             cssArtifactEvicted = true;
-            evictedCss.set(mod.id, cached.hash);
+            evictedCss.set(mod.id, cached2.hash);
           }
           if (!publishedCss || publishedCss[mod.id] !== identity.artifactHash) {
-            cssStale.set(mod.id, cached.hash);
+            cssStale.set(mod.id, cached2.hash);
           }
         }
       } catch {
@@ -15889,16 +18695,16 @@ ${fsPath}`]) changedPaths.push(fsPath);
 }
 function updateSourceFreshnessCacheForCanonicalMutation(plan, ionifyDir, workspaceRoot, changedPaths) {
   if (changedPaths.length === 0) return;
-  const freshnessCacheFile = import_path48.default.join(ionifyDir, "source-freshness.v1.json");
+  const freshnessCacheFile = import_path54.default.join(ionifyDir, "source-freshness.v1.json");
   let freshnessCache;
   try {
-    const parsed = JSON.parse(import_fs46.default.readFileSync(freshnessCacheFile, "utf8"));
+    const parsed = JSON.parse(import_fs51.default.readFileSync(freshnessCacheFile, "utf8"));
     if (!parsed || typeof parsed !== "object") return;
     freshnessCache = parsed;
   } catch {
     return;
   }
-  const changed = new Set(changedPaths.map((filePath) => import_path48.default.resolve(filePath)));
+  const changed = new Set(changedPaths.map((filePath) => import_path54.default.resolve(filePath)));
   let updated = false;
   for (const chunk of plan.chunks) {
     for (const mod of chunk.modules) {
@@ -15907,11 +18713,11 @@ function updateSourceFreshnessCacheForCanonicalMutation(plan, ionifyDir, workspa
       if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
         fsPath = fromWsModuleId(mod.id, workspaceRoot);
       }
-      if (!fsPath || !changed.has(import_path48.default.resolve(fsPath))) continue;
+      if (!fsPath || !changed.has(import_path54.default.resolve(fsPath))) continue;
       try {
-        const bytes = import_fs46.default.readFileSync(fsPath);
+        const bytes = import_fs51.default.readFileSync(fsPath);
         if (getCacheKey(bytes) !== mod.hash) continue;
-        const st = import_fs46.default.statSync(fsPath);
+        const st = import_fs51.default.statSync(fsPath);
         freshnessCache[`${mod.id}
 ${fsPath}`] = {
           fsPath,
@@ -15930,9 +18736,9 @@ ${fsPath}`] = {
   if (!updated) return;
   try {
     const tmp = `${freshnessCacheFile}.${process.pid}.${Date.now()}.tmp`;
-    import_fs46.default.writeFileSync(tmp, `${JSON.stringify(freshnessCache)}
+    import_fs51.default.writeFileSync(tmp, `${JSON.stringify(freshnessCache)}
 `, "utf8");
-    import_fs46.default.renameSync(tmp, freshnessCacheFile);
+    import_fs51.default.renameSync(tmp, freshnessCacheFile);
   } catch {
   }
 }
@@ -15966,13 +18772,13 @@ async function proveCssOnlyBoundValuesUnchanged(input) {
     }
     if (!(isCssModuleFile(fsPath) || mode === "module")) continue;
     const publishedArtifact = input.publishedCss?.[id];
-    const published = publishedArtifact ? canonicalCssTokens(
+    const published2 = publishedArtifact ? canonicalCssTokens(
       readJsonFile5(
-        import_path48.default.join(getCasArtifactPath(input.casRoot, input.configHash, publishedArtifact), "tokens.json")
+        import_path54.default.join(getCasArtifactPath(input.casRoot, input.configHash, publishedArtifact), "tokens.json")
       )
     ) : null;
-    if (published === null) return { ok: false, reason: "css-module-tokens-changed", id };
-    publishedTokens.set(id, published);
+    if (published2 === null) return { ok: false, reason: "css-module-tokens-changed", id };
+    publishedTokens.set(id, published2);
     const baseHash = input.cssSourceHashes[id];
     const identity = baseHash ? cssPublicationArtifactIdentity({
       id,
@@ -15984,7 +18790,7 @@ async function proveCssOnlyBoundValuesUnchanged(input) {
     }) : null;
     const current = identity?.artifactHash && identity.materialized ? canonicalCssTokens(
       readJsonFile5(
-        import_path48.default.join(getCasArtifactPath(input.casRoot, input.configHash, identity.artifactHash), "tokens.json")
+        import_path54.default.join(getCasArtifactPath(input.casRoot, input.configHash, identity.artifactHash), "tokens.json")
       )
     ) : null;
     if (current === null) {
@@ -15992,7 +18798,7 @@ async function proveCssOnlyBoundValuesUnchanged(input) {
       continue;
     }
     exact += 1;
-    if (current !== published) return { ok: false, reason: "css-module-tokens-changed", id };
+    if (current !== published2) return { ok: false, reason: "css-module-tokens-changed", id };
   }
   if (toPredict.length > 0) {
     let results;
@@ -16001,8 +18807,8 @@ async function proveCssOnlyBoundValuesUnchanged(input) {
         toPredict.map(({ id, fsPath }) => ({
           id,
           filePath: fsPath,
-          ext: import_path48.default.extname(fsPath),
-          code: import_fs46.default.readFileSync(fsPath, "utf8"),
+          ext: import_path54.default.extname(fsPath),
+          code: import_fs51.default.readFileSync(fsPath, "utf8"),
           rootDir: input.rootDir,
           cssModules: true,
           cssDemandGraphFiles: []
@@ -16045,7 +18851,7 @@ function collectSourceOnlyMutationProof(plan, workspaceRoot, parserMode, changed
     return { ok: false, changed: 0, changedPaths: [], runtimeMutations: [], reason: "no-source-changes" };
   }
   const planScanStart = performance.now();
-  const changedSet = new Set(changedPaths.map((filePath) => import_path48.default.resolve(filePath)));
+  const changedSet = new Set(changedPaths.map((filePath) => import_path54.default.resolve(filePath)));
   const changedJsPaths = [];
   for (const chunk of plan.chunks) {
     for (const mod of chunk.modules) {
@@ -16054,9 +18860,9 @@ function collectSourceOnlyMutationProof(plan, workspaceRoot, parserMode, changed
       if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
         fsPath = fromWsModuleId(mod.id, workspaceRoot);
       }
-      if (!fsPath || !import_path48.default.isAbsolute(fsPath)) continue;
+      if (!fsPath || !import_path54.default.isAbsolute(fsPath)) continue;
       if (!isSourceFreshnessScoped(fsPath, mod.kind)) continue;
-      if (!changedSet.has(import_path48.default.resolve(fsPath))) continue;
+      if (!changedSet.has(import_path54.default.resolve(fsPath))) continue;
       if (mod.kind !== "css") changedJsPaths.push(fsPath);
     }
   }
@@ -16095,7 +18901,7 @@ function recordStructuralGraphFiles(absPaths, workspaceRoot, configHash) {
   if (!native?.graphRecord) return;
   const seen = /* @__PURE__ */ new Set();
   for (const absPath of absPaths) {
-    if (typeof absPath !== "string" || absPath.length === 0 || !import_path48.default.isAbsolute(absPath)) continue;
+    if (typeof absPath !== "string" || absPath.length === 0 || !import_path54.default.isAbsolute(absPath)) continue;
     if (seen.has(absPath)) continue;
     seen.add(absPath);
     const id = toWsModuleId(absPath, workspaceRoot);
@@ -16103,13 +18909,13 @@ function recordStructuralGraphFiles(absPaths, workspaceRoot, configHash) {
     try {
       const existing = typeof native.graphGet === "function" ? native.graphGet(id) : null;
       if (existing && isRuntimeGraphKind(existing.kind)) continue;
-      if (!import_fs46.default.existsSync(absPath)) {
+      if (!import_fs51.default.existsSync(absPath)) {
         native.graphRecord(id, null, [], [], GRAPH_KIND_VIRTUAL, configHash);
         continue;
       }
-      const stat = import_fs46.default.statSync(absPath);
+      const stat = import_fs51.default.statSync(absPath);
       if (!stat.isFile()) continue;
-      const hash = import_crypto14.default.createHash("sha256").update(import_fs46.default.readFileSync(absPath)).digest("hex");
+      const hash = import_crypto16.default.createHash("sha256").update(import_fs51.default.readFileSync(absPath)).digest("hex");
       native.graphRecord(id, hash, [], [], classifyStructuralGraphKind(absPath), configHash);
     } catch {
     }
@@ -16125,12 +18931,12 @@ function cssMetaAdmitsCurrentTailwindGraph(cssMeta, currentGraphStamp) {
 }
 function copyFileWithHardlinkFallback(src, dst) {
   try {
-    import_fs46.default.mkdirSync(import_path48.default.dirname(dst), { recursive: true });
-    if (import_fs46.default.existsSync(dst)) return true;
+    import_fs51.default.mkdirSync(import_path54.default.dirname(dst), { recursive: true });
+    if (import_fs51.default.existsSync(dst)) return true;
     try {
-      import_fs46.default.linkSync(src, dst);
+      import_fs51.default.linkSync(src, dst);
     } catch {
-      import_fs46.default.copyFileSync(src, dst);
+      import_fs51.default.copyFileSync(src, dst);
     }
     return true;
   } catch {
@@ -16139,16 +18945,16 @@ function copyFileWithHardlinkFallback(src, dst) {
 }
 function canonicalFsPath(value) {
   try {
-    return import_fs46.default.realpathSync.native(value);
+    return import_fs51.default.realpathSync.native(value);
   } catch {
-    return import_path48.default.resolve(value);
+    return import_path54.default.resolve(value);
   }
 }
 function loadDepsManifestIndex3(depsRoot) {
-  const manifestPath = import_path48.default.join(depsRoot, "manifest.json");
-  if (!import_fs46.default.existsSync(manifestPath)) return /* @__PURE__ */ new Map();
+  const manifestPath = import_path54.default.join(depsRoot, "manifest.json");
+  if (!import_fs51.default.existsSync(manifestPath)) return /* @__PURE__ */ new Map();
   try {
-    const raw = import_fs46.default.readFileSync(manifestPath, "utf8");
+    const raw = import_fs51.default.readFileSync(manifestPath, "utf8");
     const parsed = JSON.parse(raw);
     const entries = parsed?.entries ?? {};
     const activeEntriesRaw = parsed?.activeEntries ?? parsed?.active_entries;
@@ -16192,7 +18998,7 @@ function normalizeManifestStringArray(value) {
 }
 function countDepsManifestTopologies(depsRoot) {
   try {
-    const parsed = JSON.parse(import_fs46.default.readFileSync(import_path48.default.join(depsRoot, "manifest.json"), "utf8"));
+    const parsed = JSON.parse(import_fs51.default.readFileSync(import_path54.default.join(depsRoot, "manifest.json"), "utf8"));
     const entries = parsed?.entries && typeof parsed.entries === "object" ? Object.values(parsed.entries) : [];
     let esmNative = 0;
     let esmNativeSlim = 0;
@@ -16233,7 +19039,7 @@ function validateDepsPackageGraphFact(entry, depsRoot) {
     if (!graphOutFile.endsWith(".js") || graphSourceFile.length === 0 || graphHash.length === 0) {
       return { ok: false, reason: "package-graph-file-invalid", graphOutFiles: [] };
     }
-    if (!import_fs46.default.existsSync(import_path48.default.join(depsRoot, graphOutFile))) {
+    if (!import_fs51.default.existsSync(import_path54.default.join(depsRoot, graphOutFile))) {
       return { ok: false, reason: "package-graph-artifact-missing", graphOutFiles: [] };
     }
     graphOutFiles.push(graphOutFile);
@@ -16260,7 +19066,7 @@ function validateDepsManifestEntryTopology(entry, depsRoot, outputVersion = DEPS
     }
     const outFile = normalizeManifestString(entry.outFile ?? entry.out_file);
     if (!outFile.endsWith(".js")) return { ok: false, reason: "topology-out-file" };
-    if (!import_fs46.default.existsSync(import_path48.default.join(depsRoot, outFile))) {
+    if (!import_fs51.default.existsSync(import_path54.default.join(depsRoot, outFile))) {
       return { ok: false, reason: "topology-artifact-missing" };
     }
     const artifactHash = normalizeManifestString(entry.artifactHash ?? entry.artifact_hash);
@@ -16294,7 +19100,7 @@ function validateDepsManifestEntryTopology(entry, depsRoot, outputVersion = DEPS
     const scanStarted = Date.now();
     let code = "";
     try {
-      code = import_fs46.default.readFileSync(import_path48.default.join(depsRoot, outFile), "utf8");
+      code = import_fs51.default.readFileSync(import_path54.default.join(depsRoot, outFile), "utf8");
     } catch {
       return { ok: false, reason: "esm-native-artifact-missing" };
     } finally {
@@ -16308,7 +19114,7 @@ function validateDepsManifestEntryTopology(entry, depsRoot, outputVersion = DEPS
       const graphScanStarted = Date.now();
       let graphCode = "";
       try {
-        graphCode = import_fs46.default.readFileSync(import_path48.default.join(depsRoot, graphOutFile), "utf8");
+        graphCode = import_fs51.default.readFileSync(import_path54.default.join(depsRoot, graphOutFile), "utf8");
       } catch {
         return { ok: false, reason: "esm-native-graph-artifact-missing" };
       } finally {
@@ -16325,7 +19131,7 @@ function validateDepsManifestEntryTopology(entry, depsRoot, outputVersion = DEPS
 }
 function manifestHasDifferentOutputVersion(manifestPath, outputVersion = DEPS_OPTIMIZER_OUTPUT_VERSION2) {
   try {
-    const parsed = JSON.parse(import_fs46.default.readFileSync(manifestPath, "utf8"));
+    const parsed = JSON.parse(import_fs51.default.readFileSync(manifestPath, "utf8"));
     const entries = parsed?.entries && typeof parsed.entries === "object" ? Object.values(parsed.entries) : [];
     return entries.some((entry) => {
       const entryOutputVersion = typeof entry?.outputVersion === "number" ? entry.outputVersion : typeof entry?.output_version === "number" ? entry.output_version : 0;
@@ -16336,15 +19142,15 @@ function manifestHasDifferentOutputVersion(manifestPath, outputVersion = DEPS_OP
   }
 }
 function hasPriorDepsOutputVersionMismatch(ionifyDir, currentDepsRoot) {
-  const localDepsDir = import_path48.default.join(ionifyDir, "deps");
+  const localDepsDir = import_path54.default.join(ionifyDir, "deps");
   const checkParent = (parent) => {
-    if (!import_fs46.default.existsSync(parent)) return false;
+    if (!import_fs51.default.existsSync(parent)) return false;
     try {
-      for (const entry of import_fs46.default.readdirSync(parent, { withFileTypes: true })) {
+      for (const entry of import_fs51.default.readdirSync(parent, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
-        const dirPath = import_path48.default.join(parent, entry.name);
-        if (import_path48.default.resolve(dirPath) === import_path48.default.resolve(currentDepsRoot)) continue;
-        if (manifestHasDifferentOutputVersion(import_path48.default.join(dirPath, "manifest.json"))) return true;
+        const dirPath = import_path54.default.join(parent, entry.name);
+        if (import_path54.default.resolve(dirPath) === import_path54.default.resolve(currentDepsRoot)) continue;
+        if (manifestHasDifferentOutputVersion(import_path54.default.join(dirPath, "manifest.json"))) return true;
       }
     } catch {
       return false;
@@ -16357,7 +19163,7 @@ function hasPriorDepsOutputVersionMismatch(ionifyDir, currentDepsRoot) {
 }
 function statFileBytes(filePath) {
   try {
-    const stat = import_fs46.default.statSync(filePath);
+    const stat = import_fs51.default.statSync(filePath);
     return stat.isFile() ? stat.size : null;
   } catch {
     return null;
@@ -16365,13 +19171,13 @@ function statFileBytes(filePath) {
 }
 function sortedDirectoryFiles(root) {
   const out = [];
-  if (!import_fs46.default.existsSync(root)) return out;
+  if (!import_fs51.default.existsSync(root)) return out;
   const visit = (dir) => {
-    for (const name of import_fs46.default.readdirSync(dir).sort()) {
-      const filePath = import_path48.default.join(dir, name);
+    for (const name of import_fs51.default.readdirSync(dir).sort()) {
+      const filePath = import_path54.default.join(dir, name);
       let stat;
       try {
-        stat = import_fs46.default.statSync(filePath);
+        stat = import_fs51.default.statSync(filePath);
       } catch {
         continue;
       }
@@ -16383,7 +19189,7 @@ function sortedDirectoryFiles(root) {
   return out;
 }
 function depsRootRelativePath(depsRoot, filePath) {
-  return import_path48.default.relative(depsRoot, filePath).split(import_path48.default.sep).join("/");
+  return import_path54.default.relative(depsRoot, filePath).split(import_path54.default.sep).join("/");
 }
 function collectManifestReferencedJsFiles(entry) {
   const out = /* @__PURE__ */ new Set();
@@ -16399,15 +19205,15 @@ function collectManifestReferencedJsFiles(entry) {
 }
 function sumFilesBytes(depsRoot, files) {
   let total = 0;
-  for (const file of files) total += statFileBytes(import_path48.default.join(depsRoot, file)) ?? 0;
+  for (const file of files) total += statFileBytes(import_path54.default.join(depsRoot, file)) ?? 0;
   return total;
 }
 function writeGate4ValueAccountingArtifact(depsRoot) {
   const started = Date.now();
-  const manifestPath = import_path48.default.join(depsRoot, "manifest.json");
-  if (!import_fs46.default.existsSync(manifestPath)) return { bytes: 0, timeMs: Date.now() - started };
+  const manifestPath = import_path54.default.join(depsRoot, "manifest.json");
+  if (!import_fs51.default.existsSync(manifestPath)) return { bytes: 0, timeMs: Date.now() - started };
   try {
-    const parsed = JSON.parse(import_fs46.default.readFileSync(manifestPath, "utf8"));
+    const parsed = JSON.parse(import_fs51.default.readFileSync(manifestPath, "utf8"));
     const entriesRaw = parsed?.entries && typeof parsed.entries === "object" ? Object.values(parsed.entries) : [];
     const dependencyJsFiles = /* @__PURE__ */ new Set();
     const dependencyGzipFiles = /* @__PURE__ */ new Set();
@@ -16443,7 +19249,7 @@ function writeGate4ValueAccountingArtifact(depsRoot) {
       for (const file of files) {
         dependencyJsFiles.add(file);
         const gzipFile = `${file}.gz`;
-        if (import_fs46.default.existsSync(import_path48.default.join(depsRoot, gzipFile))) dependencyGzipFiles.add(gzipFile);
+        if (import_fs51.default.existsSync(import_path54.default.join(depsRoot, gzipFile))) dependencyGzipFiles.add(gzipFile);
       }
       const graph = entry?.packageGraph ?? entry?.package_graph;
       const graphFiles = graph && typeof graph === "object" && Array.isArray(graph.files) ? graph.files : [];
@@ -16523,7 +19329,7 @@ function writeGate4ValueAccountingArtifact(depsRoot) {
         summary.otherNonValueFileCount += 1;
       }
     }
-    const artifactPath = import_path48.default.join(depsRoot, "gate4-value-accounting.json");
+    const artifactPath = import_path54.default.join(depsRoot, "gate4-value-accounting.json");
     writeJsonFile5(artifactPath, {
       version: 1,
       diagnostic: true,
@@ -16546,22 +19352,22 @@ function writeGate4ValueAccountingArtifact(depsRoot) {
 }
 function writeGate3ProfileArtifact(depsRoot) {
   const started = Date.now();
-  const manifestPath = import_path48.default.join(depsRoot, "manifest.json");
-  if (!import_fs46.default.existsSync(manifestPath)) return { bytes: 0, timeMs: Date.now() - started };
+  const manifestPath = import_path54.default.join(depsRoot, "manifest.json");
+  if (!import_fs51.default.existsSync(manifestPath)) return { bytes: 0, timeMs: Date.now() - started };
   try {
-    const parsed = JSON.parse(import_fs46.default.readFileSync(manifestPath, "utf8"));
+    const parsed = JSON.parse(import_fs51.default.readFileSync(manifestPath, "utf8"));
     const entriesRaw = parsed?.entries && typeof parsed.entries === "object" ? Object.values(parsed.entries) : [];
     const entries = entriesRaw.map((entry) => {
       const topology = normalizeManifestString(entry?.artifactTopology ?? entry?.artifact_topology);
       const outFile = normalizeManifestString(entry?.outFile ?? entry?.out_file);
-      const artifactPath2 = outFile ? import_path48.default.join(depsRoot, outFile) : "";
+      const artifactPath2 = outFile ? import_path54.default.join(depsRoot, outFile) : "";
       const artifactBytes = artifactPath2 ? statFileBytes(artifactPath2) : null;
       const graph = entry?.packageGraph ?? entry?.package_graph;
       const graphFiles = graph && typeof graph === "object" && Array.isArray(graph.files) ? graph.files : [];
       const graphBytes = graphFiles.reduce((total, file) => {
         const graphOutFile = normalizeManifestString(file?.outFile ?? file?.out_file);
         if (!graphOutFile || graphOutFile === outFile) return total;
-        return total + (statFileBytes(import_path48.default.join(depsRoot, graphOutFile)) ?? 0);
+        return total + (statFileBytes(import_path54.default.join(depsRoot, graphOutFile)) ?? 0);
       }, 0);
       const wrapperBytes = topology === "wrapper" ? artifactBytes : null;
       const esmNativeBytes = (topology === "esm-native" || topology === "esm-native-slim") && artifactBytes !== null ? artifactBytes + graphBytes : null;
@@ -16602,7 +19408,7 @@ function writeGate3ProfileArtifact(depsRoot) {
       },
       { total: 0, wrapper: 0, esmNative: 0, esmNativeSlim: 0, wrapperBytes: 0, esmNativeBytes: 0, esmNativeSlimBytes: 0 }
     );
-    const artifactPath = import_path48.default.join(depsRoot, "gate3-profile.json");
+    const artifactPath = import_path54.default.join(depsRoot, "gate3-profile.json");
     writeJsonFile5(artifactPath, {
       version: 1,
       diagnostic: true,
@@ -16726,7 +19532,7 @@ async function collectDplGenerationDemandFacts(options) {
   };
 }
 async function publishVerifiedDepsGeneration(options) {
-  const sentinelPath = import_path48.default.join(options.depsRoot, ".verified");
+  const sentinelPath = import_path54.default.join(options.depsRoot, ".verified");
   const publishGeneration = native?.depsPublishVerifiedGeneration;
   if (!publishGeneration) {
     removeSnapshotMarker(sentinelPath);
@@ -16735,7 +19541,9 @@ async function publishVerifiedDepsGeneration(options) {
   const demandFacts = await collectDplGenerationDemandFacts(options);
   if (!demandFacts.ok) {
     removeSnapshotMarker(sentinelPath);
-    throw new Error(`[deps] Cannot publish DPL generation: ${demandFacts.failure.reason ?? "unknown"}`);
+    throw new Error(
+      `[deps] Cannot publish DPL generation: ${demandFacts.failure.reason ?? "unknown"}${describeDplRefusals()}`
+    );
   }
   const coverage = publishGeneration(
     options.depsRoot,
@@ -16745,7 +19553,8 @@ async function publishVerifiedDepsGeneration(options) {
   );
   if (!coverage.covered) {
     throw new Error(
-      `[deps] DPL did not admit the optimized generation (dpl-runtime-demand-uncovered, checked=${coverage.checked}${coverage.reason ? `, detail=${coverage.reason}` : ""})`
+      `[deps] DPL did not admit the optimized generation (dpl-runtime-demand-uncovered, checked=${coverage.checked}${coverage.reason ? `, detail=${coverage.reason}` : ""})` + // B40-6b: the optimizer's own named refusal is the cause; state it and what resolves it.
+      describeDplRefusals()
     );
   }
   writeDepArtifactsToGlobalCache(
@@ -16766,7 +19575,7 @@ async function reformServedOnDemandPublications(options) {
   const readActivePublications = native?.depsActivePublications;
   const optimizeBatch = native?.optimizeDependenciesBatch;
   if (!readActivePublications || !optimizeBatch) return;
-  if (!import_fs46.default.existsSync(import_path48.default.join(options.depsRoot, "manifest.json"))) return;
+  if (!import_fs51.default.existsSync(import_path54.default.join(options.depsRoot, "manifest.json"))) return;
   let projected;
   try {
     projected = readActivePublications(options.depsRoot).filter(
@@ -16870,7 +19679,7 @@ function collectNativeExternalModules(plan, configuredExternals) {
   }
   return Array.from(externals).sort();
 }
-function classifyWorkspacePathMembership(workspaceRoot, modulePath, pathApi = import_path48.default) {
+function classifyWorkspacePathMembership(workspaceRoot, modulePath, pathApi = import_path54.default) {
   const comparisonRoot = pathApi.toNamespacedPath(pathApi.resolve(workspaceRoot));
   const comparisonModule = pathApi.toNamespacedPath(pathApi.resolve(modulePath));
   const relative = pathApi.relative(comparisonRoot, comparisonModule);
@@ -16878,7 +19687,7 @@ function classifyWorkspacePathMembership(workspaceRoot, modulePath, pathApi = im
   return { inside, relative };
 }
 function stampWorkspaceTransformProofKinds(plan, workspaceRoot) {
-  const root = import_path48.default.resolve(workspaceRoot);
+  const root = import_path54.default.resolve(workspaceRoot);
   let stamped = 0;
   for (const chunk of plan.chunks) {
     for (const mod of chunk.modules) {
@@ -16886,14 +19695,14 @@ function stampWorkspaceTransformProofKinds(plan, workspaceRoot) {
       let fsPath = typeof mod.fsPath === "string" && mod.fsPath.length > 0 ? mod.fsPath : null;
       if (!fsPath && mod.id.startsWith(WS_MODULE_PREFIX)) {
         fsPath = fromWsModuleId(mod.id, root);
-      } else if (!fsPath && import_path48.default.isAbsolute(mod.id)) {
+      } else if (!fsPath && import_path54.default.isAbsolute(mod.id)) {
         fsPath = mod.id;
       }
       if (!fsPath) continue;
-      const absolute = import_path48.default.resolve(fsPath);
+      const absolute = import_path54.default.resolve(fsPath);
       const { inside: insideWorkspace, relative } = classifyWorkspacePathMembership(root, absolute);
       if (!insideWorkspace) continue;
-      const segments = relative.split(import_path48.default.sep);
+      const segments = relative.split(import_path54.default.sep);
       if (segments.includes("node_modules") || segments.includes(".ionify")) continue;
       if (mod.proofKind && mod.proofKind !== "TransformArtifactProof") continue;
       if (mod.proofKind !== "TransformArtifactProof") stamped += 1;
@@ -16915,10 +19724,10 @@ function rerouteDepsArtifacts(options) {
     const publications = readActivePublications(depsRoot);
     for (const publication of publications) {
       const outFile = publication.outFile;
-      if (import_path48.default.basename(outFile) !== outFile || !outFile.endsWith(".js")) {
+      if (import_path54.default.basename(outFile) !== outFile || !outFile.endsWith(".js")) {
         throw new Error(`[deps] DPL published an invalid artifact path: ${outFile}`);
       }
-      const artifactPath = import_path48.default.join(depsRoot, outFile);
+      const artifactPath = import_path54.default.join(depsRoot, outFile);
       const topology = normalizeManifestString(publication.artifactTopology);
       const artifactTopology = topology === "esm-native" || topology === "esm-native-slim" || topology === "wrapper" ? topology : "wrapper";
       const exportAbi = publication.exportAbi;
@@ -16955,7 +19764,7 @@ function rerouteDepsArtifacts(options) {
         dependencyImports: Array.from(new Set(publication.dependencyImports)).sort(),
         graphFiles: Array.from(new Set(publication.packageGraphFiles)).filter((graphOutFile) => graphOutFile !== outFile).sort().map((graphOutFile) => ({
           outFile: graphOutFile,
-          artifactPath: import_path48.default.join(depsRoot, graphOutFile),
+          artifactPath: import_path54.default.join(depsRoot, graphOutFile),
           dependencyAbi: {
             version: exportAbi.version,
             names: Array.from(new Set(graphAbiByOutFile.get(graphOutFile)?.exports ?? [])).sort(),
@@ -16971,7 +19780,7 @@ function rerouteDepsArtifacts(options) {
         const memberTopology = normalizeManifestString(member.artifactTopology);
         const artifactTopology2 = memberTopology === "esm-native" || memberTopology === "esm-native-slim" || memberTopology === "wrapper" ? memberTopology : "wrapper";
         const memberAbi = member.exportAbi;
-        if (import_path48.default.basename(member.outFile) !== member.outFile || !member.outFile.endsWith(".js") || !member.artifactHash || !memberAbi || !Number.isInteger(memberAbi.version) || memberAbi.version <= 0 || !memberAbi.abiHash) {
+        if (import_path54.default.basename(member.outFile) !== member.outFile || !member.outFile.endsWith(".js") || !member.artifactHash || !memberAbi || !Number.isInteger(memberAbi.version) || memberAbi.version <= 0 || !memberAbi.abiHash) {
           throw new Error(`[deps] DPL publication member ${member.outFile} has an invalid artifact contract`);
         }
         const memberDependencyAbi = {
@@ -16993,7 +19802,7 @@ function rerouteDepsArtifacts(options) {
         };
         publishedArtifacts.push({
           outFile: member.outFile,
-          artifactPath: import_path48.default.join(depsRoot, member.outFile),
+          artifactPath: import_path54.default.join(depsRoot, member.outFile),
           artifactHash: member.artifactHash,
           artifactTopology: artifactTopology2,
           dependencyAbi: memberDependencyAbi,
@@ -17007,14 +19816,14 @@ function rerouteDepsArtifacts(options) {
       const existing = depsArtifactsByEntry.get(canonicalEntry);
       if (existing) {
         const existingCanonical = existingRouteEntryPath.get(canonicalEntry) === canonicalEntry;
-        const thisCanonical = import_path48.default.resolve(publication.entryPath) === canonicalEntry;
+        const thisCanonical = import_path54.default.resolve(publication.entryPath) === canonicalEntry;
         if (existingCanonical === thisCanonical) {
           throw new Error(`[deps] DPL published multiple active routes for ${publication.entryPath}`);
         }
         if (existingCanonical) continue;
       }
       depsArtifactsByEntry.set(canonicalEntry, artifact);
-      existingRouteEntryPath.set(canonicalEntry, import_path48.default.resolve(publication.entryPath));
+      existingRouteEntryPath.set(canonicalEntry, import_path54.default.resolve(publication.entryPath));
     }
   } catch (error) {
     throw new Error(`[deps] Failed to consume DPL publication closure: ${String(error)}`);
@@ -17026,15 +19835,15 @@ function rerouteDepsArtifacts(options) {
     const canonicalOf = (mod) => {
       let fsPath = typeof mod.fsPath === "string" && mod.fsPath.length > 0 ? mod.fsPath : null;
       if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) fsPath = fromWsModuleId(mod.id, workspaceRoot);
-      if (!fsPath && typeof mod.id === "string" && import_path48.default.isAbsolute(mod.id)) fsPath = mod.id;
+      if (!fsPath && typeof mod.id === "string" && import_path54.default.isAbsolute(mod.id)) fsPath = mod.id;
       if (!fsPath) return null;
       try {
-        return import_fs46.default.realpathSync.native(fsPath);
+        return import_fs51.default.realpathSync.native(fsPath);
       } catch {
-        return import_path48.default.resolve(fsPath);
+        return import_path54.default.resolve(fsPath);
       }
     };
-    const installed = (canonical) => canonical !== null && canonical.split(import_path48.default.sep).includes("node_modules");
+    const installed = (canonical) => canonical !== null && canonical.split(import_path54.default.sep).includes("node_modules");
     const applicationTargets = /* @__PURE__ */ new Set();
     const routedInstalled = [];
     for (const chunk of plan.chunks) {
@@ -17099,7 +19908,7 @@ function rerouteDepsArtifacts(options) {
   const admitPublicationCssDemand = (artifact, publication, keptModules) => {
     for (const demand of publicationCssDemand(artifact.artifactPath, workspaceRoot)) {
       if (!planModuleIds.has(demand.id)) {
-        if (!import_fs46.default.existsSync(demand.fsPath)) {
+        if (!import_fs51.default.existsSync(demand.fsPath)) {
           throw new Error(
             `[deps] DPL publication ${artifact.outFile} imports ${demand.wsId} (${demand.mode}) but the stylesheet is missing on disk: ${demand.fsPath}`
           );
@@ -17108,7 +19917,7 @@ function rerouteDepsArtifacts(options) {
         keptModules.push({
           id: demand.id,
           fsPath: demand.fsPath,
-          hash: getCacheKey(import_fs46.default.readFileSync(demand.fsPath)),
+          hash: getCacheKey(import_fs51.default.readFileSync(demand.fsPath)),
           kind: "css",
           deps: [],
           dynamicDeps: []
@@ -17128,15 +19937,15 @@ function rerouteDepsArtifacts(options) {
       if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
         fsPath = fromWsModuleId(mod.id, workspaceRoot);
       }
-      if (!fsPath && typeof mod.id === "string" && import_path48.default.isAbsolute(mod.id)) {
+      if (!fsPath && typeof mod.id === "string" && import_path54.default.isAbsolute(mod.id)) {
         fsPath = mod.id;
       }
       let canonical = null;
       if (fsPath) {
         try {
-          canonical = import_fs46.default.realpathSync.native(fsPath);
+          canonical = import_fs51.default.realpathSync.native(fsPath);
         } catch {
-          canonical = import_path48.default.resolve(fsPath);
+          canonical = import_path54.default.resolve(fsPath);
         }
       }
       const artifact = canonical ? depsArtifactsByEntry.get(canonical) : null;
@@ -17152,16 +19961,16 @@ function rerouteDepsArtifacts(options) {
       if (artifact) {
         let resolvedHash;
         const artifactCasDir = artifact.artifactHash ? getCasArtifactPath(casRoot, configHash, artifact.artifactHash) : null;
-        const artifactCasFile = artifactCasDir ? import_path48.default.join(artifactCasDir, "transformed.js") : null;
-        if (artifact.artifactHash && artifactCasFile && import_fs46.default.existsSync(artifactCasFile) && casTextFileMatchesHash(artifactCasFile, artifact.artifactHash)) {
+        const artifactCasFile = artifactCasDir ? import_path54.default.join(artifactCasDir, "transformed.js") : null;
+        if (artifact.artifactHash && artifactCasFile && import_fs51.default.existsSync(artifactCasFile) && casTextFileMatchesHash(artifactCasFile, artifact.artifactHash)) {
           resolvedHash = artifact.artifactHash;
         } else {
-          const artifactCode = import_fs46.default.readFileSync(artifact.artifactPath, "utf8");
+          const artifactCode = import_fs51.default.readFileSync(artifact.artifactPath, "utf8");
           resolvedHash = artifact.artifactHash || getCacheKey(artifactCode);
           const casDir = getCasArtifactPath(casRoot, configHash, resolvedHash);
-          const casFile = import_path48.default.join(casDir, "transformed.js");
-          import_fs46.default.mkdirSync(casDir, { recursive: true });
-          import_fs46.default.writeFileSync(casFile, artifactCode, "utf8");
+          const casFile = import_path54.default.join(casDir, "transformed.js");
+          import_fs51.default.mkdirSync(casDir, { recursive: true });
+          import_fs51.default.writeFileSync(casFile, artifactCode, "utf8");
         }
         mod.fsPath = artifact.artifactPath;
         mod.hash = resolvedHash;
@@ -17249,22 +20058,22 @@ function rerouteDepsArtifacts(options) {
   const moduleIdForOutFile = (outFile) => {
     const known = moduleIdByOutFile.get(outFile);
     if (known !== void 0) return known;
-    if (import_path48.default.basename(outFile) !== outFile || !outFile.endsWith(".js")) {
+    if (import_path54.default.basename(outFile) !== outFile || !outFile.endsWith(".js")) {
       throw new Error(`[deps] Invalid DPL topology outFile: ${outFile}`);
     }
-    const artifactPath = import_path48.default.join(depsRoot, outFile);
+    const artifactPath = import_path54.default.join(depsRoot, outFile);
     const id = toWsModuleId(artifactPath, workspaceRoot) ?? artifactPath;
     moduleIdByOutFile.set(outFile, id);
     return id;
   };
   const hydrateArtifact = (artifactPath, expectedHash = "") => {
-    if (!import_fs46.default.existsSync(artifactPath)) {
-      throw new Error(`[deps] DPL topology artifact is missing: ${import_path48.default.basename(artifactPath)}`);
+    if (!import_fs51.default.existsSync(artifactPath)) {
+      throw new Error(`[deps] DPL topology artifact is missing: ${import_path54.default.basename(artifactPath)}`);
     }
-    const code = import_fs46.default.readFileSync(artifactPath, "utf8");
+    const code = import_fs51.default.readFileSync(artifactPath, "utf8");
     const hash = getCacheKey(code);
     if (expectedHash && expectedHash !== hash) {
-      throw new Error(`[deps] DPL artifact hash mismatch: ${import_path48.default.basename(artifactPath)}`);
+      throw new Error(`[deps] DPL artifact hash mismatch: ${import_path54.default.basename(artifactPath)}`);
     }
     materializeDplContentSlot(casRoot, configHash, code, hash);
     return hash;
@@ -17299,7 +20108,7 @@ function rerouteDepsArtifacts(options) {
     ];
     const dependencyIds = [];
     for (const target of declared) {
-      const targetPath = import_path48.default.join(depsRoot, target.outFile);
+      const targetPath = import_path54.default.join(depsRoot, target.outFile);
       const targetId = moduleIdForOutFile(target.outFile);
       dependencyIds.push(targetId);
       const targetArtifact = depsArtifactsByOutFile.get(target.outFile);
@@ -17342,7 +20151,7 @@ function rerouteDepsArtifacts(options) {
 function publishedPlanBoundToDepsGeneration(plan, depsRoot, workspaceRoot) {
   const roots = [depsRoot];
   try {
-    const real = import_fs46.default.realpathSync(depsRoot);
+    const real = import_fs51.default.realpathSync(depsRoot);
     if (real !== depsRoot) roots.push(real);
   } catch {
   }
@@ -17350,10 +20159,10 @@ function publishedPlanBoundToDepsGeneration(plan, depsRoot, workspaceRoot) {
   for (const chunk of plan.chunks) {
     for (const mod of chunk.modules) {
       if (mod.proofKind !== "DplContentHash") continue;
-      const location = typeof mod.fsPath === "string" && import_path48.default.isAbsolute(mod.fsPath) ? mod.fsPath : fromWsModuleId(mod.id, workspaceRoot);
-      const relative = location ? roots.map((root) => import_path48.default.relative(root, location)).find((candidate) => candidate.length > 0 && !candidate.startsWith("..") && !import_path48.default.isAbsolute(candidate)) : void 0;
+      const location = typeof mod.fsPath === "string" && import_path54.default.isAbsolute(mod.fsPath) ? mod.fsPath : fromWsModuleId(mod.id, workspaceRoot);
+      const relative = location ? roots.map((root) => import_path54.default.relative(root, location)).find((candidate) => candidate.length > 0 && !candidate.startsWith("..") && !import_path54.default.isAbsolute(candidate)) : void 0;
       if (!relative || typeof mod.hash !== "string" || mod.hash.length === 0) return false;
-      const outFile = relative.split(import_path48.default.sep).join("/");
+      const outFile = relative.split(import_path54.default.sep).join("/");
       const known = artifacts.get(outFile);
       if (known !== void 0 && known !== mod.hash) return false;
       artifacts.set(outFile, mod.hash);
@@ -17486,7 +20295,7 @@ function generationStableModuleId(moduleId) {
 }
 function stablePlanChunkId(prefix, moduleIds) {
   const sorted = moduleIds.map(generationStableModuleId).sort(compareUtf8);
-  const digest = import_crypto14.default.createHash("sha256").update(sorted.join("")).digest("hex");
+  const digest = import_crypto16.default.createHash("sha256").update(sorted.join("")).digest("hex");
   return `${prefix}-${digest.slice(0, 8)}`;
 }
 function canonicalChunkKind(id) {
@@ -17544,12 +20353,12 @@ function estimateCanonicalPlanModuleBytes(mod, workspaceRoot) {
   if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
     fsPath = fromWsModuleId(mod.id, workspaceRoot) ?? "";
   }
-  if (!fsPath && typeof mod.id === "string" && import_path48.default.isAbsolute(mod.id)) {
+  if (!fsPath && typeof mod.id === "string" && import_path54.default.isAbsolute(mod.id)) {
     fsPath = mod.id;
   }
-  if (!fsPath || !import_path48.default.isAbsolute(fsPath)) return 1;
+  if (!fsPath || !import_path54.default.isAbsolute(fsPath)) return 1;
   try {
-    const stat = import_fs46.default.statSync(fsPath);
+    const stat = import_fs51.default.statSync(fsPath);
     return Math.max(1, stat.size);
   } catch {
     return 1;
@@ -17557,12 +20366,12 @@ function estimateCanonicalPlanModuleBytes(mod, workspaceRoot) {
 }
 function buildDepsArtifactCostIndex(depsRoot, population, dplModuleCount) {
   const out = /* @__PURE__ */ new Map();
-  const manifestPath = import_path48.default.join(depsRoot, "manifest.json");
+  const manifestPath = import_path54.default.join(depsRoot, "manifest.json");
   let entries = null;
   let unavailable = "is missing";
-  if (import_fs46.default.existsSync(manifestPath)) {
+  if (import_fs51.default.existsSync(manifestPath)) {
     try {
-      const parsed = JSON.parse(import_fs46.default.readFileSync(manifestPath, "utf8"));
+      const parsed = JSON.parse(import_fs51.default.readFileSync(manifestPath, "utf8"));
       const raw = parsed?.entries;
       if (raw && typeof raw === "object" && !Array.isArray(raw)) entries = raw;
       else unavailable = "has no entries object";
@@ -17733,13 +20542,13 @@ function rebalanceCanonicalVendorChunks(options) {
     return { before: vendorEntries.length, after: 0, modules: 0, totalEstimatedBytes: 0, ...none };
   }
   const populationIds = new Set(vendorModules.map((mod) => mod.id));
-  const populationFiles = new Set(vendorModules.map((mod) => import_path48.default.basename(mod.id)));
+  const populationFiles = new Set(vendorModules.map((mod) => import_path54.default.basename(mod.id)));
   const dplModuleCount = vendorModules.filter((mod) => mod.proofKind === "DplContentHash").length;
   const costIndex = buildDepsArtifactCostIndex(options.depsRoot, populationFiles, dplModuleCount);
   const estimated = vendorModules.map((mod) => ({
     mod,
     ...canonicalPlanModuleCost(mod, options.workspaceRoot),
-    chunkGroup: costIndex.get(import_path48.default.basename(mod.id))?.chunkGroup ?? null
+    chunkGroup: costIndex.get(import_path54.default.basename(mod.id))?.chunkGroup ?? null
   }));
   const totalEstimatedBytes = estimated.reduce((sum, entry) => sum + entry.bytes, 0);
   const totalPlanningCost = estimated.reduce((sum, entry) => sum + entry.cost, 0);
@@ -17954,10 +20763,10 @@ async function repairMissingPlanDependencyArtifacts(options) {
       if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
         fsPath = fromWsModuleId(mod.id, options.workspaceRoot);
       }
-      if (!fsPath && typeof mod.id === "string" && import_path48.default.isAbsolute(mod.id)) {
+      if (!fsPath && typeof mod.id === "string" && import_path54.default.isAbsolute(mod.id)) {
         fsPath = mod.id;
       }
-      if (!fsPath || !fsPath.includes(`${import_path48.default.sep}node_modules${import_path48.default.sep}`)) continue;
+      if (!fsPath || !fsPath.includes(`${import_path54.default.sep}node_modules${import_path54.default.sep}`)) continue;
       if (!isOptimizableDepEntryPath(fsPath)) continue;
       const canonical = canonicalFsPath(fsPath);
       if (!coveredEntryPaths.has(canonical)) missing.add(canonical);
@@ -17965,7 +20774,7 @@ async function repairMissingPlanDependencyArtifacts(options) {
     }
   }
   if (missing.size === 0 && demandlessInPlan.size === 0) return;
-  import_fs46.default.mkdirSync(options.depsRoot, { recursive: true });
+  import_fs51.default.mkdirSync(options.depsRoot, { recursive: true });
   const dplDemand = await scanDplUsageDemand({
     rootDir: options.rootDir,
     depsRoot: options.depsRoot,
@@ -17977,9 +20786,9 @@ async function repairMissingPlanDependencyArtifacts(options) {
     for (const canonical of demandlessInPlan) missing.add(canonical);
   }
   if (missing.size === 0) return;
-  const sentinelPath = import_path48.default.join(options.depsRoot, ".verified");
+  const sentinelPath = import_path54.default.join(options.depsRoot, ".verified");
   try {
-    import_fs46.default.unlinkSync(sentinelPath);
+    import_fs51.default.unlinkSync(sentinelPath);
   } catch {
   }
   const repairEntries = Array.from(missing).map(
@@ -18002,6 +20811,7 @@ async function repairMissingPlanDependencyArtifacts(options) {
           if (result?.error) {
             failed += 1;
             firstFailure ??= result.error;
+            noteDplRefusal(result.error);
             singleRepairEntries.push(repairEntries[index]);
           }
         }
@@ -18020,7 +20830,8 @@ async function repairMissingPlanDependencyArtifacts(options) {
           native.optimizeDependency(entry.entryPath, options.depsHash, false, true, options.ionifyDir);
         } catch (err) {
           singleFailures += 1;
-          firstFailure = `${import_path48.default.basename(entry.entryPath)}: ${String(err)}`;
+          firstFailure = `${import_path54.default.basename(entry.entryPath)}: ${String(err)}`;
+          noteDplRefusal(err);
         }
       }
       failed = singleFailures;
@@ -18046,7 +20857,7 @@ async function repairMissingPlanDependencyArtifacts(options) {
       logInfo(`[deps] Repaired ${repairEntries.length} plan dependency artifact(s) before canonical reroute`);
     } else {
       const failedLabel = failed > 0 ? `, failed=${failed}` : "";
-      const sample = stillMissing.slice(0, 5).map((entry) => import_path48.default.basename(entry.entryPath)).join(", ");
+      const sample = stillMissing.slice(0, 5).map((entry) => import_path54.default.basename(entry.entryPath)).join(", ");
       logWarn(
         `[deps] WARN: Plan dependency coverage repair incomplete (missing=${stillMissing.length}${failedLabel}${sample ? `, sample=${sample}` : ""}${firstFailure ? `, firstError=${firstFailure.slice(0, 300)}` : ""}); DBI will fail closed if raw deps remain`
       );
@@ -18065,7 +20876,7 @@ function casTextFileMatchesHash(filePath, expectedHash, reads) {
 function computeBuildSlimmingSavedPercent(depsRoot, depsHash) {
   let entries = [];
   try {
-    entries = import_fs46.default.readdirSync(depsRoot);
+    entries = import_fs51.default.readdirSync(depsRoot);
   } catch {
     return null;
   }
@@ -18075,23 +20886,23 @@ function computeBuildSlimmingSavedPercent(depsRoot, depsHash) {
   for (const fileName of slimFiles) {
     const group = fileName.slice("vendor-pack.manual.".length, -".slim.json".length);
     if (!group) continue;
-    const baseStatePath = import_path48.default.join(depsRoot, `vendor-pack.manual.${group}.json`);
-    const slimStatePath = import_path48.default.join(depsRoot, fileName);
-    if (!import_fs46.default.existsSync(baseStatePath) || !import_fs46.default.existsSync(slimStatePath)) continue;
+    const baseStatePath = import_path54.default.join(depsRoot, `vendor-pack.manual.${group}.json`);
+    const slimStatePath = import_path54.default.join(depsRoot, fileName);
+    if (!import_fs51.default.existsSync(baseStatePath) || !import_fs51.default.existsSync(slimStatePath)) continue;
     try {
-      const base = JSON.parse(import_fs46.default.readFileSync(baseStatePath, "utf8"));
-      const slim = JSON.parse(import_fs46.default.readFileSync(slimStatePath, "utf8"));
+      const base = JSON.parse(import_fs51.default.readFileSync(baseStatePath, "utf8"));
+      const slim = JSON.parse(import_fs51.default.readFileSync(slimStatePath, "utf8"));
       if (!base || !slim) continue;
       if (base.depsHash !== depsHash || slim.depsHash !== depsHash) continue;
       if (base.status !== "ready" || slim.status !== "ready") continue;
       const fullShared = typeof base.sharedFileName === "string" ? base.sharedFileName : null;
       const slimShared = typeof slim.sharedFileName === "string" ? slim.sharedFileName : null;
       if (!fullShared || !slimShared) continue;
-      const fullPath = import_path48.default.join(depsRoot, fullShared);
-      const slimPath = import_path48.default.join(depsRoot, slimShared);
-      if (!import_fs46.default.existsSync(fullPath) || !import_fs46.default.existsSync(slimPath)) continue;
-      const fullBytes = import_fs46.default.statSync(fullPath).size;
-      const slimBytes = import_fs46.default.statSync(slimPath).size;
+      const fullPath = import_path54.default.join(depsRoot, fullShared);
+      const slimPath = import_path54.default.join(depsRoot, slimShared);
+      if (!import_fs51.default.existsSync(fullPath) || !import_fs51.default.existsSync(slimPath)) continue;
+      const fullBytes = import_fs51.default.statSync(fullPath).size;
+      const slimBytes = import_fs51.default.statSync(slimPath).size;
       if (fullBytes > 0 && slimBytes > 0 && slimBytes <= fullBytes) {
         totalFull += fullBytes;
         totalSlim += slimBytes;
@@ -18105,10 +20916,10 @@ function computeBuildSlimmingSavedPercent(depsRoot, depsHash) {
   return Math.round(saved * 100 / totalFull);
 }
 function computeBuildVendorPackRequestsSavedPercent(depsRoot, depsHash) {
-  const indexPath = import_path48.default.join(depsRoot, "vendor-pack.v2.index.json");
-  if (!import_fs46.default.existsSync(indexPath)) return null;
+  const indexPath = import_path54.default.join(depsRoot, "vendor-pack.v2.index.json");
+  if (!import_fs51.default.existsSync(indexPath)) return null;
   try {
-    const raw = JSON.parse(import_fs46.default.readFileSync(indexPath, "utf8"));
+    const raw = JSON.parse(import_fs51.default.readFileSync(indexPath, "utf8"));
     if (!raw || raw.version !== 1 || raw.depsHash !== depsHash) return null;
     const fileMap = raw.fileNameToPackFile;
     if (!fileMap || typeof fileMap !== "object") return null;
@@ -18146,9 +20957,9 @@ function computeBuildVendorPackRequestsSavedPercent(depsRoot, depsHash) {
   }
 }
 function dplArtifactRelativePath(depsRoot, artifactPath) {
-  const absolute = import_path48.default.resolve(artifactPath);
-  const relative = import_path48.default.relative(import_path48.default.resolve(depsRoot), absolute);
-  if (!relative || import_path48.default.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${import_path48.default.sep}`)) {
+  const absolute = import_path54.default.resolve(artifactPath);
+  const relative = import_path54.default.relative(import_path54.default.resolve(depsRoot), absolute);
+  if (!relative || import_path54.default.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${import_path54.default.sep}`)) {
     return null;
   }
   return toPosixPath2(relative);
@@ -18164,9 +20975,9 @@ function validateDplArtifactClosure(depsRoot, files) {
   }
   if (normalized.length === 0) return null;
   for (const file of normalized) {
-    const relative = import_path48.default.normalize(file);
-    if (import_path48.default.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${import_path48.default.sep}`)) return null;
-    if (!relative.endsWith(".js") || !import_fs46.default.existsSync(import_path48.default.join(depsRoot, relative))) return null;
+    const relative = import_path54.default.normalize(file);
+    if (import_path54.default.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${import_path54.default.sep}`)) return null;
+    if (!relative.endsWith(".js") || !import_fs51.default.existsSync(import_path54.default.join(depsRoot, relative))) return null;
   }
   return normalized;
 }
@@ -18193,7 +21004,7 @@ function resolveDplChunkedPackPublication(options) {
     if (typeof entryPath !== "string" || typeof outPath !== "string") return null;
     const key = canonicalFsPath(entryPath);
     const fileName = dplArtifactRelativePath(depsRoot, outPath);
-    if (!fileName || !fileName.endsWith(".js") || !import_fs46.default.existsSync(import_path48.default.join(depsRoot, fileName))) return null;
+    if (!fileName || !fileName.endsWith(".js") || !import_fs51.default.existsSync(import_path54.default.join(depsRoot, fileName))) return null;
     if (byEntryPath.has(key)) return null;
     byEntryPath.set(key, fileName);
   }
@@ -18243,7 +21054,7 @@ function readDplChunkedPackPublication(options) {
     const publication = byEntryPath.get(key);
     if (!publication) return null;
     const fileName = publication.outFile;
-    if (!publication.chunkGroup || publication.outputVersion !== DEPS_OPTIMIZER_OUTPUT_VERSION2 || publication.nodeEnv.toLowerCase() !== nodeEnv.toLowerCase() || !import_fs46.default.existsSync(import_path48.default.join(depsRoot, fileName))) {
+    if (!publication.chunkGroup || publication.outputVersion !== DEPS_OPTIMIZER_OUTPUT_VERSION2 || publication.nodeEnv.toLowerCase() !== nodeEnv.toLowerCase() || !import_fs51.default.existsSync(import_path54.default.join(depsRoot, fileName))) {
       return null;
     }
     const publicationChunkFiles = validateDplArtifactClosure(depsRoot, publication.chunkFiles);
@@ -18276,7 +21087,7 @@ function normalizeMatchSubpath(subpath) {
   if (!cleaned || cleaned === "." || cleaned === "index") return null;
   return cleaned;
 }
-function escapeRegExp(value) {
+function escapeRegExp2(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function compileManualPackMatchers(patterns) {
@@ -18285,7 +21096,7 @@ function compileManualPackMatchers(patterns) {
     const pattern = String(rawPattern ?? "").trim();
     if (!pattern) continue;
     if (pattern.includes("*")) {
-      const source = `^${escapeRegExp(pattern).replace(/\\\*/g, ".*")}$`;
+      const source = `^${escapeRegExp2(pattern).replace(/\\\*/g, ".*")}$`;
       let re = null;
       try {
         re = new RegExp(source);
@@ -18361,8 +21172,8 @@ function formatDepLabel2(pkgName, subpath) {
   return sp ? `${pkgName}/${sp}` : pkgName;
 }
 function loadDepUsageIndexFromDisk(depsRoot, depsHash) {
-  const depUsagePath = import_path48.default.join(depsRoot, "deps-usage.v2.json");
-  const legacyDepUsagePath = import_path48.default.join(depsRoot, "deps-usage.v1.json");
+  const depUsagePath = import_path54.default.join(depsRoot, "deps-usage.v2.json");
+  const legacyDepUsagePath = import_path54.default.join(depsRoot, "deps-usage.v1.json");
   const raw = readJsonFile5(depUsagePath) ?? readJsonFile5(legacyDepUsagePath);
   if (!raw || raw.version !== 1 && raw.version !== 2 || raw.depsHash !== depsHash) return null;
   const out = /* @__PURE__ */ new Map();
@@ -18393,7 +21204,7 @@ function loadDepUsageIndexFromDisk(depsRoot, depsHash) {
   return out;
 }
 function saveDepUsageIndexToDisk(depsRoot, depsHash, index) {
-  const depUsagePath = import_path48.default.join(depsRoot, "deps-usage.v2.json");
+  const depUsagePath = import_path54.default.join(depsRoot, "deps-usage.v2.json");
   const depsObj = {};
   const keys = Array.from(index.keys()).sort();
   for (const fileName of keys) {
@@ -18450,13 +21261,13 @@ function coldCanonicalGraphRecords(coldDerivation, depStops, workspaceRoot) {
         continue;
       }
       const edgeAbs = edge.startsWith(WS_MODULE_PREFIX) ? fromWsModuleId(edge, workspaceRoot) : null;
-      if (!edgeAbs || !import_fs46.default.existsSync(edgeAbs)) continue;
-      const ext = import_path48.default.extname(edgeAbs).toLowerCase();
+      if (!edgeAbs || !import_fs51.default.existsSync(edgeAbs)) continue;
+      const ext = import_path54.default.extname(edgeAbs).toLowerCase();
       const isCss = ext === ".css" || ext === ".scss" || ext === ".sass" || ext === ".less";
       emittedLeaf.add(edge);
       depLeafRecords.push({
         id: edge,
-        hash: getCacheKey(import_fs46.default.readFileSync(edgeAbs)),
+        hash: getCacheKey(import_fs51.default.readFileSync(edgeAbs)),
         deps: [],
         dynamicDeps: [],
         runtimeLinks: [],
@@ -18520,7 +21331,7 @@ function runCanonicalColdDerivation(opts) {
         const depSpecSet = new Set(g.depSpecifiers ?? []);
         let importerPath;
         try {
-          importerPath = import_fs46.default.realpathSync.native(g.filePath);
+          importerPath = import_fs51.default.realpathSync.native(g.filePath);
         } catch {
           importerPath = g.filePath;
         }
@@ -18562,7 +21373,7 @@ function runCanonicalColdDerivation(opts) {
   }
   if (equivPath && equivDemands) {
     try {
-      import_fs46.default.writeFileSync(
+      import_fs51.default.writeFileSync(
         equivPath,
         JSON.stringify(
           {
@@ -18581,7 +21392,7 @@ function runCanonicalColdDerivation(opts) {
       );
     } catch (e) {
       try {
-        import_fs46.default.writeFileSync(equivPath, `ERROR ${String(e)}
+        import_fs51.default.writeFileSync(equivPath, `ERROR ${String(e)}
 `);
       } catch {
       }
@@ -18591,7 +21402,7 @@ function runCanonicalColdDerivation(opts) {
 }
 async function scanDplUsageDemand(options) {
   const memoKey = `${options.depsHash}
-${import_path48.default.resolve(options.rootDir)}`;
+${import_path54.default.resolve(options.rootDir)}`;
   if (dplUsageDemandMemo && dplUsageDemandMemo.key === memoKey) return dplUsageDemandMemo.value;
   const result = await scanDplUsageDemandUncached(options);
   dplUsageDemandMemo = { key: memoKey, value: result };
@@ -18600,10 +21411,10 @@ ${import_path48.default.resolve(options.rootDir)}`;
 async function scanDplUsageDemandUncached(options) {
   const usageEntries = await resolveUsageEntries(options.rootDir, options.resolvedEntries);
   if (usageEntries.length === 0 || !native?.resolveModule) {
-    const cached = loadDepUsageIndexFromDisk(options.depsRoot, options.depsHash);
+    const cached2 = loadDepUsageIndexFromDisk(options.depsRoot, options.depsHash);
     return {
-      index: cached,
-      demandByEntryPath: depUsageDemandByEntryPath(cached),
+      index: cached2,
+      demandByEntryPath: depUsageDemandByEntryPath(cached2),
       runtimeDemands: usageEntries.length === 0 ? [] : null
     };
   }
@@ -18645,8 +21456,8 @@ async function scanDplUsageDemandUncached(options) {
     };
   } catch (err) {
     logWarn(`[deps] WARN: DPL usage demand scan failed; using complete dep artifacts (${String(err)})`);
-    const cached = loadDepUsageIndexFromDisk(options.depsRoot, options.depsHash);
-    return { index: cached, demandByEntryPath: /* @__PURE__ */ new Map(), runtimeDemands: null };
+    const cached2 = loadDepUsageIndexFromDisk(options.depsRoot, options.depsHash);
+    return { index: cached2, demandByEntryPath: /* @__PURE__ */ new Map(), runtimeDemands: null };
   }
 }
 function withDplUsageDemand(entryPath, depsHash, demandByEntryPath) {
@@ -18660,12 +21471,12 @@ async function resolveUsageEntries(rootDir, resolvedEntries) {
     return usageEntries;
   }
   for (const candidate of [
-    import_path48.default.join(rootDir, "src", "main.tsx"),
-    import_path48.default.join(rootDir, "src", "main.ts"),
-    import_path48.default.join(rootDir, "src", "index.tsx"),
-    import_path48.default.join(rootDir, "src", "index.ts")
+    import_path54.default.join(rootDir, "src", "main.tsx"),
+    import_path54.default.join(rootDir, "src", "main.ts"),
+    import_path54.default.join(rootDir, "src", "index.tsx"),
+    import_path54.default.join(rootDir, "src", "index.ts")
   ]) {
-    if (import_fs46.default.existsSync(candidate)) usageEntries.push(candidate);
+    if (import_fs51.default.existsSync(candidate)) usageEntries.push(candidate);
   }
   return usageEntries;
 }
@@ -18677,8 +21488,8 @@ function isReadyManualPackState(raw, depsRoot, depsHash, group) {
   if (typeof raw.chunkGroupId !== "string" || raw.chunkGroupId.length === 0) return false;
   if (typeof raw.sharedFileName !== "string" || raw.sharedFileName.length === 0) return false;
   if (!Array.isArray(raw.entries) || raw.entries.length === 0) return false;
-  if (!import_fs46.default.existsSync(import_path48.default.join(depsRoot, raw.sharedFileName))) return false;
-  return raw.entries.every((e) => e?.fileName && import_fs46.default.existsSync(import_path48.default.join(depsRoot, String(e.fileName))));
+  if (!import_fs51.default.existsSync(import_path54.default.join(depsRoot, raw.sharedFileName))) return false;
+  return raw.entries.every((e) => e?.fileName && import_fs51.default.existsSync(import_path54.default.join(depsRoot, String(e.fileName))));
 }
 function isReadyManualSlimState(raw, depsRoot, depsHash, group) {
   if (!raw || typeof raw !== "object") return false;
@@ -18688,8 +21499,8 @@ function isReadyManualSlimState(raw, depsRoot, depsHash, group) {
   if (typeof raw.chunkGroupId !== "string" || raw.chunkGroupId.length === 0) return false;
   if (typeof raw.sharedFileName !== "string" || raw.sharedFileName.length === 0) return false;
   if (!Array.isArray(raw.entries) || raw.entries.length === 0) return false;
-  if (!import_fs46.default.existsSync(import_path48.default.join(depsRoot, raw.sharedFileName))) return false;
-  return raw.entries.every((e) => e?.wrapperFileName && import_fs46.default.existsSync(import_path48.default.join(depsRoot, String(e.wrapperFileName))));
+  if (!import_fs51.default.existsSync(import_path54.default.join(depsRoot, raw.sharedFileName))) return false;
+  return raw.entries.every((e) => e?.wrapperFileName && import_fs51.default.existsSync(import_path54.default.join(depsRoot, String(e.wrapperFileName))));
 }
 async function prepareProductionAutoCorePack(options) {
   const profileStart = Date.now();
@@ -18742,7 +21553,7 @@ async function prepareProductionAutoCorePack(options) {
   logBuildProfile("productionAutoPackRequestResolution", requestResolutionStart);
   if (requests.length <= 1) return { enabled: true, didWork: false };
   requests.sort((a, b) => a.packageLabel.localeCompare(b.packageLabel));
-  const statePath = import_path48.default.join(depsRoot, "vendor-pack.feature.core.json");
+  const statePath = import_path54.default.join(depsRoot, "vendor-pack.feature.core.json");
   const currentNodeEnv = process.env.NODE_ENV ?? "development";
   const activePublicationStart = Date.now();
   const activePublication = readDplChunkedPackPublication({
@@ -18956,7 +21767,7 @@ async function prepareProductionManualPacks(options) {
     if (!group) continue;
     const groupMap = manualObserved.get(group);
     if (!groupMap) continue;
-    if (!import_fs46.default.existsSync(usage.entryPath)) continue;
+    if (!import_fs51.default.existsSync(usage.entryPath)) continue;
     const fileName = canonicalizeDepFileName(usage.fileName, usage.entryPath, depsManifestCanonicalFileNames);
     groupMap.set(fileName, {
       entryPath: usage.entryPath,
@@ -18975,7 +21786,7 @@ async function prepareProductionManualPacks(options) {
     for (const entry of entries) {
       if (selected.length >= vendorPackMaxMembers) break;
       if (seen.has(entry.fileName)) continue;
-      if (!entry.entryPath || !import_fs46.default.existsSync(entry.entryPath)) continue;
+      if (!entry.entryPath || !import_fs51.default.existsSync(entry.entryPath)) continue;
       const sizeBytes = depsManifestIndex.get(entry.fileName)?.sizeBytes ?? 0;
       if (totalBytes + sizeBytes > vendorPackMaxBytes) continue;
       seen.add(entry.fileName);
@@ -18984,8 +21795,8 @@ async function prepareProductionManualPacks(options) {
     }
     return selected;
   };
-  const manualPackStatePathFor = (group) => import_path48.default.join(depsRoot, `vendor-pack.manual.${group}.json`);
-  const manualPackSlimStatePathFor = (group) => import_path48.default.join(depsRoot, `vendor-pack.manual.${group}.slim.json`);
+  const manualPackStatePathFor = (group) => import_path54.default.join(depsRoot, `vendor-pack.manual.${group}.json`);
+  const manualPackSlimStatePathFor = (group) => import_path54.default.join(depsRoot, `vendor-pack.manual.${group}.slim.json`);
   let didWork = false;
   const chunked2 = native?.optimizeDependenciesChunked;
   const formationOrder = [...defs].sort((a, b) => a.group < b.group ? -1 : a.group > b.group ? 1 : 0);
@@ -19000,7 +21811,7 @@ async function prepareProductionManualPacks(options) {
     const isCached = isReadyManualPackState(existing, depsRoot, depsHash, group);
     const sharedOk = isCached && existing.entries.every(
       (entry) => entry?.entryPath && canonicalizeDepFileName(entry.fileName, entry.entryPath, depsManifestCanonicalFileNames) === entry.fileName
-    ) && existing.sharedFileName === plannedSharedFileName && import_fs46.default.existsSync(import_path48.default.join(depsRoot, plannedSharedFileName));
+    ) && existing.sharedFileName === plannedSharedFileName && import_fs51.default.existsSync(import_path54.default.join(depsRoot, plannedSharedFileName));
     let baseState = null;
     if (sharedOk) {
       baseState = existing;
@@ -19029,8 +21840,8 @@ async function prepareProductionManualPacks(options) {
           })) : []
         );
         const sharedFileName = `shared.${groupId}.js`;
-        const sharedOut = import_path48.default.join(depsRoot, sharedFileName);
-        const ok = import_fs46.default.existsSync(sharedOut) && resolvedEntries2.every((entry) => import_fs46.default.existsSync(import_path48.default.join(depsRoot, entry.fileName)));
+        const sharedOut = import_path54.default.join(depsRoot, sharedFileName);
+        const ok = import_fs51.default.existsSync(sharedOut) && resolvedEntries2.every((entry) => import_fs51.default.existsSync(import_path54.default.join(depsRoot, entry.fileName)));
         if (!ok) throw new Error("Manual pack optimizer did not produce expected outputs");
         const readyState = {
           version: 1,
@@ -19079,14 +21890,14 @@ async function prepareProductionManualPacks(options) {
         if (isReadyManualSlimState(existingSlim, depsRoot, depsHash, group) && existingSlim.entries.every(
           (entry) => entry?.entryPath && canonicalizeDepFileName(entry.baseFileName, entry.entryPath, depsManifestCanonicalFileNames) === entry.baseFileName
         )) {
-          const sharedPath = import_path48.default.join(depsRoot, existingSlim.sharedFileName);
+          const sharedPath = import_path54.default.join(depsRoot, existingSlim.sharedFileName);
           const byBase = new Map(existingSlim.entries.map((e) => [e.baseFileName, e]));
           const baseSet = new Set(baseEntries.map((e) => e.fileName));
-          const inputsMatch = import_fs46.default.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
+          const inputsMatch = import_fs51.default.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
             const entry = byBase.get(base.fileName);
             if (!entry) return false;
             if (entry.entryPath !== base.entryPath) return false;
-            if (!import_fs46.default.existsSync(import_path48.default.join(depsRoot, entry.wrapperFileName))) return false;
+            if (!import_fs51.default.existsSync(import_path54.default.join(depsRoot, entry.wrapperFileName))) return false;
             const expected = (usedByBase.get(base.fileName) ?? []).slice().sort();
             const actual = Array.isArray(entry.usedExports) ? entry.usedExports.slice().sort() : [];
             if (expected.length !== actual.length) return false;
@@ -19141,8 +21952,8 @@ async function prepareProductionManualPacks(options) {
           const groupId = result?.chunk_group ?? result?.chunkGroup ?? null;
           if (!groupId || typeof groupId !== "string") throw new Error("Missing chunkGroupId");
           const sharedFileName = `shared.${groupId}.js`;
-          const sharedOut = import_path48.default.join(depsRoot, sharedFileName);
-          if (!import_fs46.default.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
+          const sharedOut = import_path54.default.join(depsRoot, sharedFileName);
+          if (!import_fs51.default.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
           const resultsArr = Array.isArray(result?.entries) ? result.entries : [];
           const outByEntryPath = /* @__PURE__ */ new Map();
           for (const item of resultsArr) {
@@ -19151,25 +21962,25 @@ async function prepareProductionManualPacks(options) {
             if (typeof entryPath !== "string" || typeof outPath !== "string") continue;
             const canonicalEntryPath = (() => {
               try {
-                return import_fs46.default.realpathSync(entryPath);
+                return import_fs51.default.realpathSync(entryPath);
               } catch {
                 return entryPath;
               }
             })();
-            outByEntryPath.set(canonicalEntryPath, import_path48.default.basename(outPath));
+            outByEntryPath.set(canonicalEntryPath, import_path54.default.basename(outPath));
           }
           const slimMembers = [];
           const slimEntries = [];
           for (const base of baseEntries) {
             const canonicalBaseEntryPath = (() => {
               try {
-                return import_fs46.default.realpathSync(base.entryPath);
+                return import_fs51.default.realpathSync(base.entryPath);
               } catch {
                 return base.entryPath;
               }
             })();
             const wrapperFileName = outByEntryPath.get(canonicalBaseEntryPath) ?? base.fileName;
-            if (!import_fs46.default.existsSync(import_path48.default.join(depsRoot, wrapperFileName))) {
+            if (!import_fs51.default.existsSync(import_path54.default.join(depsRoot, wrapperFileName))) {
               throw new Error(`Slim wrapper missing for ${base.packageLabel}: ${wrapperFileName}`);
             }
             slimMembers.push({
@@ -19251,6 +22062,8 @@ async function runBuildCommand(options = {}) {
   }
 }
 async function runBuildCommandBody(options = {}) {
+  let outputLease = null;
+  resetRetentionIo();
   try {
     native?.defineSitesProfile?.(true);
     const buildStart = Date.now();
@@ -19264,7 +22077,7 @@ async function runBuildCommandBody(options = {}) {
     process.env.MODE = buildMode;
     process.env.IONIFY_MODE = buildMode;
     const config = await loadIonifyConfig(process.cwd(), buildMode);
-    const projectRootOverride = config?.root ? import_path48.default.resolve(config.root) : null;
+    const projectRootOverride = config?.root ? import_path54.default.resolve(config.root) : null;
     const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), {
       projectRootOverride
     });
@@ -19274,7 +22087,7 @@ async function runBuildCommandBody(options = {}) {
     const resolvedOutDir = resolveBuildOutDir({ cliOutDir: options.outDir, config, cwd: process.cwd(), projectRoot: rootDir });
     assertOutDirIsolated(resolvedOutDir, { projectRoot: rootDir, ionifyDir });
     if (resolvedOutDir.source !== "cli" && resolvedOutDir.source !== "default") {
-      logInfo(`[Build] Output directory ${import_path48.default.relative(process.cwd(), resolvedOutDir.outDirAbs) || "."} (config ${resolvedOutDir.source})`);
+      logInfo(`[Build] Output directory ${import_path54.default.relative(process.cwd(), resolvedOutDir.outDirAbs) || "."} (config ${resolvedOutDir.source})`);
     }
     if (resolvedOutDir.overridden) {
       logInfo(`[Build] config build.outDir takes precedence over config outDir (${resolvedOutDir.overridden.value})`);
@@ -19310,7 +22123,13 @@ async function runBuildCommandBody(options = {}) {
       MODE: process.env.MODE
     };
     const envPrefix = config?.envPrefix || ["VITE_", "IONIFY_"];
-    const defineConfig = buildDefineConfig(config?.define, envValues, envPrefix);
+    const deploymentBase = normalizeDeploymentBase(config?.base);
+    if (deploymentBase.kind !== "root") logInfo(`[Build] Deployment base: ${deploymentBase.value}`);
+    const defineConfig = buildDefineConfig(config?.define, envValues, envPrefix, {
+      baseUrl: baseUrlValue(deploymentBase)
+    });
+    publishDependencyDefine(defineConfig, ionifyDir);
+    resetDplRefusals();
     logInfo(`[define] ${Object.keys(defineConfig).length} replacements configured`);
     const canonicalDefineRecipe = buildDefineRecipe(defineConfig);
     const optimization = resolveProductionOptimizationSettings(config, { cliLevel: options.level });
@@ -19343,7 +22162,7 @@ async function runBuildCommandBody(options = {}) {
     const configHash = computeGraphVersion(rawVersionInputs);
     logInfo(`[Build] Version hash: ${configHash}`);
     process.env.IONIFY_CONFIG_HASH = configHash;
-    const casRoot = import_path48.default.join(ionifyDir, "cas");
+    const casRoot = import_path54.default.join(ionifyDir, "cas");
     const defineSignature = computeDefineSignature(defineConfig);
     const defineHash = defineSignature ? getCacheKey(defineSignature) : "";
     const canonicalBuildContext = {
@@ -19358,8 +22177,8 @@ async function runBuildCommandBody(options = {}) {
     } else {
       delete process.env.IONIFY_VENDOR_MAX_CHUNK_BYTES;
     }
-    const indexHtmlInputPath = import_path48.default.join(rootDir, "index.html");
-    const indexHtmlSource = import_fs46.default.existsSync(indexHtmlInputPath) ? import_fs46.default.readFileSync(indexHtmlInputPath, "utf8") : null;
+    const indexHtmlInputPath = import_path54.default.join(rootDir, "index.html");
+    const indexHtmlSource = import_fs51.default.existsSync(indexHtmlInputPath) ? import_fs51.default.readFileSync(indexHtmlInputPath, "utf8") : null;
     const productionEmissionInputsHash = computeProductionEmissionInputsHash({
       mode: buildMode,
       defineHash,
@@ -19369,7 +22188,8 @@ async function runBuildCommandBody(options = {}) {
       minifyPrintMode: requireNativeMinifyPrintMode(native),
       treeshakeMode: treeshake.mode,
       scopeHoist,
-      sourcemaps: process.env.IONIFY_SOURCEMAPS
+      sourcemaps: process.env.IONIFY_SOURCEMAPS,
+      deploymentBase: deploymentBaseIdentity(deploymentBase)
     });
     logBuildProfile("setupConfigIdentity", setupStart);
     const depsPhaseStart = Date.now();
@@ -19392,9 +22212,9 @@ async function runBuildCommandBody(options = {}) {
       optimizeDeps: config?.optimizeDeps
     });
     process.env.IONIFY_DEPS_HASH = depsHash;
-    const depsRoot = import_path48.default.join(ionifyDir, "deps", depsHash);
+    const depsRoot = import_path54.default.join(ionifyDir, "deps", depsHash);
     process.env.IONIFY_DEPS_ROOT = depsRoot;
-    import_fs46.default.mkdirSync(depsRoot, { recursive: true });
+    import_fs51.default.mkdirSync(depsRoot, { recursive: true });
     const buildExternalSpecifiers = collectConfiguredExternalSpecifiers(config);
     const productionPublicationIdentity = {
       productionPlanOutputVersion: PRODUCTION_PLAN_OUTPUT_VERSION,
@@ -19410,6 +22230,9 @@ async function runBuildCommandBody(options = {}) {
       plannerChunkPolicy: readPlannerChunkPolicyIdentity()
     };
     const earlyAbsOutDir = resolvedOutDir.outDirAbs;
+    if (!options.depsOnly) {
+      outputLease = await acquireOutputLease({ ionifyDir, projectRoot: rootDir, outDirAbs: earlyAbsOutDir, op: "build" });
+    }
     const earlyPlanStart = Date.now();
     const earlyPublicationState = readProductionPublicationState(ionifyDir);
     const earlyPlannedUnderDefine = publicationPlannedUnderDefine(earlyPublicationState, defineHash);
@@ -19418,14 +22241,15 @@ async function runBuildCommandBody(options = {}) {
     }
     const statePublishedPlan = earlyPlannedUnderDefine ? readProductionPublicationPlan(ionifyDir, productionPublicationIdentity, earlyPublicationState) : null;
     const recordOnDisk = statePublishedPlan ? readProductionReadinessRecord(ionifyDir) : null;
-    const praVerifiedFor = (record, plan2) => isVerifiedProductionReadinessForPlan(record, {
+    const praVerifiedFor = (record, plan2, planReadToken) => isVerifiedProductionReadinessForPlan(record, {
       configHash,
       workspaceRoot: workspace.workspaceRoot,
       projectRoot: rootDir,
       depsHash,
       plan: plan2,
       depsOptimizerOutputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION2,
-      emissionInputsHash: productionEmissionInputsHash
+      emissionInputsHash: productionEmissionInputsHash,
+      planReadToken
     });
     let earlyPublishedPlan = statePublishedPlan;
     let earlyProductionReadinessRecord = recordOnDisk;
@@ -19443,7 +22267,7 @@ async function runBuildCommandBody(options = {}) {
         });
         if (claim.publication.plannedDefineHash !== defineHash) claimRefusal = "define-changed";
         else if (!claimPlan) claimRefusal = "p0-envelope-unproven";
-        else if (!praVerifiedFor(claim.record, claimPlan)) claimRefusal = "record-not-verified-for-p0";
+        else if (!praVerifiedFor(claim.record, claimPlan, { shortPath: false })) claimRefusal = "record-not-verified-for-p0";
         else {
           earlyPublishedPlan = claimPlan;
           earlyProductionReadinessRecord = claim.record;
@@ -19461,7 +22285,7 @@ async function runBuildCommandBody(options = {}) {
       outputBaseClaimInUse = false;
       outputBaseClaimPublication = null;
     }
-    let earlyPraIdentityVerified = earlyPublishedPlan !== null && praVerifiedFor(earlyProductionReadinessRecord, earlyPublishedPlan);
+    let earlyPraIdentityVerified = earlyPublishedPlan !== null && praVerifiedFor(earlyProductionReadinessRecord, earlyPublishedPlan, { shortPath: !outputBaseClaimInUse });
     let outputBaseClaimW0Readiness = null;
     let distContentReproofFailed = false;
     const papDistContentProofTokens = readDistContentProofStamps(ionifyDir);
@@ -19501,7 +22325,7 @@ async function runBuildCommandBody(options = {}) {
         earlyPublishedPlan,
         ionifyDir,
         workspace.workspaceRoot,
-        import_path48.default.join(ionifyDir, "cas"),
+        import_path54.default.join(ionifyDir, "cas"),
         configHash,
         readRecordedCssPublication(earlyProductionReadinessRecord)
       );
@@ -19529,7 +22353,7 @@ async function runBuildCommandBody(options = {}) {
           earlyPublishedPlan,
           ionifyDir,
           workspace.workspaceRoot,
-          import_path48.default.join(ionifyDir, "cas"),
+          import_path54.default.join(ionifyDir, "cas"),
           configHash,
           readRecordedCssPublication(earlyProductionReadinessRecord)
         );
@@ -19598,33 +22422,32 @@ async function runBuildCommandBody(options = {}) {
         logBuildProfileDuration("manifestAssetsStats", 0);
         const outputHashHints2 = collectOutputHashHints(materializedReadiness.stats);
         const distProof = earlyProductionReadinessRecord.proofs.dist;
+        const w0RoutingManifestBytes = import_fs51.default.readFileSync(import_path54.default.join(earlyAbsOutDir, ROUTING_MANIFEST_FILE));
+        const w0Deferral = reuseDeferral(materializedReadiness.stats, { ionifyDir, projectRoot: rootDir, outDirAbs: earlyAbsOutDir });
         const publicAdmission2 = admitPublicOutputs({
           publicDirAbs,
           outDirAbs: earlyAbsOutDir,
           evidence: earlyProductionReadinessRecord,
-          canonicalManifestBytes: import_fs46.default.readFileSync(import_path48.default.join(earlyAbsOutDir, ROUTING_MANIFEST_FILE)),
+          canonicalManifestBytes: w0RoutingManifestBytes,
           federation: !!config?.federation,
           previousView: earlyProductionReadinessRecord.proofs.publicAssets.assets,
           previousConflicts: earlyProductionReadinessRecord.proofs.publicAssets.conflicts,
           previousReserved: earlyProductionReadinessRecord.proofs.publicAssets.reserved ?? [],
-          deferRemoval: retainedOutputPaths(materializedReadiness.stats)
+          deferRemoval: w0Deferral
         });
         logBuildProfileDuration("publicAssetObservation", publicAdmission2.elapsedMs);
-        let w0BuildStatsHash = distProof.buildStatsHash ?? "";
-        if (publicAdmission2.publicViewChanged) {
-          const statsWriteStart2 = Date.now();
-          w0BuildStatsHash = await writeBuildStatsWithPublicAssets(
-            earlyAbsOutDir,
-            materializedReadiness.stats,
-            publicAdmission2.publicAssets.assets
-          );
-          logBuildProfileDuration("publicAssetReadiness", publicAdmission2.elapsedMs);
-          logBuildProfile("writeBuildStats", statsWriteStart2);
-          logInfo("[PAO] Public assets changed; JS/CSS outputs reused, public outputs and build.stats.json updated");
-        } else {
-          logBuildProfileDuration("publicAssetReadiness", 0);
-          logBuildProfileDuration("writeBuildStats", 0);
-        }
+        const w0Retention = await reconcileReusedOutputs({
+          ionifyDir,
+          projectRoot: rootDir,
+          outDirAbs: earlyAbsOutDir,
+          stats: materializedReadiness.stats,
+          publicAdmission: publicAdmission2,
+          deferral: w0Deferral,
+          lease: outputLease,
+          compressionEnabled: precompressionEnabled(config),
+          recordedStatsHash: distProof.buildStatsHash ?? ""
+        });
+        const w0BuildStatsHash = w0Retention.buildStatsHash;
         if (distProof.manifestHash) outputHashHints2.set(ROUTING_MANIFEST_FILE, distProof.manifestHash);
         if (publicAdmission2.compatibilityManifestHash) {
           outputHashHints2.set(COMPATIBILITY_ROUTING_MANIFEST_FILE, publicAdmission2.compatibilityManifestHash);
@@ -19636,24 +22459,26 @@ async function runBuildCommandBody(options = {}) {
           outputHashHints2.set(toPosixPath2(asset.file), asset.hash);
         }
         const coreBuildElapsed2 = Date.now() - buildStart;
-        logInfo(`Build plan generated \u2192 ${import_path48.default.join(earlyAbsOutDir, ROUTING_MANIFEST_FILE)}`);
+        logInfo(`Build plan generated \u2192 ${import_path54.default.join(earlyAbsOutDir, ROUTING_MANIFEST_FILE)}`);
         logInfo(`Entries: ${earlyPublishedPlan.entries.length}, Chunks: ${earlyPublishedPlan.chunks.length}`);
         logInfo(`Modules in plan: ${totalPlannedModules2}`);
         logInfo(`CAS hits: PRA verified \u2022 transforms needed: 0`);
         logInfo(`Build complete in ${coreBuildElapsed2}ms`);
-        logInfo(`[Build] Time-to-deploy-ready: ${coreBuildElapsed2}ms`);
-        logBuildProfileDuration("timeToDeployReady", coreBuildElapsed2);
         logDefineSitesProfile();
         const compression2 = await runPostBuildCompression({
           config,
           absOutDir: earlyAbsOutDir,
-          casRoot: import_path48.default.join(ionifyDir, "cas"),
+          casRoot: import_path54.default.join(ionifyDir, "cas"),
           outputHashHints: outputHashHints2,
           publicClaims: publicAdmission2.publicClaims,
           previousCompressionManifestHash: earlyProductionReadinessRecord?.proofs.compression?.manifestHash ?? null,
+          currentOutputs: routingNamedOutputs(w0RoutingManifestBytes),
+          isRetained: w0Retention.isRetained,
           buildStart
         });
         const praEmitStart2 = Date.now();
+        let writtenReadiness2 = null;
+        let readinessNotWritten2 = null;
         try {
           const readinessRecord = createProductionReadinessRecord({
             configHash,
@@ -19678,7 +22503,9 @@ async function runBuildCommandBody(options = {}) {
             cssPublication: readRecordedCssPublication(earlyProductionReadinessRecord),
             // W-d: this branch is reached only after praVerifiedFor held for this plan object (the
             // identity proof above), and the steps between only read the plan.
-            planProvenByReadinessProof: true
+            planProvenByReadinessProof: true,
+            // L2-1A: the proof's publication binds first (same object, same hash); these records only by equal hash.
+            planPublicationEvidence: [earlyProductionReadinessRecord, recordOnDisk]
           });
           logBuildProfileText(
             "praEmitWrite",
@@ -19689,12 +22516,16 @@ async function runBuildCommandBody(options = {}) {
               outputBaseClaimW0Readiness ? recordOnDisk : earlyProductionReadinessRecord
             )
           );
+          writtenReadiness2 = readinessRecord;
           clearDistContentProofStamps(ionifyDir, papDistContentProofTokens);
         } catch (err) {
+          readinessNotWritten2 = err;
           logWarn(`[PRA] Skipped deploy-ready.v1 emit: ${err instanceof Error ? err.message : String(err)}`);
         }
         logBuildProfile("praEmit", praEmitStart2);
+        reportDeployReadiness(coreBuildElapsed2, writtenReadiness2, readinessNotWritten2, compression2.keptSidecars);
         logBuildProfileValue("praPlanHashComputations", takeProductionPlanHashComputations());
+        logBuildProfileValue("praPlanPublicationShortPaths", takeProductionPlanPublicationShortPaths());
         const slimmingSaved2 = computeBuildSlimmingSavedPercent(depsRoot, depsHash);
         const vendorPacksSaved2 = computeBuildVendorPackRequestsSavedPercent(depsRoot, depsHash);
         logInfo(`Slimming saved: ${typeof slimmingSaved2 === "number" ? `${slimmingSaved2}%` : "0%"}`);
@@ -19745,7 +22576,7 @@ async function runBuildCommandBody(options = {}) {
           cssStaleIds: earlySourceFreshnessAudit?.cssStaleIds ?? [],
           cssSourceHashes: earlySourceFreshnessAudit?.cssSourceHashes ?? {},
           publishedCss: readRecordedCssPublication(earlyProductionReadinessRecord),
-          casRoot: import_path48.default.join(ionifyDir, "cas"),
+          casRoot: import_path54.default.join(ionifyDir, "cas"),
           configHash,
           rootDir,
           workspaceRoot: workspace.workspaceRoot,
@@ -19823,8 +22654,8 @@ async function runBuildCommandBody(options = {}) {
         /* @__PURE__ */ new Set([...entries ?? [], ...collectFederationExposeEntryPaths(config, rootDir)])
       );
       const coldEntryAbs = coldEntrySet.map(
-        (e) => import_path48.default.isAbsolute(e) ? e : e.startsWith(WS_MODULE_PREFIX) ? fromWsModuleId(e, coldWsRoot) : import_path48.default.resolve(rootDir, e)
-      ).filter((p) => typeof p === "string" && p.length > 0 && import_fs46.default.existsSync(p));
+        (e) => import_path54.default.isAbsolute(e) ? e : e.startsWith(WS_MODULE_PREFIX) ? fromWsModuleId(e, coldWsRoot) : import_path54.default.resolve(rootDir, e)
+      ).filter((p) => typeof p === "string" && p.length > 0 && import_fs51.default.existsSync(p));
       if (coldEntryAbs.length > 0) {
         const coldStart = Date.now();
         coldDerivation = runCanonicalColdDerivation({
@@ -19862,10 +22693,10 @@ async function runBuildCommandBody(options = {}) {
       const packsStart = Date.now();
       const vendorExclude = resolveAutoVendorEntryFsPaths(rootDir, config);
       if (vendorExclude !== null && vendorExclude.size > 1 && native?.optimizeDepsParallelSplit) {
-        const sentinelPath = import_path48.default.join(depsRoot, ".verified");
+        const sentinelPath = import_path54.default.join(depsRoot, ".verified");
         let depsSnapshotAlreadyFresh = false;
         let skipGlobalRestore = false;
-        if (import_fs46.default.existsSync(sentinelPath)) {
+        if (import_fs51.default.existsSync(sentinelPath)) {
           const freshness = await checkVerifiedDepsSnapshotFreshness({
             rootDir,
             depsRoot,
@@ -19881,7 +22712,7 @@ async function runBuildCommandBody(options = {}) {
             depsSnapshotAlreadyFresh = true;
           } else {
             try {
-              import_fs46.default.unlinkSync(sentinelPath);
+              import_fs51.default.unlinkSync(sentinelPath);
             } catch {
             }
             skipGlobalRestore = true;
@@ -19932,7 +22763,7 @@ async function runBuildCommandBody(options = {}) {
           let splitAdmitted = false;
           try {
             if (batchEntryPaths.size > 0 || vendorExclude.size > 0) {
-              import_fs46.default.mkdirSync(depsRoot, { recursive: true });
+              import_fs51.default.mkdirSync(depsRoot, { recursive: true });
               const dplDemand = await scanDplUsageDemand({
                 rootDir,
                 depsRoot,
@@ -20077,7 +22908,7 @@ async function runBuildCommandBody(options = {}) {
     if (coldDerivation && !options.depsOnly && !skipDepsAuthorityForCanonicalPlan && native?.graphRecordBatch) {
       const phaseCStart = Date.now();
       const phaseCGraphReady = ensureNativeGraph(
-        import_path48.default.join(ionifyDir, "graph.db"),
+        import_path54.default.join(ionifyDir, "graph.db"),
         computeGraphVersion(rawVersionInputs),
         { retryMs: 1500, retryIntervalMs: 50 }
       );
@@ -20144,6 +22975,33 @@ async function runBuildCommandBody(options = {}) {
     logInfo(
       `[Build] Plan ready: entries=${plan.entries.length}, chunks=${plan.chunks.length}, modules=${totalPlannedModules}`
     );
+    const planSourceCheckStart = performance.now();
+    const planSourceCheck = assertPlanSourcesCompilable(
+      (function* () {
+        for (const chunk of plan.chunks) yield* chunk.modules;
+      })(),
+      (id) => id.startsWith(WS_MODULE_PREFIX) ? id.slice(WS_MODULE_PREFIX.length) : id,
+      {
+        devLoaderAccepts: (filePath) => declaredStaticLoaders(config).some((loader) => loaderAcceptsFile(loader, filePath))
+      }
+    );
+    logBuildProfileText(
+      "planSourceCheck",
+      `modules:${planSourceCheck.modules},assets:${planSourceCheck.assets},ms:${(performance.now() - planSourceCheckStart).toFixed(3)}`
+    );
+    const planProviderCheckStart = performance.now();
+    const planProviderCheck = assertPlanImportsNoLocalRuntimeGlobalProvider(
+      (function* () {
+        for (const chunk of plan.chunks) yield* chunk.modules;
+      })(),
+      { rootDir, workspaceRoot: workspace.workspaceRoot }
+    );
+    if (planProviderCheck.providers > 0) {
+      logBuildProfileText(
+        "planProviderCheck",
+        `providers:${planProviderCheck.providers},modules:${planProviderCheck.modules},ms:${(performance.now() - planProviderCheckStart).toFixed(3)}`
+      );
+    }
     const readinessRecordReadStart = Date.now();
     const productionReadinessRecord = outputBaseClaimInUse ? recordOnDisk : earlyProductionReadinessRecord;
     logBuildProfile("productionReadinessRecordRead", readinessRecordReadStart);
@@ -20180,9 +23038,9 @@ async function runBuildCommandBody(options = {}) {
           const existingNode = fsPath ? federationGraph.getNode(fsPath) : void 0;
           let nextStaticDeps = existingNode?.deps ?? mod.deps ?? [];
           let nextDynamicDeps = existingNode?.dynamicDeps ?? mod.dynamicDeps ?? [];
-          if (fsPath && import_path48.default.isAbsolute(fsPath) && import_fs46.default.existsSync(fsPath)) {
+          if (fsPath && import_path54.default.isAbsolute(fsPath) && import_fs51.default.existsSync(fsPath)) {
             try {
-              const code = import_fs46.default.readFileSync(fsPath, "utf8");
+              const code = import_fs51.default.readFileSync(fsPath, "utf8");
               const specs = native?.parseModuleIr ? (native.parseModuleIr(fsPath, code)?.dependencies ?? []).map((dep) => dep.specifier) : extractImports(code, fsPath);
               const { localDeps, externalDeps } = classifyImportSpecifiersForGraph(
                 specs,
@@ -20202,7 +23060,7 @@ async function runBuildCommandBody(options = {}) {
           if (JSON.stringify(deps) === JSON.stringify(nextStaticDeps) && JSON.stringify(dynamicDeps) === JSON.stringify(nextDynamicDeps)) {
             continue;
           }
-          if (fsPath && import_path48.default.isAbsolute(fsPath)) {
+          if (fsPath && import_path54.default.isAbsolute(fsPath)) {
             federationGraph.recordFile(fsPath, mod.hash ?? existingNode?.hash ?? getCacheKey(mod.id), deps, dynamicDeps, mod.kind);
           } else {
             federationGraph.recordNodeById(mod.id, mod.hash ?? null, deps, dynamicDeps, mod.kind);
@@ -20212,7 +23070,7 @@ async function runBuildCommandBody(options = {}) {
     }
     let readinessPlanForIdentity = null;
     if (!verifiedPraForPublishedPlan && !skipDepsAuthorityForCanonicalPlan) {
-      const casRoot2 = import_path48.default.join(ionifyDir, "cas");
+      const casRoot2 = import_path54.default.join(ionifyDir, "cas");
       const canonicalDeps = await prepareCanonicalProductionDependencyPlan({
         plan,
         rootDir,
@@ -20255,10 +23113,10 @@ async function runBuildCommandBody(options = {}) {
         if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
           fsPath = fromWsModuleId(mod.id, workspace.workspaceRoot);
         }
-        if (!fsPath && typeof mod.id === "string" && import_path48.default.isAbsolute(mod.id)) {
+        if (!fsPath && typeof mod.id === "string" && import_path54.default.isAbsolute(mod.id)) {
           fsPath = mod.id;
         }
-        if (!fsPath || !import_path48.default.isAbsolute(fsPath)) continue;
+        if (!fsPath || !import_path54.default.isAbsolute(fsPath)) continue;
         mod.fsPath = fsPath;
         const existing = moduleMetaById.get(mod.id);
         if (!existing) {
@@ -20284,7 +23142,7 @@ async function runBuildCommandBody(options = {}) {
     const cssDemandGraphRegisterStart = Date.now();
     registerCssDemandStylesheets(
       rootDir,
-      Array.from(moduleMetaById.values()).filter((meta) => meta.kind === "css" && !meta.fsPath.includes(`${import_path48.default.sep}.ionify${import_path48.default.sep}`)).map((meta) => meta.fsPath)
+      Array.from(moduleMetaById.values()).filter((meta) => meta.kind === "css" && !meta.fsPath.includes(`${import_path54.default.sep}.ionify${import_path54.default.sep}`)).map((meta) => meta.fsPath)
     );
     if (skipDepsAuthorityForSourceOnlyEdit) takeCssDemandContentProofCounters();
     const compactCssDemandGraphContent = skipDepsAuthorityForSourceOnlyEdit ? refreshCssDemandGraphContentStamp(
@@ -20322,7 +23180,7 @@ async function runBuildCommandBody(options = {}) {
       const cssFactsForStamp = Array.from(moduleMetaById.values()).filter((meta) => meta.kind === "css").map((meta) => {
         if (!meta.hash) return null;
         const cssMeta = readJsonFile5(
-          import_path48.default.join(getCasArtifactPath(casRoot, configHash, meta.hash), "meta.json")
+          import_path54.default.join(getCasArtifactPath(casRoot, configHash, meta.hash), "meta.json")
         );
         if (!cssMeta || cssMeta.version !== CSS_CAS_META_VERSION || cssMeta.baseHash !== meta.hash || !cssMeta.tailwindGraphContent) {
           return null;
@@ -20364,11 +23222,14 @@ async function runBuildCommandBody(options = {}) {
       );
     }
     const moduleOutputs = /* @__PURE__ */ new Map();
+    const reusedCssArtifacts = [];
+    let declaredPostcssConfigMemo;
+    const declaredPostcssConfig = () => declaredPostcssConfigMemo === void 0 ? declaredPostcssConfigMemo = postcssConfigDiscovery(rootDir).selected : declaredPostcssConfigMemo;
     const modulesInPlan = moduleMetaById.size;
     const transformCasProfile = createTransformCasProfile();
     let casHits = 0;
     const sourceOnlyChangedPaths = new Set(
-      (skipDepsAuthorityForSourceOnlyEdit ? sourceOnlyMutationProof.changedPaths : []).map((filePath) => import_path48.default.resolve(filePath))
+      (skipDepsAuthorityForSourceOnlyEdit ? sourceOnlyMutationProof.changedPaths : []).map((filePath) => import_path54.default.resolve(filePath))
     );
     const cssOnlySeedIds = new Set(cssOnlyMutation?.cssStaleIds ?? []);
     const sourceOnlyIncrementalEmission = skipDepsAuthorityForSourceOnlyEdit && (sourceOnlyChangedPaths.size > 0 || cssOnlySeedIds.size > 0) && sourceMutationOutputBase !== null && sourceMutationPlannerChunkIds !== null && sourceOnlyCanonicalPlan !== null && !config?.federation && typeof native?.plannerPublishPublicationContext === "function" && typeof native?.plannerIncrementalPublicationModules === "function";
@@ -20381,13 +23242,13 @@ async function runBuildCommandBody(options = {}) {
     };
     const cssDependsOnSourceOnlyChange = (meta) => {
       if (meta.kind !== "css" || !meta.hash) return false;
-      const cssMeta = readJsonFile5(import_path48.default.join(getCasArtifactPath(casRoot, configHash, meta.hash), "meta.json"));
+      const cssMeta = readJsonFile5(import_path54.default.join(getCasArtifactPath(casRoot, configHash, meta.hash), "meta.json"));
       if (!cssMeta || !Array.isArray(cssMeta.deps)) return true;
-      return cssMeta.deps.some((dep) => typeof dep === "string" && sourceOnlyChangedPaths.has(import_path48.default.resolve(dep)));
+      return cssMeta.deps.some((dep) => typeof dep === "string" && sourceOnlyChangedPaths.has(import_path54.default.resolve(dep)));
     };
     const incrementalHydrationSeedIds = sourceOnlyIncrementalEmission ? new Set(
       Array.from(moduleMetaById.entries()).filter(([id, meta]) => {
-        if (sourceOnlyChangedPaths.has(import_path48.default.resolve(meta.fsPath))) return true;
+        if (sourceOnlyChangedPaths.has(import_path54.default.resolve(meta.fsPath))) return true;
         if (meta.kind === "css" && cssOnlySeedIds.has(id)) return true;
         if (meta.kind !== "css") return false;
         return cssDemandGraphContent?.changed === true || cssDependsOnSourceOnlyChange(meta);
@@ -20395,10 +23256,10 @@ async function runBuildCommandBody(options = {}) {
     ) : null;
     if (!skipDepsAuthorityForSourceOnlyEdit) {
       const freshnessStart = Date.now();
-      const freshnessCacheFile = import_path48.default.join(ionifyDir, "source-freshness.v1.json");
+      const freshnessCacheFile = import_path54.default.join(ionifyDir, "source-freshness.v1.json");
       let freshnessCache = {};
       try {
-        const parsed = JSON.parse(import_fs46.default.readFileSync(freshnessCacheFile, "utf8"));
+        const parsed = JSON.parse(import_fs51.default.readFileSync(freshnessCacheFile, "utf8"));
         if (parsed && typeof parsed === "object") {
           freshnessCache = parsed;
         }
@@ -20412,11 +23273,11 @@ async function runBuildCommandBody(options = {}) {
         if (meta.kind !== "js" && meta.kind !== "css") continue;
         if (!isSourceFreshnessScoped(fp, meta.kind)) continue;
         try {
-          const st = import_fs46.default.statSync(fp);
+          const st = import_fs51.default.statSync(fp);
           const cacheKey = `${id}
 ${fp}`;
-          const cached = freshnessCache[cacheKey];
-          const diskHash = cached && cached.fsPath === fp && cached.dev === st.dev && cached.ino === st.ino && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.size === st.size && typeof cached.hash === "string" && cached.hash.length > 0 ? cached.hash : getCacheKey(import_fs46.default.readFileSync(fp));
+          const cached2 = freshnessCache[cacheKey];
+          const diskHash = cached2 && cached2.fsPath === fp && cached2.dev === st.dev && cached2.ino === st.ino && cached2.mtimeMs === st.mtimeMs && cached2.ctimeMs === st.ctimeMs && cached2.size === st.size && typeof cached2.hash === "string" && cached2.hash.length > 0 ? cached2.hash : getCacheKey(import_fs51.default.readFileSync(fp));
           nextFreshnessCache[cacheKey] = {
             fsPath: fp,
             dev: st.dev,
@@ -20451,15 +23312,15 @@ ${fp}`;
           if (!fp && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
             fp = fromWsModuleId(mod.id, workspace.workspaceRoot);
           }
-          if (!fp || !import_path48.default.isAbsolute(fp)) continue;
+          if (!fp || !import_path54.default.isAbsolute(fp)) continue;
           if (!isSourceFreshnessScoped(fp, mod.kind)) continue;
           const cacheKey = `${mod.id}
 ${fp}`;
           if (nextFreshnessCache[cacheKey]) continue;
           try {
-            const st = import_fs46.default.statSync(fp);
-            const cached = freshnessCache[cacheKey];
-            const diskHash = cached && cached.fsPath === fp && cached.dev === st.dev && cached.ino === st.ino && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.size === st.size && typeof cached.hash === "string" && cached.hash.length > 0 ? cached.hash : getCacheKey(import_fs46.default.readFileSync(fp));
+            const st = import_fs51.default.statSync(fp);
+            const cached2 = freshnessCache[cacheKey];
+            const diskHash = cached2 && cached2.fsPath === fp && cached2.dev === st.dev && cached2.ino === st.ino && cached2.mtimeMs === st.mtimeMs && cached2.ctimeMs === st.ctimeMs && cached2.size === st.size && typeof cached2.hash === "string" && cached2.hash.length > 0 ? cached2.hash : getCacheKey(import_fs51.default.readFileSync(fp));
             nextFreshnessCache[cacheKey] = { fsPath: fp, dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, hash: diskHash };
           } catch {
           }
@@ -20469,11 +23330,11 @@ ${fp}`;
         logInfo(`[Build] ${staleCount} source module(s) changed since last graph update \u2014 CAS keys refreshed`);
       }
       try {
-        import_fs46.default.mkdirSync(ionifyDir, { recursive: true });
+        import_fs51.default.mkdirSync(ionifyDir, { recursive: true });
         const tmpFreshness = `${freshnessCacheFile}.${process.pid}.${Date.now()}.tmp`;
-        import_fs46.default.writeFileSync(tmpFreshness, `${JSON.stringify(nextFreshnessCache)}
+        import_fs51.default.writeFileSync(tmpFreshness, `${JSON.stringify(nextFreshnessCache)}
 `, "utf8");
-        import_fs46.default.renameSync(tmpFreshness, freshnessCacheFile);
+        import_fs51.default.renameSync(tmpFreshness, freshnessCacheFile);
       } catch {
       }
       logBuildProfile("freshnessScan", freshnessStart);
@@ -20498,33 +23359,32 @@ ${fp}`;
       logBuildProfileDuration("manifestAssetsStats", 0);
       const outputHashHints2 = collectOutputHashHints(verifiedPraOutputReuse.stats);
       const distProof = productionReadinessRecord.proofs.dist;
+      const reuseRoutingManifestBytes = import_fs51.default.readFileSync(import_path54.default.join(absOutDir, ROUTING_MANIFEST_FILE));
+      const reuseDeferralState = reuseDeferral(verifiedPraOutputReuse.stats, { ionifyDir, projectRoot: rootDir, outDirAbs: absOutDir });
       const publicAdmission2 = admitPublicOutputs({
         publicDirAbs,
         outDirAbs: absOutDir,
         evidence: productionReadinessRecord,
-        canonicalManifestBytes: import_fs46.default.readFileSync(import_path48.default.join(absOutDir, ROUTING_MANIFEST_FILE)),
+        canonicalManifestBytes: reuseRoutingManifestBytes,
         federation: !!config?.federation,
         previousView: Array.isArray(verifiedPraOutputReuse.stats.publicAssets) ? verifiedPraOutputReuse.stats.publicAssets : [],
         previousConflicts: productionReadinessRecord.proofs.publicAssets.conflicts,
         previousReserved: productionReadinessRecord.proofs.publicAssets.reserved ?? [],
-        deferRemoval: retainedOutputPaths(verifiedPraOutputReuse.stats)
+        deferRemoval: reuseDeferralState
       });
       logBuildProfileDuration("publicAssetObservation", publicAdmission2.elapsedMs);
-      let reuseBuildStatsHash = distProof.buildStatsHash ?? "";
-      if (publicAdmission2.publicViewChanged) {
-        const statsWriteStart2 = Date.now();
-        reuseBuildStatsHash = await writeBuildStatsWithPublicAssets(
-          absOutDir,
-          verifiedPraOutputReuse.stats,
-          publicAdmission2.publicAssets.assets
-        );
-        logBuildProfileDuration("publicAssetReadiness", publicAdmission2.elapsedMs);
-        logBuildProfile("writeBuildStats", statsWriteStart2);
-        logInfo("[PAO] Public assets changed; JS/CSS outputs reused, public outputs and build.stats.json updated");
-      } else {
-        logBuildProfileDuration("publicAssetReadiness", 0);
-        logBuildProfileDuration("writeBuildStats", 0);
-      }
+      const reuseRetention = await reconcileReusedOutputs({
+        ionifyDir,
+        projectRoot: rootDir,
+        outDirAbs: absOutDir,
+        stats: verifiedPraOutputReuse.stats,
+        publicAdmission: publicAdmission2,
+        deferral: reuseDeferralState,
+        lease: outputLease,
+        compressionEnabled: precompressionEnabled(config),
+        recordedStatsHash: distProof.buildStatsHash ?? ""
+      });
+      const reuseBuildStatsHash = reuseRetention.buildStatsHash;
       if (distProof.manifestHash) outputHashHints2.set(ROUTING_MANIFEST_FILE, distProof.manifestHash);
       if (publicAdmission2.compatibilityManifestHash) {
         outputHashHints2.set(COMPATIBILITY_ROUTING_MANIFEST_FILE, publicAdmission2.compatibilityManifestHash);
@@ -20536,13 +23396,11 @@ ${fp}`;
         outputHashHints2.set(toPosixPath2(asset.file), asset.hash);
       }
       const coreBuildElapsed2 = Date.now() - buildStart;
-      logInfo(`Build plan generated \u2192 ${import_path48.default.join(absOutDir, ROUTING_MANIFEST_FILE)}`);
+      logInfo(`Build plan generated \u2192 ${import_path54.default.join(absOutDir, ROUTING_MANIFEST_FILE)}`);
       logInfo(`Entries: ${plan.entries.length}, Chunks: ${plan.chunks.length}`);
       logInfo(`Modules in plan: ${modulesInPlan}`);
       logInfo(`CAS hits: PRA verified \u2022 transforms needed: 0`);
       logInfo(`Build complete in ${coreBuildElapsed2}ms`);
-      logInfo(`[Build] Time-to-deploy-ready: ${coreBuildElapsed2}ms`);
-      logBuildProfileDuration("timeToDeployReady", coreBuildElapsed2);
       logDefineSitesProfile();
       const compression2 = await runPostBuildCompression({
         config,
@@ -20551,9 +23409,13 @@ ${fp}`;
         outputHashHints: outputHashHints2,
         publicClaims: publicAdmission2.publicClaims,
         previousCompressionManifestHash: productionReadinessRecord?.proofs.compression?.manifestHash ?? null,
+        currentOutputs: routingNamedOutputs(reuseRoutingManifestBytes),
+        isRetained: reuseRetention.isRetained,
         buildStart
       });
       const praEmitStart2 = Date.now();
+      let writtenReadiness2 = null;
+      let readinessNotWritten2 = null;
       try {
         const readinessRecord = createProductionReadinessRecord({
           configHash,
@@ -20575,14 +23437,19 @@ ${fp}`;
           depsOptimizerOutputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION2,
           emissionInputsHash: productionEmissionInputsHash,
           // D5: reused output; the audit re-proved this exact binding.
-          cssPublication: readRecordedCssPublication(productionReadinessRecord)
+          cssPublication: readRecordedCssPublication(productionReadinessRecord),
+          // L2-1A: carried only for the same plan hash (this build recommitted no plan).
+          planPublicationEvidence: [productionReadinessRecord, recordOnDisk]
         });
         writeProductionReadinessRecord(ionifyDir, readinessRecord);
+        writtenReadiness2 = readinessRecord;
         clearDistContentProofStamps(ionifyDir, papDistContentProofTokens);
       } catch (err) {
+        readinessNotWritten2 = err;
         logWarn(`[PRA] Skipped deploy-ready.v1 emit: ${err instanceof Error ? err.message : String(err)}`);
       }
       logBuildProfile("praEmit", praEmitStart2);
+      reportDeployReadiness(coreBuildElapsed2, writtenReadiness2, readinessNotWritten2, compression2.keptSidecars);
       const slimmingSaved2 = computeBuildSlimmingSavedPercent(depsRoot, depsHash);
       const vendorPacksSaved2 = computeBuildVendorPackRequestsSavedPercent(depsRoot, depsHash);
       logInfo(`Slimming saved: ${typeof slimmingSaved2 === "number" ? `${slimmingSaved2}%` : "0%"}`);
@@ -20633,7 +23500,7 @@ ${fp}`;
         const baseDir = getCasArtifactPath(casRoot, configHash, baseLoc(baseHash));
         if (!admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHash), hydrationReads).admissible) return null;
         try {
-          code = readStageText(hydrationReads, import_path48.default.join(baseDir, "transformed.js"));
+          code = readStageText(hydrationReads, import_path54.default.join(baseDir, "transformed.js"));
         } catch {
           return null;
         }
@@ -20660,7 +23527,7 @@ ${fp}`;
           const meta = moduleMetaById.get(id);
           if (meta.kind === "css" || !meta.hash) continue;
           hashOnly.push(
-            meta.proofKind === "DplContentHash" ? import_path48.default.join(getCasArtifactPath(casRoot, configHash, meta.hash), "transformed.js") : import_path48.default.join(getCasArtifactPath(casRoot, configHash, baseLoc(meta.hash)), "transformed.js.map")
+            meta.proofKind === "DplContentHash" ? import_path54.default.join(getCasArtifactPath(casRoot, configHash, meta.hash), "transformed.js") : import_path54.default.join(getCasArtifactPath(casRoot, configHash, baseLoc(meta.hash)), "transformed.js.map")
           );
         }
         const batchHashStart = Date.now();
@@ -20672,7 +23539,7 @@ ${fp}`;
         const meta = moduleMetaById.get(id);
         if (meta.kind !== "css" && meta.hash) {
           const ah = getArtifactHash(meta.hash, meta.kind);
-          batchPaths.push(import_path48.default.join(getCasArtifactPath(casRoot, configHash, ah), "transformed.js"));
+          batchPaths.push(import_path54.default.join(getCasArtifactPath(casRoot, configHash, ah), "transformed.js"));
         }
       }
       if (batchPaths.length > 0) {
@@ -20699,7 +23566,7 @@ ${fp}`;
       let cssMetaDerivation = null;
       if (meta.kind === "css" && baseHashFromPlan) {
         const baseDir = getCasArtifactPath(casRoot, configHash, baseHashFromPlan);
-        let cssMeta = readJsonFile5(import_path48.default.join(baseDir, "meta.json"));
+        let cssMeta = readJsonFile5(import_path54.default.join(baseDir, "meta.json"));
         if (!cssMeta) {
           const restoreStart = Date.now();
           const restored = restoreCssArtifactFromGlobalCache(
@@ -20713,12 +23580,14 @@ ${fp}`;
           transformCasProfile.cssGlobalCacheRestoreMs += Date.now() - restoreStart;
           if (restored.restored) {
             transformCasProfile.cssGlobalCacheRestoreHit += 1;
-            cssMeta = readJsonFile5(import_path48.default.join(baseDir, "meta.json"));
+            cssMeta = readJsonFile5(import_path54.default.join(baseDir, "meta.json"));
           } else {
             transformCasProfile.cssGlobalCacheRestoreMiss += 1;
           }
         }
-        if (cssMeta && cssMeta.version === CSS_CAS_META_VERSION && cssMeta.baseHash === baseHashFromPlan && typeof cssMeta.pipelineHash === "string" && cssMeta.pipelineHash.length > 0 && cssDepProofIsCurrent(cssMeta.depsProof) && cssMetaAdmitsCurrentTailwindGraph(cssMeta, cssDemandGraphStamp)) {
+        if (cssMeta && cssMeta.version === CSS_CAS_META_VERSION && cssMeta.baseHash === baseHashFromPlan && typeof cssMeta.pipelineHash === "string" && cssMeta.pipelineHash.length > 0 && cssDepProofIsCurrent(cssMeta.depsProof) && cssMetaAdmitsCurrentTailwindGraph(cssMeta, cssDemandGraphStamp) && // R3: a stored compile that did not load the declared PostCSS config is not reused; its producer
+        // loads the config, then compiles or refuses.
+        !cssMetaConcealsUnloadedPostcssConfig(cssMeta, meta.fsPath, config?.css?.modules, declaredPostcssConfig)) {
           const depsAbs = Array.from(
             new Set(
               [...cssMeta.deps ?? [], ...cssMeta.urlDeps ?? []].filter(
@@ -20747,18 +23616,19 @@ ${fp}`;
         for (const ref of refs) ref.hash = artifactHashFromPlan;
       }
       const casDir = artifactHashFromPlan ? getCasArtifactPath(casRoot, configHash, artifactHashFromPlan) : null;
-      const casCssFile = casDir ? import_path48.default.join(casDir, "transformed.css") : null;
-      const casJsFile = casDir ? import_path48.default.join(casDir, "transformed.js") : null;
+      const casCssFile = casDir ? import_path54.default.join(casDir, "transformed.css") : null;
+      const casJsFile = casDir ? import_path54.default.join(casDir, "transformed.js") : null;
       if (meta.kind === "css") {
-        if (casCssFile && import_fs46.default.existsSync(casCssFile)) {
+        if (casCssFile && import_fs51.default.existsSync(casCssFile)) {
           try {
-            const css = import_fs46.default.readFileSync(casCssFile, "utf8");
+            const css = import_fs51.default.readFileSync(casCssFile, "utf8");
             moduleOutputs.set(id, { code: css, type: "css" });
+            reusedCssArtifacts.push({ css, filePath: meta.fsPath });
             casHits += 1;
             if (cssMetaDerivation && cssMetaDerivation.cssMeta.artifactHash !== artifactHashFromPlan) {
               profileJsonCasWrite(
                 transformCasProfile,
-                import_path48.default.join(cssMetaDerivation.baseDir, "meta.json"),
+                import_path54.default.join(cssMetaDerivation.baseDir, "meta.json"),
                 {
                   ...cssMetaDerivation.cssMeta,
                   artifactHash: artifactHashFromPlan,
@@ -20768,13 +23638,13 @@ ${fp}`;
                 "base"
               );
             }
-            if (cssNeedsJsWrapper && casJsFile && !import_fs46.default.existsSync(casJsFile)) {
-              const tokensFile = import_path48.default.join(casDir, "tokens.json");
+            if (cssNeedsJsWrapper && casJsFile && !import_fs51.default.existsSync(casJsFile)) {
+              const tokensFile = import_path54.default.join(casDir, "tokens.json");
               const storedTokens = readJsonFile5(tokensFile);
               if (storedTokens) {
                 try {
-                  import_fs46.default.mkdirSync(casDir, { recursive: true });
-                  import_fs46.default.writeFileSync(casJsFile, renderCssTokensModule(storedTokens), "utf8");
+                  import_fs51.default.mkdirSync(casDir, { recursive: true });
+                  import_fs51.default.writeFileSync(casJsFile, renderCssTokensModule(storedTokens), "utf8");
                 } catch {
                 }
               }
@@ -20786,21 +23656,22 @@ ${fp}`;
         if (baseHashFromPlan && casDir && casCssFile) {
           const baseCasDir = getCasArtifactPath(casRoot, configHash, baseHashFromPlan);
           if (baseCasDir !== casDir) {
-            const baseCssArtifact = import_path48.default.join(baseCasDir, "transformed.css");
-            if (import_fs46.default.existsSync(baseCssArtifact)) {
+            const baseCssArtifact = import_path54.default.join(baseCasDir, "transformed.css");
+            if (import_fs51.default.existsSync(baseCssArtifact)) {
               try {
-                const css = import_fs46.default.readFileSync(baseCssArtifact, "utf8");
-                import_fs46.default.mkdirSync(casDir, { recursive: true });
-                import_fs46.default.writeFileSync(casCssFile, css, "utf8");
+                const css = import_fs51.default.readFileSync(baseCssArtifact, "utf8");
+                import_fs51.default.mkdirSync(casDir, { recursive: true });
+                import_fs51.default.writeFileSync(casCssFile, css, "utf8");
                 moduleOutputs.set(id, { code: css, type: "css" });
+                reusedCssArtifacts.push({ css, filePath: meta.fsPath });
                 casHits += 1;
                 if (cssNeedsJsWrapper && casJsFile) {
-                  const baseTokFile = import_path48.default.join(baseCasDir, "tokens.json");
+                  const baseTokFile = import_path54.default.join(baseCasDir, "tokens.json");
                   const storedTokens = readJsonFile5(baseTokFile);
                   if (storedTokens) {
-                    import_fs46.default.writeFileSync(casJsFile, renderCssTokensModule(storedTokens), "utf8");
+                    import_fs51.default.writeFileSync(casJsFile, renderCssTokensModule(storedTokens), "utf8");
                     try {
-                      import_fs46.default.writeFileSync(import_path48.default.join(casDir, "tokens.json"), JSON.stringify(storedTokens), "utf8");
+                      import_fs51.default.writeFileSync(import_path54.default.join(casDir, "tokens.json"), JSON.stringify(storedTokens), "utf8");
                     } catch {
                     }
                   }
@@ -20816,14 +23687,14 @@ ${fp}`;
         if (proofKind === "DplContentHash") {
           if (baseHashFromPlan) {
             const dplDir = getCasArtifactPath(casRoot, configHash, baseHashFromPlan);
-            const dplFile = import_path48.default.join(dplDir, "transformed.js");
+            const dplFile = import_path54.default.join(dplDir, "transformed.js");
             const dplArtifactHash = artifactHashFromPlan ?? baseHashFromPlan;
             for (const ref of refs) ref.hash = dplArtifactHash;
-            const artFile = import_path48.default.join(
+            const artFile = import_path54.default.join(
               getCasArtifactPath(casRoot, configHash, dplArtifactHash),
               "transformed.js"
             );
-            if (import_fs46.default.existsSync(dplFile) && casTextFileMatchesHash(dplFile, baseHashFromPlan, hydrationReads)) {
+            if (import_fs51.default.existsSync(dplFile) && casTextFileMatchesHash(dplFile, baseHashFromPlan, hydrationReads)) {
               if (!ensureDplDerivedArtifactSlot({
                 sourceFile: dplFile,
                 contentHash: baseHashFromPlan,
@@ -20835,8 +23706,8 @@ ${fp}`;
               casHits += 1;
               return;
             }
-            if (import_fs46.default.existsSync(meta.fsPath)) {
-              const bytes = import_fs46.default.readFileSync(meta.fsPath, "utf8");
+            if (import_fs51.default.existsSync(meta.fsPath)) {
+              const bytes = import_fs51.default.readFileSync(meta.fsPath, "utf8");
               if (getCacheKey(bytes) === baseHashFromPlan) {
                 hydrationReads?.forget(dplFile);
                 writeTextMarkerAtomic(dplFile, bytes);
@@ -20854,8 +23725,8 @@ ${fp}`;
             }
           }
         } else if (proofKind === "TransformArtifactProof") {
-          const casFile = casDir ? import_path48.default.join(casDir, "transformed.js") : null;
-          if (casDir && casFile && baseHashFromPlan && artifactHashFromPlan && (casExistsMap.get(casFile) ?? import_fs46.default.existsSync(casFile))) {
+          const casFile = casDir ? import_path54.default.join(casDir, "transformed.js") : null;
+          if (casDir && casFile && baseHashFromPlan && artifactHashFromPlan && (casExistsMap.get(casFile) ?? import_fs51.default.existsSync(casFile))) {
             const admission = admitTransformArtifact(
               casDir,
               jsProofExpectation(baseHashFromPlan, artifactHashFromPlan),
@@ -20875,8 +23746,8 @@ ${fp}`;
       }
       if (meta.kind === "js" && baseHashFromPlan && defineHash) {
         const baseDir = getCasArtifactPath(casRoot, configHash, baseLoc(baseHashFromPlan));
-        const baseFile = import_path48.default.join(baseDir, "transformed.js");
-        const baseAdmission = import_fs46.default.existsSync(baseFile) ? admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHashFromPlan), hydrationReads) : null;
+        const baseFile = import_path54.default.join(baseDir, "transformed.js");
+        const baseAdmission = import_fs51.default.existsSync(baseFile) ? admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHashFromPlan), hydrationReads) : null;
         if (baseAdmission?.admissible) {
           try {
             const baseCode = readStageText(hydrationReads, baseFile);
@@ -20895,10 +23766,10 @@ ${fp}`;
         }
       }
       const filePath = meta.fsPath;
-      if (!import_fs46.default.existsSync(filePath)) {
+      if (!import_fs51.default.existsSync(filePath)) {
         throw new Error(`Module missing on disk: ${filePath}`);
       }
-      const code = import_fs46.default.readFileSync(filePath, "utf8");
+      const code = import_fs51.default.readFileSync(filePath, "utf8");
       const baseHash = baseHashFromPlan ?? getCacheKey(code);
       if (meta.kind === "js" && isOxcDeclarationMisread(meta.fsPath)) foldedSourceHashes.add(baseHash);
       const artifactHash = meta.kind === "css" ? artifactHashFromPlan ?? baseHash : getArtifactHash(baseHash, meta.kind);
@@ -20907,8 +23778,8 @@ ${fp}`;
       }
       if (meta.kind === "js" && defineHash) {
         const baseDir = getCasArtifactPath(casRoot, configHash, baseLoc(baseHash));
-        const baseFile = import_path48.default.join(baseDir, "transformed.js");
-        const baseAdmission = import_fs46.default.existsSync(baseFile) ? admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHash), hydrationReads) : null;
+        const baseFile = import_path54.default.join(baseDir, "transformed.js");
+        const baseAdmission = import_fs51.default.existsSync(baseFile) ? admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHash), hydrationReads) : null;
         if (baseAdmission?.admissible) {
           try {
             const baseCode = readStageText(hydrationReads, baseFile);
@@ -20929,7 +23800,7 @@ ${fp}`;
       jobs.push({
         id,
         filePath,
-        ext: import_path48.default.extname(filePath),
+        ext: import_path54.default.extname(filePath),
         code,
         kind: meta.kind,
         baseHash,
@@ -20939,12 +23810,12 @@ ${fp}`;
     };
     const changedAssetIds = /* @__PURE__ */ new Set();
     if (sourceOnlyMutationProof.ok && sourceOnlyMutationProof.changedPaths.length > 0) {
-      const changed = new Set(sourceOnlyMutationProof.changedPaths.map((filePath) => import_path48.default.resolve(filePath)));
+      const changed = new Set(sourceOnlyMutationProof.changedPaths.map((filePath) => import_path54.default.resolve(filePath)));
       for (const chunk of plan.chunks) {
         for (const mod of chunk.modules) {
           if (mod.kind !== "asset") continue;
           const fsPath = typeof mod.fsPath === "string" && mod.fsPath.length > 0 ? mod.fsPath : typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX) ? fromWsModuleId(mod.id, workspace.workspaceRoot) : null;
-          if (fsPath && changed.has(import_path48.default.resolve(fsPath))) changedAssetIds.add(mod.id);
+          if (fsPath && changed.has(import_path54.default.resolve(fsPath))) changedAssetIds.add(mod.id);
         }
       }
     }
@@ -21012,7 +23883,7 @@ ${fp}`;
     const percentHits = modulesInPlan > 0 ? Math.round(casHits * 100 / modulesInPlan) : 100;
     const cssJobs = jobs.filter((job) => job.kind === "css");
     const configuredCssWorkers = Number(process.env.IONIFY_CSS_WORKERS || "");
-    const cssWorkerCount = Number.isFinite(configuredCssWorkers) && configuredCssWorkers > 0 ? Math.max(1, Math.min(cssJobs.length || 1, Math.floor(configuredCssWorkers))) : cssJobs.length <= 3 ? 1 : Math.max(1, Math.min(cssJobs.length, Math.max(1, Math.floor(import_os6.default.cpus().length / 2))));
+    const cssWorkerCount = Number.isFinite(configuredCssWorkers) && configuredCssWorkers > 0 ? Math.max(1, Math.min(cssJobs.length || 1, Math.floor(configuredCssWorkers))) : cssJobs.length <= 3 ? 1 : Math.max(1, Math.min(cssJobs.length, Math.max(1, Math.floor(import_os7.default.cpus().length / 2))));
     const cssResultsPromise = cssJobs.length > 0 ? (async () => {
       const cssStart = Date.now();
       try {
@@ -21271,7 +24142,7 @@ ${fp}`;
           const depsAbs = profileElapsed(
             transformCasProfile,
             "artifactHashBookkeepingMs",
-            () => Array.from(new Set([...deps, ...urlDeps].map((p) => import_path48.default.resolve(p))))
+            () => Array.from(new Set([...deps, ...urlDeps].map((p) => import_path54.default.resolve(p))))
           );
           transformCasProfile.artifactHashBookkeepingCalls += 1;
           profileElapsed(
@@ -21327,9 +24198,10 @@ ${fp}`;
             artifactHash,
             artifactBytesHash,
             pipelineHash,
+            ...result.postcssConfigFile !== void 0 ? { postcssConfig: postcssConfigRecordId(rootDir, result.postcssConfigFile) } : {},
             depsStampHash,
             deps: proofDepsAbs.sort(),
-            urlDeps: Array.from(new Set(urlDeps.map((p) => import_path48.default.resolve(p)))).sort(),
+            urlDeps: Array.from(new Set(urlDeps.map((p) => import_path54.default.resolve(p)))).sort(),
             depsProof: buildCssCasDepProof(proofDepsAbs, moduleMetaById, workspace.workspaceRoot, result.dirDeps ?? null),
             configEffect: cssConfigEffectIdentity(configEffect, cssMetaTailwindCompiled(tailwindGraphContent)),
             modules: cssNeedsJsWrapper,
@@ -21354,7 +24226,7 @@ ${fp}`;
               stamp: typeof tailwindGraphContent.stamp === "string" && tailwindGraphContent.stamp.length > 0 ? tailwindGraphContent.stamp : null
             } : null
           };
-          profileJsonCasWrite(transformCasProfile, import_path48.default.join(baseDir, "meta.json"), meta, "base");
+          profileJsonCasWrite(transformCasProfile, import_path54.default.join(baseDir, "meta.json"), meta, "base");
           const artifactDir = profileElapsed(
             transformCasProfile,
             "artifactHashBookkeepingMs",
@@ -21362,12 +24234,12 @@ ${fp}`;
           );
           transformCasProfile.artifactHashBookkeepingCalls += 1;
           profileCasMkdir(transformCasProfile, artifactDir);
-          profileCasWrite(transformCasProfile, import_path48.default.join(artifactDir, "transformed.css"), result.code, "variant");
+          profileCasWrite(transformCasProfile, import_path54.default.join(artifactDir, "transformed.css"), result.code, "variant");
           if (cssNeedsJsWrapper) {
             const tokens = result.tokens && typeof result.tokens === "object" ? result.tokens : {};
             const js = renderCssTokensModule(tokens);
-            profileCasWrite(transformCasProfile, import_path48.default.join(artifactDir, "transformed.js"), js, "variant");
-            profileJsonCasWrite(transformCasProfile, import_path48.default.join(artifactDir, "tokens.json"), tokens, "variant");
+            profileCasWrite(transformCasProfile, import_path54.default.join(artifactDir, "transformed.js"), js, "variant");
+            profileJsonCasWrite(transformCasProfile, import_path54.default.join(artifactDir, "tokens.json"), tokens, "variant");
           }
           const globalWriteStart = Date.now();
           const globalFiles = writeCssArtifactToGlobalCache(
@@ -21425,7 +24297,7 @@ ${fp}`;
         const artifactHash = moduleRefsById.get(cssId)?.[0]?.hash ?? null;
         const compiled = artifactHash ? canonicalCssTokens(
           readJsonFile5(
-            import_path48.default.join(getCasArtifactPath(casRoot, configHash, artifactHash), "tokens.json")
+            import_path54.default.join(getCasArtifactPath(casRoot, configHash, artifactHash), "tokens.json")
           )
         ) : null;
         if (compiled !== publishedTokens) {
@@ -21438,7 +24310,7 @@ ${fp}`;
     const incrementalEligible = skipDepsAuthorityForSourceOnlyEdit && sourceMutationOutputBase && sourceMutationPlannerChunkIds && !config?.federation;
     let incrementalChunkIds = null;
     if (incrementalEligible && sourceMutationPlannerChunkIds && sourceOnlyCanonicalPlan && native?.plannerPublishPublicationContext) {
-      const published = native.plannerPublishPublicationContext(
+      const published2 = native.plannerPublishPublicationContext(
         // `plan` is the same canonical Planner topology after Transform/DPL
         // hydration has pinned the exact admitted bytes. Passing the earlier
         // source-only snapshot erased those pins on incremental publication.
@@ -21446,8 +24318,8 @@ ${fp}`;
         Array.from(sourceMutationPlannerChunkIds),
         cssJobs.map((job) => job.id)
       );
-      sourceMutationPublicationContext = published.handle > 0 ? published.handle : null;
-      incrementalChunkIds = Array.from(new Set(published.affectedChunkIds)).sort();
+      sourceMutationPublicationContext = published2.handle > 0 ? published2.handle : null;
+      incrementalChunkIds = Array.from(new Set(published2.affectedChunkIds)).sort();
       const hydratedOwners = Array.from(new Set(incrementalHydrationPublication?.affectedChunkIds ?? [])).sort();
       if (!incrementalHydrationPublication || hydratedOwners.length !== incrementalChunkIds.length || hydratedOwners.some((chunkId, index) => chunkId !== incrementalChunkIds[index])) {
         throw new Error(
@@ -21474,12 +24346,17 @@ ${fp}`;
     logBuildProfile("emitPreparation", emitPreparationStart);
     const emitStart = Date.now();
     logBuildProfileDuration("distReuseProbe", 0);
+    for (const reused of reusedCssArtifacts) {
+      await assertCssCompiled({ css: reused.css, filePath: reused.filePath, rootDir });
+    }
     let emittedPlan = plan;
     logInfo(`[Build] Emitting chunks via native bundler`);
     const emitPlanChunks = (incremental) => emitChunks(absOutDir, plan, moduleOutputs, {
       casRoot,
       versionHash: configHash,
       untrustedPreviousStats: distContentReproofFailed,
+      deploymentBase,
+      publicDirAbs,
       nativePublicationContext: incremental && incrementalChunkIds && sourceMutationPublicationContext ? sourceMutationPublicationContext : void 0,
       nativeOptions: {
         minifier,
@@ -21552,6 +24429,7 @@ ${fp}`;
             casRoot,
             versionHash: configHash,
             untrustedPreviousStats: distContentReproofFailed,
+            deploymentBase,
             nativeOptions: {
               minifier,
               minify: minifyEnabled,
@@ -21607,15 +24485,33 @@ ${fp}`;
         `stats:${sp.statsMs.toFixed(1)} roots:${sp.rootsMs.toFixed(1)} closure:${sp.closureMs.toFixed(1)} retainedPresence:${sp.retainedPresenceMs.toFixed(1)} carried_generations:${previousGeneration.carried.length}`
       );
     }
+    delete combinedStats[RETENTION_KEY];
     delete combinedStats[ROOTS_KEY];
     delete combinedStats[RETAINED_OUTPUTS_KEY];
     delete combinedStats[OUTPUT_REFS_KEY];
     const currentListedOutputs = listedOutputs(combinedStats);
-    const retentionPlan = planRetention({
+    const compressionEnabled = precompressionEnabled(config);
+    const retentionOpenStart = Date.now();
+    const previousSidecars = /* @__PURE__ */ new Map();
+    for (const [file, { br, gz }] of compressionManifestSidecars(
+      readAuthenticatedCompressionManifest(absOutDir, retentionEvidence?.proofs.compression?.manifestHash ?? null)
+    )) {
+      previousSidecars.set(file, { br, gz });
+    }
+    const retentionChain = openRetentionChain({
+      ionifyDir,
+      projectRoot: rootDir,
+      outDirAbs: absOutDir,
+      stats: previousGeneration?.stats ?? null,
       snapshot: previousGeneration,
-      currentListed: currentListedOutputs,
-      now: (/* @__PURE__ */ new Date()).toISOString()
+      previousSidecars,
+      previousStatsPresent: !previousGeneration && import_fs51.default.existsSync(import_path54.default.join(absOutDir, "build.stats.json")),
+      lease: outputLease,
+      compressionEnabled,
+      at: (/* @__PURE__ */ new Date()).toISOString()
     });
+    const retentionPlan = planSupersession({ chain: retentionChain, snapshot: previousGeneration, currentListed: currentListedOutputs });
+    logBuildProfile("retentionOpen", retentionOpenStart);
     const outputHashHints = collectOutputHashHints(combinedStats);
     const buildManifestStart = Date.now();
     const baseJsByChunk = new Map(
@@ -21644,20 +24540,22 @@ ${fp}`;
       plan: emittedPlan,
       artifacts,
       envValues,
-      envPrefix
+      envPrefix,
+      deploymentBase,
+      publicDirAbs
     });
     logBuildProfile("emitIndexHtml", indexHtmlStart);
     recordOutputHashHint(outputHashHints, indexHtmlInfo);
     const publicCopyStart = Date.now();
     const outputOwnershipEvidence = readOutputOwnershipEvidence(ionifyDir, workspace.workspaceRoot, rootDir);
     if (indexHtmlInfo === null) {
-      const staleIndexAbs = import_path48.default.join(absOutDir, "index.html");
+      const staleIndexAbs = import_path54.default.join(absOutDir, "index.html");
       const ownedIndexHash = outputOwnershipEvidence?.proofs.dist.indexHtmlHash ?? null;
       const ownedOutDir = outputOwnershipEvidence?.proofs.dist.outDir;
-      if (ownedIndexHash && ownedOutDir && import_path48.default.resolve(ownedOutDir) === absOutDir) {
+      if (ownedIndexHash && ownedOutDir && import_path54.default.resolve(ownedOutDir) === absOutDir) {
         try {
-          if (getCacheKey(import_fs46.default.readFileSync(staleIndexAbs)) === ownedIndexHash) {
-            import_fs46.default.unlinkSync(staleIndexAbs);
+          if (getCacheKey(import_fs51.default.readFileSync(staleIndexAbs)) === ownedIndexHash) {
+            import_fs51.default.unlinkSync(staleIndexAbs);
             const sidecars = removeOwnedSidecars(staleIndexAbs, ownedIndexHash);
             logInfo(
               `[Build][output] Removed the previous build's index.html (+${sidecars.length} sidecar(s)): this build renders none`
@@ -21667,14 +24565,15 @@ ${fp}`;
         }
       }
     }
+    const routingManifestBytes = import_fs51.default.readFileSync(import_path54.default.join(absOutDir, ROUTING_MANIFEST_FILE));
     const publicAdmission = admitPublicOutputs({
       publicDirAbs,
       outDirAbs: absOutDir,
       evidence: outputOwnershipEvidence,
-      canonicalManifestBytes: import_fs46.default.readFileSync(import_path48.default.join(absOutDir, ROUTING_MANIFEST_FILE)),
+      canonicalManifestBytes: routingManifestBytes,
       federation: !!config?.federation,
       previousView: null,
-      deferRemoval: retentionPlan.retainedPaths
+      deferRemoval: retentionPlan.deferRemoval
     });
     logBuildProfile("publicAssetReadiness", publicCopyStart);
     delete combinedStats.publicAssets;
@@ -21691,15 +24590,7 @@ ${fp}`;
     const currentOutputs = new Set(
       Object.keys(combinedStats).filter((key) => !key.startsWith("__") && key !== "publicAssets")
     );
-    try {
-      const routing = JSON.parse(import_fs46.default.readFileSync(import_path48.default.join(absOutDir, ROUTING_MANIFEST_FILE), "utf8"));
-      for (const chunk of Array.isArray(routing?.chunks) ? routing.chunks : []) {
-        for (const kind of ["js", "css", "assets"]) {
-          for (const file of chunk?.files?.[kind] ?? []) currentOutputs.add(toPosixPath2(String(file)));
-        }
-      }
-    } catch {
-    }
+    for (const rel of routingNamedOutputs(routingManifestBytes)) currentOutputs.add(rel);
     const relinquishOutcome = relinquishUnreachable({
       outDirAbs: absOutDir,
       ionifyDir,
@@ -21728,9 +24619,20 @@ ${fp}`;
         `[Build][output] Could not remove ${relinquished.failed.size} unreachable output file(s); they stay owned and are retried by the next build or \`ionify purge-outputs\`: ${[...relinquished.failed.keys()].join(", ")}`
       );
     }
+    if (retentionPlan.preserved.length) {
+      const unreadable = retentionPlan.records?.unreadable() ?? null;
+      logWarn(
+        `[Build][output] Kept ${retentionPlan.preserved.length} file(s) of the previous build that the membership index would have ` + (unreadable ? `released, because ${unreadable}` : `released: a retained generation lists them, but their markers are missing (changed outside Ionify)`) + `: ${retentionPlan.preserved.join(", ")}. Retention accounting is unreconciled; nothing is removed on its word. \`ionify purge-outputs --check --repair-index\` reconciles it.`
+      );
+    }
+    if (retentionPlan.indexGaps.size) {
+      logWarn(
+        `[Build][output] Kept ${retentionPlan.indexGaps.size} public output file(s) that a retained generation lists although the membership index has no marker for them (changed outside Ionify): ${[...retentionPlan.indexGaps].sort().join(", ")}. \`ionify purge-outputs --check --repair-index\` reconciles the index.`
+      );
+    }
     const currentRoots = {};
     const addRoot = (rel, hash) => {
-      if (hash && import_fs46.default.existsSync(import_path48.default.join(absOutDir, rel))) currentRoots[rel] = hash;
+      if (hash && import_fs51.default.existsSync(import_path54.default.join(absOutDir, rel))) currentRoots[rel] = hash;
     };
     addRoot(ROUTING_MANIFEST_FILE, buildManifestInfo?.hash);
     addRoot("manifest.assets.json", assetsManifestInfo?.hash);
@@ -21738,34 +24640,25 @@ ${fp}`;
     addRoot(COMPATIBILITY_ROUTING_MANIFEST_FILE, publicAdmission.compatibilityManifestHash);
     const containerEntry = federationManifest?.container?.entry?.replace(/^\.?\//, "");
     if (containerEntry) addRoot(containerEntry, combinedStats[containerEntry]?.hash);
-    combinedStats[ROOTS_KEY] = Object.fromEntries(Object.entries(currentRoots).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-    if (relinquished.failed.size) {
-      retentionPlan.record.unreachable = Object.fromEntries([...relinquished.failed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-    }
-    const currentPublishedPaths = /* @__PURE__ */ new Set([
-      ...currentOutputs,
-      ...Object.keys(currentRoots),
-      ...publicAdmission.publicAssets.assets.map((asset) => asset.file)
-    ]);
-    const retentionAccounting = accountRetention(retentionPlan.record, currentListedOutputs, absOutDir, currentPublishedPaths);
-    if (retentionAccounting.warn) retentionPlan.record.lastWarningBytes = retentionAccounting.bytes;
-    if (retentionPlan.record.generations.length > 0 || retentionPlan.record.unreachable) {
-      combinedStats[RETAINED_OUTPUTS_KEY] = retentionPlan.record;
-    }
-    if (retentionAccounting.generations > 0) {
-      const message = `[Build][output] Retained ${retentionAccounting.generations} previous published generation(s): ${retentionAccounting.files} file(s), ${retentionAccounting.bytes} bytes (+${retentionAccounting.sidecarBytes} bytes of sidecars); current generation ${retentionAccounting.currentBytes} bytes. They stay until proven unreachable or explicitly purged; build history in .ionify is unaffected.`;
-      const newest = [...retentionAccounting.perGeneration].sort((a, b) => a.supersededAt < b.supersededAt ? 1 : a.supersededAt > b.supersededAt ? -1 : 0).slice(0, 10);
-      const detail = `[Build][output] Retained generations (newest first): ` + newest.map((g) => `${g.gen.slice(0, 12)}${g.kind === "legacy" ? " legacy" : ""}${g.unclosable ? " whole" : ""} ${g.files} file(s)/${g.bytes} bytes`).join("; ") + (retentionAccounting.perGeneration.length > newest.length ? `; +${retentionAccounting.perGeneration.length - newest.length} older (\`ionify purge-outputs\` lists every one)` : "");
-      if (retentionAccounting.warn) {
-        logWarn(
-          `${message} Retained output storage exceeds twice the current generation or grew by more than 50 % since the last warning; review it with \`ionify purge-outputs\` (a dry run by default). Nothing is removed because of size.`
-        );
-      } else {
-        logInfo(message);
-      }
-      logInfo(detail);
-    }
     logBuildProfile("relinquishPreviousGeneration", relinquishStart);
+    const retentionCommitStart = Date.now();
+    const retentionCommit = commitSupersession({
+      chain: retentionChain,
+      plan: retentionPlan,
+      snapshot: previousGeneration,
+      outDirAbs: absOutDir,
+      currentListed: currentListedOutputs,
+      currentPublic: publicOutputs(combinedStats),
+      currentRoots,
+      deferred: publicAdmission.deferred,
+      relinquished: { candidates: retentionPlan.relinquish, outcome: relinquishOutcome },
+      previousSidecars,
+      compressionEnabled,
+      preexistedBefore: outputLease?.acquiredAtMs ?? buildStart,
+      at: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    combinedStats[RETENTION_KEY] = retentionCommit.head;
+    logBuildProfile("retentionCommit", retentionCommitStart);
     const outputRefsStart = Date.now();
     const outputRefs = recordOutputReferences({
       outDirAbs: absOutDir,
@@ -21799,18 +24692,16 @@ ${fp}`;
         logWarn(`[PRA] Skipped pre-commit record: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    await writeTextFileIfChanged2(import_path48.default.join(absOutDir, "build.stats.json"), statsJson);
+    await writeTextFileIfChanged2(import_path54.default.join(absOutDir, "build.stats.json"), statsJson);
     outputHashHints.set("build.stats.json", buildStatsHash);
     logBuildProfile("writeBuildStats", statsWriteStart);
     logBuildProfile("manifestAssetsStats", manifestStart);
     const coreBuildElapsed = Date.now() - buildStart;
-    logInfo(`Build plan generated \u2192 ${import_path48.default.join(absOutDir, ROUTING_MANIFEST_FILE)}`);
+    logInfo(`Build plan generated \u2192 ${import_path54.default.join(absOutDir, ROUTING_MANIFEST_FILE)}`);
     logInfo(`Entries: ${plan.entries.length}, Chunks: ${plan.chunks.length}`);
     logInfo(`Modules in plan: ${modulesInPlan}`);
     logInfo(`CAS hits: ${casHits} (${percentHits}%) \u2022 transforms needed: ${transformsNeeded}`);
     logInfo(`Build complete in ${coreBuildElapsed}ms`);
-    logInfo(`[Build] Time-to-deploy-ready: ${coreBuildElapsed}ms`);
-    logBuildProfileDuration("timeToDeployReady", coreBuildElapsed);
     logDefineSitesProfile();
     const compression = await runPostBuildCompression({
       config,
@@ -21820,11 +24711,15 @@ ${fp}`;
       publicClaims: publicAdmission.publicClaims,
       previousCompressionManifestHash: outputOwnershipEvidence?.proofs.compression?.manifestHash ?? null,
       noSidecarReuse: distContentReproofFailed,
+      currentOutputs,
+      isRetained: retentionObligationProbe({ ionifyDir, projectRoot: rootDir, outDirAbs: absOutDir, stats: null, chain: retentionChain }),
       buildStart
     });
+    reportRetention(retentionChain, retentionCommit);
+    let committedPlanPublication = null;
     if (publishedPlan === null || !sourceFreshnessCurrent) {
       try {
-        writeProductionBuildPlanProof(
+        committedPlanPublication = writeProductionBuildPlanProof(
           ionifyDir,
           productionPublicationIdentity,
           readinessPlanForIdentity ?? plan,
@@ -21836,6 +24731,8 @@ ${fp}`;
       }
     }
     const praEmitStart = Date.now();
+    let writtenReadiness = null;
+    let readinessNotWritten = null;
     try {
       const readinessRecord = createProductionReadinessRecord({
         configHash,
@@ -21843,11 +24740,13 @@ ${fp}`;
         projectRoot: rootDir,
         depsHash,
         plan: readinessPlanForIdentity ?? emittedPlan,
+        committedPlanPublication,
+        planPublicationEvidence: [productionReadinessRecord, recordOnDisk],
         artifacts,
         dist: {
-          manifestHash: buildManifestInfo?.hash ?? hashFileIfExists(import_path48.default.join(absOutDir, ROUTING_MANIFEST_FILE)) ?? "",
+          manifestHash: buildManifestInfo?.hash ?? hashFileIfExists(import_path54.default.join(absOutDir, ROUTING_MANIFEST_FILE)) ?? "",
           buildStatsHash,
-          assetsManifestHash: assetsManifestInfo?.hash ?? hashFileIfExists(import_path48.default.join(absOutDir, "manifest.assets.json")),
+          assetsManifestHash: assetsManifestInfo?.hash ?? hashFileIfExists(import_path54.default.join(absOutDir, "manifest.assets.json")),
           // OB-42 (A1): only an index.html this build rendered is certified; no fallback to dist bytes.
           indexHtmlHash: indexHtmlInfo?.hash ?? null,
           compatibilityManifestHash: publicAdmission.compatibilityManifestHash,
@@ -21891,15 +24790,15 @@ ${fp}`;
           return bound.binding;
         })()
       });
-      writeProductionReadinessRecord(
-        ionifyDir,
-        // t2: a build that repaired dist certifies it only after a content re-verify.
-        distContentReproofFailed ? reverifyRepairedOutputsOrFailClosed(absOutDir, readinessRecord) : readinessRecord
-      );
+      const finalRecord = distContentReproofFailed ? reverifyRepairedOutputsOrFailClosed(absOutDir, readinessRecord) : readinessRecord;
+      writeProductionReadinessRecord(ionifyDir, finalRecord);
+      writtenReadiness = finalRecord;
     } catch (err) {
+      readinessNotWritten = err;
       logWarn(`[PRA] Skipped deploy-ready.v1 emit: ${err instanceof Error ? err.message : String(err)}`);
     }
     logBuildProfile("praEmit", praEmitStart);
+    reportDeployReadiness(coreBuildElapsed, writtenReadiness, readinessNotWritten, compression.keptSidecars);
     clearDistContentProofStamps(ionifyDir, papDistContentProofTokens);
     const slimmingSaved = computeBuildSlimmingSavedPercent(depsRoot, depsHash);
     const vendorPacksSaved = computeBuildVendorPackRequestsSavedPercent(depsRoot, depsHash);
@@ -21908,21 +24807,33 @@ ${fp}`;
   } catch (err) {
     logError("ionify build failed", err);
     throw err;
+  } finally {
+    outputLease?.release();
   }
 }
 async function runPostBuildCompression(options) {
   const precompressRaw = options.config?.build?.precompress;
   const precompressConfig = precompressRaw && typeof precompressRaw === "object" && !Array.isArray(precompressRaw) ? precompressRaw : null;
-  const precompressEnabled = precompressRaw === true || precompressConfig !== null;
+  const precompressEnabled = precompressionEnabled(options.config);
   let compressionState = "missing";
   let compressionManifestHash = null;
+  const currentOutputs = /* @__PURE__ */ new Set([...options.outputHashHints.keys(), ...options.currentOutputs ?? []]);
   if (!precompressEnabled) {
-    const removed = await removeSidecarsWhenCompressionDisabled(options.absOutDir, options.publicClaims);
+    const removed = await removeSidecarsWhenCompressionDisabled(options.absOutDir, options.publicClaims, currentOutputs);
     if (removed.length) {
       logInfo(
         `[Build][compress] build.precompress is off: removed ${removed.length} sidecar(s) left by an earlier build (hosts serve a present sidecar regardless of its content): ${removed.join(", ")}`
       );
     }
+    const keptSidecars2 = reportUnownedSidecars(
+      unownedSidecarsKept(
+        options.absOutDir,
+        readAuthenticatedCompressionManifest(options.absOutDir, options.previousCompressionManifestHash),
+        currentOutputs,
+        options.publicClaims,
+        options.isRetained
+      )
+    );
     const relinquished = relinquishCompressionManifest(
       options.absOutDir,
       options.previousCompressionManifestHash,
@@ -21931,7 +24842,7 @@ async function runPostBuildCompression(options) {
     reportCompressionManifestRelinquish(relinquished, options.absOutDir);
     compressionState = relinquished === "kept-unproven" ? "missing" : "disabled";
     logInfo(`Build total in ${Date.now() - options.buildStart}ms`);
-    return { state: compressionState, manifestHash: compressionManifestHash };
+    return { state: compressionState, manifestHash: compressionManifestHash, sidecarBytes: /* @__PURE__ */ new Map(), keptSidecars: keptSidecars2 };
   }
   const thresholdRaw = precompressConfig?.thresholdBytes;
   const thresholdBytes = typeof thresholdRaw === "number" && Number.isFinite(thresholdRaw) ? Math.max(0, Math.floor(thresholdRaw)) : 1024;
@@ -21965,15 +24876,18 @@ async function runPostBuildCompression(options) {
     publicClaims: options.publicClaims,
     previousManifestHash: options.previousCompressionManifestHash,
     noSidecarReuse: options.noSidecarReuse === true,
+    currentOutputs: options.currentOutputs,
+    isRetained: options.isRetained,
     nativeCompressor
   });
+  const keptSidecars = reportUnownedSidecars({ kept: report.unownedSidecars, mismatched: report.unownedSidecarsMismatched });
   if (report.staleSidecarsRemoved.length) {
     logInfo(
       `[Build][compress] Removed ${report.staleSidecarsRemoved.length} sidecar(s) of output(s) below the ${thresholdBytes}-byte threshold (left by an earlier build; hosts serve a present sidecar regardless of its content): ${report.staleSidecarsRemoved.join(", ")}`
     );
   }
   if (emitManifest) {
-    compressionManifestHash = hashFileIfExists(import_path48.default.join(options.absOutDir, "manifest.compression.json"));
+    compressionManifestHash = hashFileIfExists(import_path54.default.join(options.absOutDir, "manifest.compression.json"));
     compressionState = compressionManifestHash ? "verified" : "missing";
   } else {
     reportCompressionManifestRelinquish(
@@ -21991,13 +24905,58 @@ async function runPostBuildCompression(options) {
     )}\u2192${formatByteDelta(report.totals.gzipBytes)})`
   );
   logInfo(`Build total in ${Date.now() - options.buildStart}ms`);
-  return { state: compressionState, manifestHash: compressionManifestHash };
+  const sidecarBytes = /* @__PURE__ */ new Map();
+  for (const entry of report.entries) {
+    const bytes = (entry.brotliBytes ?? 0) + (entry.gzipBytes ?? 0);
+    if (bytes > 0) sidecarBytes.set(entry.file, bytes);
+  }
+  return { state: compressionState, manifestHash: compressionManifestHash, sidecarBytes, keptSidecars };
+}
+function reportRetention(chain, commit) {
+  for (const note of chain.notes) logInfo(`[Build][output] Retention: ${note}`);
+  if (chain.brokenAnchor) {
+    logWarn(
+      `[Build][output] The recorded retention history of this output directory could not be proven (${chain.brokenAnchor.reason}); the previous generation was retained whole and nothing was relinquished. \`ionify purge-outputs --check\` reports the state.`
+    );
+  }
+  const head = commit.head;
+  const totals = head.totals;
+  if (head.unreconciled) {
+    logWarn(
+      `[Build][output] Retention accounting is unreconciled since ${head.unreconciled.at}: ${head.unreconciled.reason}. The recorded totals may count an obligation twice or miss one; nothing is removed on their word. \`ionify purge-outputs --check\` reports the state and \`--check --repair-index\` reconciles it.`
+    );
+  }
+  if (totals.generations === 0 && totals.files === 0) return;
+  const message = `[Build][output] Retained ${totals.generations} previous published generation(s): ${totals.files} file(s), ${totals.bytes} bytes (+${totals.sidecarBytes} bytes of sidecars) as recorded obligations (${head.unreconciled ? "unreconciled" : "unverified: this build does not re-observe or reconcile them; `ionify purge-outputs --check` does"}); current generation ${commit.currentBytes} bytes. They stay until proven unreachable or explicitly purged; build history in .ionify is unaffected.`;
+  if (commit.warn) {
+    logWarn(
+      `${message} Retained output storage exceeds twice the current generation or grew by more than 50 % since the last warning; review it with \`ionify purge-outputs\` (a dry run by default). Nothing is removed because of size.`
+    );
+  } else {
+    logInfo(message);
+  }
+  if (head.recent.length) {
+    const recent = head.recent.slice().reverse();
+    logInfo(
+      `[Build][output] Most recently retained generations (newest first): ` + recent.map((g) => `${g.gen.slice(0, 12)} ${g.files} file(s)/${g.bytes} bytes`).join("; ") + (totals.generations > recent.length ? `; +${totals.generations - recent.length} older (\`ionify purge-outputs\` lists every one)` : "")
+    );
+  }
+}
+function reportUnownedSidecars(unowned) {
+  const { kept, mismatched } = unowned;
+  if (!kept.length) return { kept: 0, mismatched: 0 };
+  const mismatchedSet = new Set(mismatched);
+  const matching = kept.filter((rel) => !mismatchedSet.has(rel));
+  logWarn(
+    `[Build][compress] Kept ${kept.length} sidecar(s) of file(s) the engine does not own (not current, not retained): no record proves their content (the previous compression manifest records sizes only), so they are not removed. They are outside this build's publication and are never reused for a current output; deploy readiness does not cover them. A host that serves a present sidecar serves it for its own path regardless of its content. ` + (mismatched.length ? `${mismatched.length} of them may deliver other bytes than their file (file missing, or file or sidecar size or age differs from the previous compression manifest); remove or replace them before deploying the whole directory: ${mismatched.join(", ")}. ` : "") + (matching.length ? `${matching.length} match the recorded sizes and age (not a content proof); remove any that no longer encodes its file: ${matching.join(", ")}` : "")
+  );
+  return { kept: kept.length, mismatched: mismatched.length };
 }
 function readProjectPackageJson3(rootDir) {
-  const pkgPath = import_path48.default.join(rootDir, "package.json");
-  if (!import_fs46.default.existsSync(pkgPath)) return null;
+  const pkgPath = import_path54.default.join(rootDir, "package.json");
+  if (!import_fs51.default.existsSync(pkgPath)) return null;
   try {
-    return JSON.parse(import_fs46.default.readFileSync(pkgPath, "utf8"));
+    return JSON.parse(import_fs51.default.readFileSync(pkgPath, "utf8"));
   } catch {
     return null;
   }
@@ -22050,7 +25009,7 @@ function vendorResolverFor(rootDir, pkgJson, vendorSpecifiers) {
   });
 }
 function isOptimizableDepEntryPath(entryPath) {
-  return OPTIMIZABLE_DEP_ENTRY_EXTS.has(import_path48.default.extname(entryPath).toLowerCase());
+  return OPTIMIZABLE_DEP_ENTRY_EXTS.has(import_path54.default.extname(entryPath).toLowerCase());
 }
 function resolveAutoVendorEntryFsPaths(rootDir, config) {
   if (!native?.resolveModule) return null;
@@ -22080,7 +25039,7 @@ async function collectDplRequestedEntryPaths(options) {
   try {
     const optimizeDeps = options.config?.optimizeDeps ?? {};
     key = JSON.stringify([
-      import_path48.default.resolve(options.rootDir),
+      import_path54.default.resolve(options.rootDir),
       optimizeDeps.exclude ?? null,
       optimizeDeps.include ?? null,
       optimizeDeps.vendor ?? null,
@@ -22157,7 +25116,7 @@ function packageNameOfEntryPath(entryPath) {
   return match ? match[1].replace(/\\/g, "/") : null;
 }
 function collectDplExactRequest(options) {
-  const key = import_path48.default.resolve(options.rootDir);
+  const key = import_path54.default.resolve(options.rootDir);
   if (dplExactRequestMemo && dplExactRequestMemo.key === key) return dplExactRequestMemo.value;
   const value = collectDplExactRequestUncached(options);
   dplExactRequestMemo = { key, value };
@@ -22169,9 +25128,9 @@ function collectDplExactRequest(options) {
 async function collectDplExactRequestUncached(options) {
   const canonical = (p) => {
     try {
-      return import_fs46.default.realpathSync.native(p);
+      return import_fs51.default.realpathSync.native(p);
     } catch {
-      return import_path48.default.resolve(p);
+      return import_path54.default.resolve(p);
     }
   };
   const requested = /* @__PURE__ */ new Set();
@@ -22223,9 +25182,9 @@ async function collectDplExactRequestUncached(options) {
 async function ensureOptimizedDeps(options) {
   const { rootDir, ionifyDir, depsHash, depsRoot, config, resolvedEntries, allowedRoots, excludeEntryPaths } = options;
   const shouldPublishGeneration = options.publishGeneration !== false;
-  const sentinelPath = import_path48.default.join(depsRoot, ".verified");
+  const sentinelPath = import_path54.default.join(depsRoot, ".verified");
   let skipGlobalRestore = false;
-  if (import_fs46.default.existsSync(sentinelPath)) {
+  if (import_fs51.default.existsSync(sentinelPath)) {
     const freshness = await checkVerifiedDepsSnapshotFreshness({
       rootDir,
       depsRoot,
@@ -22241,7 +25200,7 @@ async function ensureOptimizedDeps(options) {
       return;
     }
     try {
-      import_fs46.default.unlinkSync(sentinelPath);
+      import_fs51.default.unlinkSync(sentinelPath);
     } catch {
     }
     skipGlobalRestore = true;
@@ -22336,7 +25295,7 @@ async function ensureOptimizedDeps(options) {
       }
       return;
     }
-    import_fs46.default.mkdirSync(depsRoot, { recursive: true });
+    import_fs51.default.mkdirSync(depsRoot, { recursive: true });
     const dplDemand = await scanDplUsageDemand({
       rootDir,
       depsRoot,
@@ -22360,6 +25319,7 @@ async function ensureOptimizedDeps(options) {
         optimized = true;
       } catch (error) {
         const reason = String(error?.message ?? error);
+        noteDplRefusal(reason);
         if (reason.includes("DPL demand coverage miss") || reason.includes("DPL duplicate-instance guard")) {
           throw new Error(`[deps] ${reason}`);
         }
@@ -22384,9 +25344,13 @@ async function ensureOptimizedDeps(options) {
     if (native?.optimizeDependenciesBatch) {
       let optimized = false;
       try {
-        native.optimizeDependenciesBatch(entries, ionifyDir);
+        const results = native.optimizeDependenciesBatch(entries, ionifyDir) ?? [];
+        for (const result of results) {
+          if (result?.error) noteDplRefusal(result.error);
+        }
         optimized = true;
-      } catch {
+      } catch (error) {
+        noteDplRefusal(error);
       }
       if (optimized) {
         if (shouldPublishGeneration) {
@@ -22408,7 +25372,8 @@ async function ensureOptimizedDeps(options) {
       for (const entry of entries) {
         try {
           native.optimizeDependency(entry.entryPath, depsHash, false, true, ionifyDir);
-        } catch {
+        } catch (error) {
+          noteDplRefusal(error);
         }
       }
     }
@@ -22427,18 +25392,18 @@ async function ensureOptimizedDeps(options) {
   }
 }
 function toPosixPath2(value) {
-  return value.split(import_path48.default.sep).join("/");
+  return value.split(import_path54.default.sep).join("/");
 }
 function getGlobalDepCacheParentDir() {
   if (!GLOBAL_BUILD_FACT_STORAGE_ENABLED) return null;
-  return import_path48.default.join(import_os6.default.homedir(), ".ionify", "global", "dep-artifacts", GLOBAL_DEP_CACHE_VERSION);
+  return import_path54.default.join(import_os7.default.homedir(), ".ionify", "global", "dep-artifacts", GLOBAL_DEP_CACHE_VERSION);
 }
 function getGlobalDepCacheDir(depsHash) {
-  return import_path48.default.join(import_os6.default.homedir(), ".ionify", "global", "dep-artifacts", GLOBAL_DEP_CACHE_VERSION, depsHash);
+  return import_path54.default.join(import_os7.default.homedir(), ".ionify", "global", "dep-artifacts", GLOBAL_DEP_CACHE_VERSION, depsHash);
 }
 function getGlobalCssBaseDir(configHash, baseHash) {
-  return import_path48.default.join(
-    import_os6.default.homedir(),
+  return import_path54.default.join(
+    import_os7.default.homedir(),
     ".ionify",
     "global",
     "css-artifacts",
@@ -22449,8 +25414,8 @@ function getGlobalCssBaseDir(configHash, baseHash) {
   );
 }
 function getGlobalCssArtifactDir(configHash, artifactHash) {
-  return import_path48.default.join(
-    import_os6.default.homedir(),
+  return import_path54.default.join(
+    import_os7.default.homedir(),
     ".ionify",
     "global",
     "css-artifacts",
@@ -22463,18 +25428,18 @@ function getGlobalCssArtifactDir(configHash, artifactHash) {
 function restoreCssArtifactFromGlobalCache(configHash, baseHash, casRoot, modules, currentGraphStamp, currentConfigEffect) {
   if (!GLOBAL_BUILD_FACT_STORAGE_ENABLED) return { restored: false, artifactHash: null };
   const globalBaseDir = getGlobalCssBaseDir(configHash, baseHash);
-  const globalMetaFile = import_path48.default.join(globalBaseDir, "meta.json");
+  const globalMetaFile = import_path54.default.join(globalBaseDir, "meta.json");
   const cssMeta = readJsonFile5(globalMetaFile);
   if (!cssMeta || cssMeta.version !== CSS_CAS_META_VERSION || cssMeta.baseHash !== baseHash || cssMeta.modules !== modules || typeof cssMeta.artifactHash !== "string" || cssMeta.artifactHash.length === 0 || typeof cssMeta.pipelineHash !== "string" || cssMeta.pipelineHash.length === 0 || typeof cssMeta.depsStampHash !== "string" || cssMeta.depsStampHash.length === 0 || cssMeta.configEffect !== cssConfigEffectIdentity(currentConfigEffect, cssMetaTailwindCompiled(cssMeta.tailwindGraphContent)) || !cssDepProofIsCurrent(cssMeta.depsProof) || !cssMetaAdmitsCurrentTailwindGraph(cssMeta, currentGraphStamp)) {
     return { restored: false, artifactHash: null };
   }
   const artifactHash = cssMeta.artifactHash;
   const globalArtifactDir = getGlobalCssArtifactDir(configHash, artifactHash);
-  const globalCssFile = import_path48.default.join(globalArtifactDir, "transformed.css");
-  if (!import_fs46.default.existsSync(globalCssFile)) return { restored: false, artifactHash: null };
+  const globalCssFile = import_path54.default.join(globalArtifactDir, "transformed.css");
+  if (!import_fs51.default.existsSync(globalCssFile)) return { restored: false, artifactHash: null };
   if (cssMeta.artifactBytesHash) {
     try {
-      if (getCacheKey(import_fs46.default.readFileSync(globalCssFile)) !== cssMeta.artifactBytesHash) {
+      if (getCacheKey(import_fs51.default.readFileSync(globalCssFile)) !== cssMeta.artifactBytesHash) {
         return { restored: false, artifactHash: null };
       }
     } catch {
@@ -22483,21 +25448,21 @@ function restoreCssArtifactFromGlobalCache(configHash, baseHash, casRoot, module
   }
   const localBaseDir = getCasArtifactPath(casRoot, configHash, baseHash);
   const localArtifactDir = getCasArtifactPath(casRoot, configHash, artifactHash);
-  if (!copyFileWithHardlinkFallback(globalMetaFile, import_path48.default.join(localBaseDir, "meta.json"))) {
+  if (!copyFileWithHardlinkFallback(globalMetaFile, import_path54.default.join(localBaseDir, "meta.json"))) {
     return { restored: false, artifactHash: null };
   }
-  if (!copyFileWithHardlinkFallback(globalCssFile, import_path48.default.join(localArtifactDir, "transformed.css"))) {
+  if (!copyFileWithHardlinkFallback(globalCssFile, import_path54.default.join(localArtifactDir, "transformed.css"))) {
     return { restored: false, artifactHash: null };
   }
   if (modules) {
-    const globalTokensFile = import_path48.default.join(globalArtifactDir, "tokens.json");
-    if (!import_fs46.default.existsSync(globalTokensFile)) return { restored: false, artifactHash: null };
-    if (!copyFileWithHardlinkFallback(globalTokensFile, import_path48.default.join(localArtifactDir, "tokens.json"))) {
+    const globalTokensFile = import_path54.default.join(globalArtifactDir, "tokens.json");
+    if (!import_fs51.default.existsSync(globalTokensFile)) return { restored: false, artifactHash: null };
+    if (!copyFileWithHardlinkFallback(globalTokensFile, import_path54.default.join(localArtifactDir, "tokens.json"))) {
       return { restored: false, artifactHash: null };
     }
-    const globalJsFile = import_path48.default.join(globalArtifactDir, "transformed.js");
-    if (import_fs46.default.existsSync(globalJsFile)) {
-      copyFileWithHardlinkFallback(globalJsFile, import_path48.default.join(localArtifactDir, "transformed.js"));
+    const globalJsFile = import_path54.default.join(globalArtifactDir, "transformed.js");
+    if (import_fs51.default.existsSync(globalJsFile)) {
+      copyFileWithHardlinkFallback(globalJsFile, import_path54.default.join(localArtifactDir, "transformed.js"));
     }
   }
   return { restored: true, artifactHash };
@@ -22509,17 +25474,17 @@ function writeCssArtifactToGlobalCache(configHash, baseHash, artifactHash, casRo
   const localArtifactDir = getCasArtifactPath(casRoot, configHash, artifactHash);
   const globalBaseDir = getGlobalCssBaseDir(configHash, baseHash);
   const globalArtifactDir = getGlobalCssArtifactDir(configHash, artifactHash);
-  if (copyFileWithHardlinkFallback(import_path48.default.join(localBaseDir, "meta.json"), import_path48.default.join(globalBaseDir, "meta.json"))) files += 1;
+  if (copyFileWithHardlinkFallback(import_path54.default.join(localBaseDir, "meta.json"), import_path54.default.join(globalBaseDir, "meta.json"))) files += 1;
   if (copyFileWithHardlinkFallback(
-    import_path48.default.join(localArtifactDir, "transformed.css"),
-    import_path48.default.join(globalArtifactDir, "transformed.css")
+    import_path54.default.join(localArtifactDir, "transformed.css"),
+    import_path54.default.join(globalArtifactDir, "transformed.css")
   )) files += 1;
   if (modules) {
     if (copyFileWithHardlinkFallback(
-      import_path48.default.join(localArtifactDir, "transformed.js"),
-      import_path48.default.join(globalArtifactDir, "transformed.js")
+      import_path54.default.join(localArtifactDir, "transformed.js"),
+      import_path54.default.join(globalArtifactDir, "transformed.js")
     )) files += 1;
-    if (copyFileWithHardlinkFallback(import_path48.default.join(localArtifactDir, "tokens.json"), import_path48.default.join(globalArtifactDir, "tokens.json"))) {
+    if (copyFileWithHardlinkFallback(import_path54.default.join(localArtifactDir, "tokens.json"), import_path54.default.join(globalArtifactDir, "tokens.json"))) {
       files += 1;
     }
   }
@@ -22529,7 +25494,7 @@ function dplSnapshotSatisfiesPublicationContract(depsRoot, outputVersion) {
   const publications = readDplSnapshotPublicationFacts(depsRoot, outputVersion);
   if (publications === null || publications.length === 0) return false;
   try {
-    const parsed = JSON.parse(import_fs46.default.readFileSync(import_path48.default.join(depsRoot, "manifest.json"), "utf8"));
+    const parsed = JSON.parse(import_fs51.default.readFileSync(import_path54.default.join(depsRoot, "manifest.json"), "utf8"));
     const entries = parsed?.entries && typeof parsed.entries === "object" ? Object.values(parsed.entries) : [];
     if (entries.length === 0) return false;
     return entries.every((entry) => {
@@ -22552,61 +25517,61 @@ function dplSnapshotSatisfiesPublicationContract(depsRoot, outputVersion) {
 }
 function removeSnapshotMarker(markerPath) {
   try {
-    import_fs46.default.unlinkSync(markerPath);
+    import_fs51.default.unlinkSync(markerPath);
     return true;
   } catch (error) {
     if (error?.code === "ENOENT") return true;
-    return !import_fs46.default.existsSync(markerPath);
+    return !import_fs51.default.existsSync(markerPath);
   }
 }
 function replaceSnapshotFileAtomic(src, dst, copyOnly = false) {
-  import_fs46.default.mkdirSync(import_path48.default.dirname(dst), { recursive: true });
+  import_fs51.default.mkdirSync(import_path54.default.dirname(dst), { recursive: true });
   const sequence = globalDepSnapshotSequence++;
-  const tempPath = import_path48.default.join(
-    import_path48.default.dirname(dst),
-    `.${import_path48.default.basename(dst)}.tmp-${process.pid}-${sequence}`
+  const tempPath = import_path54.default.join(
+    import_path54.default.dirname(dst),
+    `.${import_path54.default.basename(dst)}.tmp-${process.pid}-${sequence}`
   );
   try {
     if (copyOnly) {
-      import_fs46.default.copyFileSync(src, tempPath);
+      import_fs51.default.copyFileSync(src, tempPath);
     } else {
       try {
-        import_fs46.default.linkSync(src, tempPath);
+        import_fs51.default.linkSync(src, tempPath);
       } catch {
-        import_fs46.default.copyFileSync(src, tempPath);
+        import_fs51.default.copyFileSync(src, tempPath);
       }
     }
     try {
-      import_fs46.default.renameSync(tempPath, dst);
+      import_fs51.default.renameSync(tempPath, dst);
     } catch {
       if (!removeSnapshotMarker(dst)) throw new Error(`Cannot replace snapshot file: ${dst}`);
-      import_fs46.default.renameSync(tempPath, dst);
+      import_fs51.default.renameSync(tempPath, dst);
     }
   } finally {
     try {
-      import_fs46.default.unlinkSync(tempPath);
+      import_fs51.default.unlinkSync(tempPath);
     } catch {
     }
   }
 }
 function writeTextMarkerAtomic(markerPath, value) {
-  import_fs46.default.mkdirSync(import_path48.default.dirname(markerPath), { recursive: true });
+  import_fs51.default.mkdirSync(import_path54.default.dirname(markerPath), { recursive: true });
   const sequence = globalDepSnapshotSequence++;
-  const tempPath = import_path48.default.join(
-    import_path48.default.dirname(markerPath),
-    `.${import_path48.default.basename(markerPath)}.tmp-${process.pid}-${sequence}`
+  const tempPath = import_path54.default.join(
+    import_path54.default.dirname(markerPath),
+    `.${import_path54.default.basename(markerPath)}.tmp-${process.pid}-${sequence}`
   );
   try {
-    import_fs46.default.writeFileSync(tempPath, value);
+    import_fs51.default.writeFileSync(tempPath, value);
     try {
-      import_fs46.default.renameSync(tempPath, markerPath);
+      import_fs51.default.renameSync(tempPath, markerPath);
     } catch {
       if (!removeSnapshotMarker(markerPath)) throw new Error(`Cannot replace snapshot marker: ${markerPath}`);
-      import_fs46.default.renameSync(tempPath, markerPath);
+      import_fs51.default.renameSync(tempPath, markerPath);
     }
   } finally {
     try {
-      import_fs46.default.unlinkSync(tempPath);
+      import_fs51.default.unlinkSync(tempPath);
     } catch {
     }
   }
@@ -22620,38 +25585,38 @@ function snapshotEntryIsAttemptState(entry) {
 function localManifestMatchesSnapshot(globalDir, localDepsRoot) {
   let local;
   try {
-    local = import_fs46.default.readFileSync(import_path48.default.join(localDepsRoot, "manifest.json"));
+    local = import_fs51.default.readFileSync(import_path54.default.join(localDepsRoot, "manifest.json"));
   } catch {
     return true;
   }
   try {
-    return local.equals(import_fs46.default.readFileSync(import_path48.default.join(globalDir, "manifest.json")));
+    return local.equals(import_fs51.default.readFileSync(import_path54.default.join(globalDir, "manifest.json")));
   } catch {
     return false;
   }
 }
 function restoreDepArtifactsSnapshot(globalDir, localDepsRoot, outputVersion) {
   if (!localManifestMatchesSnapshot(globalDir, localDepsRoot)) return false;
-  const globalSentinel = import_path48.default.join(globalDir, ".verified");
-  if (!import_fs46.default.existsSync(globalSentinel)) return false;
+  const globalSentinel = import_path54.default.join(globalDir, ".verified");
+  if (!import_fs51.default.existsSync(globalSentinel)) return false;
   if (!dplSnapshotSatisfiesPublicationContract(globalDir, outputVersion)) {
     removeSnapshotMarker(globalSentinel);
     return false;
   }
   try {
-    import_fs46.default.mkdirSync(localDepsRoot, { recursive: true });
-    if (!removeSnapshotMarker(import_path48.default.join(localDepsRoot, ".verified"))) return false;
-    const entries = import_fs46.default.readdirSync(globalDir, { withFileTypes: true });
+    import_fs51.default.mkdirSync(localDepsRoot, { recursive: true });
+    if (!removeSnapshotMarker(import_path54.default.join(localDepsRoot, ".verified"))) return false;
+    const entries = import_fs51.default.readdirSync(globalDir, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.name === ".verified" || snapshotEntryIsAttemptState(entry.name)) continue;
       if (!entry.isFile()) return false;
-      const src = import_path48.default.join(globalDir, entry.name);
-      const dst = import_path48.default.join(localDepsRoot, entry.name);
+      const src = import_path54.default.join(globalDir, entry.name);
+      const dst = import_path54.default.join(localDepsRoot, entry.name);
       replaceSnapshotFileAtomic(src, dst, snapshotEntryIsMutableControl(entry.name));
     }
     return true;
   } catch {
-    removeSnapshotMarker(import_path48.default.join(localDepsRoot, ".verified"));
+    removeSnapshotMarker(import_path54.default.join(localDepsRoot, ".verified"));
     return false;
   }
 }
@@ -22660,21 +25625,21 @@ function restoreDepArtifactsFromGlobalCache(depsHash, localDepsRoot, outputVersi
   return restoreDepArtifactsSnapshot(getGlobalDepCacheDir(depsHash), localDepsRoot, outputVersion);
 }
 function publishDepArtifactsSnapshot(localDepsRoot, globalDir, outputVersion) {
-  const localSentinel = import_path48.default.join(localDepsRoot, ".verified");
-  const globalSentinel = import_path48.default.join(globalDir, ".verified");
-  if (!import_fs46.default.existsSync(localSentinel)) return false;
+  const localSentinel = import_path54.default.join(localDepsRoot, ".verified");
+  const globalSentinel = import_path54.default.join(globalDir, ".verified");
+  if (!import_fs51.default.existsSync(localSentinel)) return false;
   if (!dplSnapshotSatisfiesPublicationContract(localDepsRoot, outputVersion)) {
     return false;
   }
   try {
-    import_fs46.default.mkdirSync(globalDir, { recursive: true });
+    import_fs51.default.mkdirSync(globalDir, { recursive: true });
     if (!removeSnapshotMarker(globalSentinel)) return false;
-    const entries = import_fs46.default.readdirSync(localDepsRoot, { withFileTypes: true });
+    const entries = import_fs51.default.readdirSync(localDepsRoot, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.name === ".verified" || snapshotEntryIsAttemptState(entry.name)) continue;
       if (!entry.isFile()) throw new Error(`Unsupported dependency snapshot entry: ${entry.name}`);
-      const src = import_path48.default.join(localDepsRoot, entry.name);
-      const dst = import_path48.default.join(globalDir, entry.name);
+      const src = import_path54.default.join(localDepsRoot, entry.name);
+      const dst = import_path54.default.join(globalDir, entry.name);
       replaceSnapshotFileAtomic(src, dst, snapshotEntryIsMutableControl(entry.name));
     }
     if (!dplSnapshotSatisfiesPublicationContract(globalDir, outputVersion)) {
@@ -22708,19 +25673,19 @@ function repairUnprovenDplPublications(ionifyDir, depsHash) {
   }
 }
 function findPreviousDepsRoot(ionifyDir, currentDepsRoot) {
-  const depsDir = import_path48.default.join(ionifyDir, "deps");
-  if (!import_fs46.default.existsSync(depsDir)) return null;
+  const depsDir = import_path54.default.join(ionifyDir, "deps");
+  if (!import_fs51.default.existsSync(depsDir)) return null;
   try {
-    const entries = import_fs46.default.readdirSync(depsDir, { withFileTypes: true });
+    const entries = import_fs51.default.readdirSync(depsDir, { withFileTypes: true });
     let best = null;
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const dirPath = import_path48.default.join(depsDir, entry.name);
+      const dirPath = import_path54.default.join(depsDir, entry.name);
       if (dirPath === currentDepsRoot) continue;
-      if (!import_fs46.default.existsSync(import_path48.default.join(dirPath, ".verified"))) continue;
-      if (!import_fs46.default.existsSync(import_path48.default.join(dirPath, "manifest.json"))) continue;
+      if (!import_fs51.default.existsSync(import_path54.default.join(dirPath, ".verified"))) continue;
+      if (!import_fs51.default.existsSync(import_path54.default.join(dirPath, "manifest.json"))) continue;
       try {
-        const mtime = import_fs46.default.statSync(import_path48.default.join(dirPath, ".verified")).mtimeMs;
+        const mtime = import_fs51.default.statSync(import_path54.default.join(dirPath, ".verified")).mtimeMs;
         if (!best || mtime > best.mtime) best = { mtime, dirPath };
       } catch {
       }
@@ -22757,18 +25722,18 @@ function createEmissionPlanProjection(plan) {
   };
 }
 function readPraVerifiedBuildOutputs(outDir) {
-  const manifestPath = import_path48.default.join(outDir, ROUTING_MANIFEST_FILE);
-  const statsPath = import_path48.default.join(outDir, "build.stats.json");
+  const manifestPath = import_path54.default.join(outDir, ROUTING_MANIFEST_FILE);
+  const statsPath = import_path54.default.join(outDir, "build.stats.json");
   let manifestStat;
   let statsStat;
   let manifest;
   let stats;
   try {
-    manifestStat = import_fs46.default.statSync(manifestPath);
-    statsStat = import_fs46.default.statSync(statsPath);
+    manifestStat = import_fs51.default.statSync(manifestPath);
+    statsStat = import_fs51.default.statSync(statsPath);
     if (!manifestStat.isFile() || !statsStat.isFile()) return null;
-    manifest = JSON.parse(import_fs46.default.readFileSync(manifestPath, "utf8"));
-    stats = JSON.parse(import_fs46.default.readFileSync(statsPath, "utf8"));
+    manifest = JSON.parse(import_fs51.default.readFileSync(manifestPath, "utf8"));
+    stats = JSON.parse(import_fs51.default.readFileSync(statsPath, "utf8"));
   } catch {
     return null;
   }
@@ -22795,7 +25760,7 @@ function readPraVerifiedBuildOutputs(outDir) {
     if (typeof meta.bytes !== "number" || !Number.isFinite(meta.bytes)) return null;
     if (typeof meta.hash !== "string" || meta.hash.length === 0) return null;
     try {
-      const fileStat = import_fs46.default.statSync(import_path48.default.join(outDir, rel));
+      const fileStat = import_fs51.default.statSync(import_path54.default.join(outDir, rel));
       if (!fileStat.isFile()) return null;
       if (fileStat.size !== meta.bytes) return null;
       if (fileStat.mtimeMs > statsStat.mtimeMs + 1) return null;
@@ -22809,7 +25774,7 @@ function readPraVerifiedBuildOutputs(outDir) {
     routingManifest: {
       file: ROUTING_MANIFEST_FILE,
       bytes: manifestStat.size,
-      hash: getCacheKey(import_fs46.default.readFileSync(manifestPath))
+      hash: getCacheKey(import_fs51.default.readFileSync(manifestPath))
     }
   };
 }
@@ -22818,16 +25783,16 @@ function tryVerifyProductionReadinessOutputReuse(outDir, record) {
   const distProof = record.proofs.dist;
   if (!distProof.manifestHash || !distProof.buildStatsHash) return null;
   if (record.proofs.publicAssets.conflicts.length > 0) return null;
-  const manifestHash = hashFileIfExists(import_path48.default.join(outDir, ROUTING_MANIFEST_FILE));
+  const manifestHash = hashFileIfExists(import_path54.default.join(outDir, ROUTING_MANIFEST_FILE));
   if (manifestHash !== distProof.manifestHash) return null;
-  const buildStatsHash = hashFileIfExists(import_path48.default.join(outDir, "build.stats.json"));
+  const buildStatsHash = hashFileIfExists(import_path54.default.join(outDir, "build.stats.json"));
   if (buildStatsHash !== distProof.buildStatsHash) return null;
   if (distProof.assetsManifestHash) {
-    const assetsManifestHash = hashFileIfExists(import_path48.default.join(outDir, "manifest.assets.json"));
+    const assetsManifestHash = hashFileIfExists(import_path54.default.join(outDir, "manifest.assets.json"));
     if (assetsManifestHash !== distProof.assetsManifestHash) return null;
   }
   if (distProof.indexHtmlHash) {
-    const indexHtmlHash = hashFileIfExists(import_path48.default.join(outDir, "index.html"));
+    const indexHtmlHash = hashFileIfExists(import_path54.default.join(outDir, "index.html"));
     if (indexHtmlHash !== distProof.indexHtmlHash) return null;
   }
   return readPraVerifiedBuildOutputs(outDir);
@@ -22837,31 +25802,31 @@ function tryVerifyProductionReadinessMaterializedOutputs(outDir, record, options
   const distProof = record.proofs.dist;
   if (!distProof.manifestHash || !distProof.buildStatsHash) return null;
   if (record.proofs.publicAssets.conflicts.length > 0) return null;
-  if (!distProof.outDir || import_path48.default.resolve(distProof.outDir) !== import_path48.default.resolve(outDir)) return null;
-  const manifestPath = import_path48.default.join(outDir, ROUTING_MANIFEST_FILE);
-  const statsPath = import_path48.default.join(outDir, "build.stats.json");
+  if (!distProof.outDir || import_path54.default.resolve(distProof.outDir) !== import_path54.default.resolve(outDir)) return null;
+  const manifestPath = import_path54.default.join(outDir, ROUTING_MANIFEST_FILE);
+  const statsPath = import_path54.default.join(outDir, "build.stats.json");
   let manifestStat;
   let statsStat;
   let manifest;
   let stats;
   try {
-    manifestStat = import_fs46.default.statSync(manifestPath);
-    statsStat = import_fs46.default.statSync(statsPath);
+    manifestStat = import_fs51.default.statSync(manifestPath);
+    statsStat = import_fs51.default.statSync(statsPath);
     if (!manifestStat.isFile() || !statsStat.isFile()) return null;
     if (hashFileIfExists(manifestPath) !== distProof.manifestHash) return null;
     if (hashFileIfExists(statsPath) !== distProof.buildStatsHash) return null;
-    manifest = JSON.parse(import_fs46.default.readFileSync(manifestPath, "utf8"));
-    stats = JSON.parse(import_fs46.default.readFileSync(statsPath, "utf8"));
+    manifest = JSON.parse(import_fs51.default.readFileSync(manifestPath, "utf8"));
+    stats = JSON.parse(import_fs51.default.readFileSync(statsPath, "utf8"));
   } catch {
     return null;
   }
   if (manifest?.version !== 3) return null;
   if (distProof.assetsManifestHash) {
-    const assetsManifestHash = hashFileIfExists(import_path48.default.join(outDir, "manifest.assets.json"));
+    const assetsManifestHash = hashFileIfExists(import_path54.default.join(outDir, "manifest.assets.json"));
     if (assetsManifestHash !== distProof.assetsManifestHash) return null;
   }
   if (distProof.indexHtmlHash) {
-    const indexHtmlHash = hashFileIfExists(import_path48.default.join(outDir, "index.html"));
+    const indexHtmlHash = hashFileIfExists(import_path54.default.join(outDir, "index.html"));
     if (indexHtmlHash !== distProof.indexHtmlHash) return null;
   }
   const artifacts = [];
@@ -22909,11 +25874,11 @@ function tryVerifyProductionReadinessMaterializedOutputs(outDir, record, options
       if (publicAsset) expectedBytes = publicAsset.bytes;
     }
     try {
-      const fileStat = import_fs46.default.statSync(import_path48.default.join(outDir, rel));
+      const fileStat = import_fs51.default.statSync(import_path54.default.join(outDir, rel));
       if (!fileStat.isFile()) return null;
       if (expectedBytes !== null && fileStat.size !== expectedBytes) return null;
       if (options.contentHashes || fileStat.mtimeMs > statsStat.mtimeMs + 1) {
-        if (!expectedHash || hashFileIfExists(import_path48.default.join(outDir, rel)) !== expectedHash) return null;
+        if (!expectedHash || hashFileIfExists(import_path54.default.join(outDir, rel)) !== expectedHash) return null;
       }
     } catch {
       return null;
@@ -22931,7 +25896,7 @@ function tryVerifyProductionReadinessMaterializedOutputs(outDir, record, options
 }
 function findUncertifiedOutputs(outDir, record) {
   const failures = [];
-  const differs = (rel, expected) => hashFileIfExists(import_path48.default.join(outDir, rel)) !== expected;
+  const differs = (rel, expected) => hashFileIfExists(import_path54.default.join(outDir, rel)) !== expected;
   const dist = record.proofs.dist;
   for (const [rel, expected] of [
     [ROUTING_MANIFEST_FILE, dist.manifestHash],
@@ -22944,8 +25909,8 @@ function findUncertifiedOutputs(outDir, record) {
   let stats = null;
   let manifest = null;
   try {
-    stats = JSON.parse(import_fs46.default.readFileSync(import_path48.default.join(outDir, "build.stats.json"), "utf8"));
-    manifest = JSON.parse(import_fs46.default.readFileSync(import_path48.default.join(outDir, ROUTING_MANIFEST_FILE), "utf8"));
+    stats = JSON.parse(import_fs51.default.readFileSync(import_path54.default.join(outDir, "build.stats.json"), "utf8"));
+    manifest = JSON.parse(import_fs51.default.readFileSync(import_path54.default.join(outDir, ROUTING_MANIFEST_FILE), "utf8"));
   } catch {
   }
   const planned = /* @__PURE__ */ new Set();
@@ -22971,7 +25936,7 @@ function findUncertifiedOutputs(outDir, record) {
   if (compressionManifestHash) {
     let entries = [];
     try {
-      const bytes = import_fs46.default.readFileSync(import_path48.default.join(outDir, "manifest.compression.json"));
+      const bytes = import_fs51.default.readFileSync(import_path54.default.join(outDir, "manifest.compression.json"));
       if (getCacheKey(bytes) !== compressionManifestHash) throw new Error("hash");
       const parsed = JSON.parse(bytes.toString("utf8"));
       entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
@@ -22987,8 +25952,8 @@ function findUncertifiedOutputs(outDir, record) {
       ]) {
         if (typeof sidecar !== "string" || sidecar.length === 0) continue;
         try {
-          original ??= import_fs46.default.readFileSync(import_path48.default.join(outDir, entry.file));
-          if (!decode(import_fs46.default.readFileSync(import_path48.default.join(outDir, sidecar))).equals(original)) {
+          original ??= import_fs51.default.readFileSync(import_path54.default.join(outDir, entry.file));
+          if (!decode(import_fs51.default.readFileSync(import_path54.default.join(outDir, sidecar))).equals(original)) {
             failures.push({ file: sidecar, kind: "sidecar" });
           }
         } catch {
@@ -23003,13 +25968,13 @@ function failClosedOnUncertifiedOutputs(outDir, record, failures) {
   if (failures.length === 0) return record;
   for (const failure of failures) {
     if (failure.kind !== "planned" && failure.kind !== "sidecar") continue;
-    const abs = import_path48.default.join(outDir, failure.file);
-    if (!import_path48.default.resolve(abs).startsWith(import_path48.default.resolve(outDir) + import_path48.default.sep)) continue;
+    const abs = import_path54.default.join(outDir, failure.file);
+    if (!import_path54.default.resolve(abs).startsWith(import_path54.default.resolve(outDir) + import_path54.default.sep)) continue;
     try {
-      import_fs46.default.rmSync(abs, { force: true });
+      import_fs51.default.rmSync(abs, { force: true });
       if (failure.kind === "planned") {
-        import_fs46.default.rmSync(`${abs}.br`, { force: true });
-        import_fs46.default.rmSync(`${abs}.gz`, { force: true });
+        import_fs51.default.rmSync(`${abs}.br`, { force: true });
+        import_fs51.default.rmSync(`${abs}.gz`, { force: true });
       }
     } catch {
     }
@@ -23052,31 +26017,8 @@ function formatByteDelta(bytes) {
   const gb = mb / 1024;
   return `${gb.toFixed(2)}GB`;
 }
-async function collectFilesRecursive(rootDir) {
-  const out = [];
-  const walk = async (dir) => {
-    let entries;
-    try {
-      entries = await import_fs46.default.promises.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    await Promise.all(
-      entries.map(async (ent) => {
-        const full = import_path48.default.join(dir, ent.name);
-        if (ent.isDirectory()) {
-          await walk(full);
-          return;
-        }
-        if (ent.isFile()) out.push(full);
-      })
-    );
-  };
-  await walk(rootDir);
-  return out;
-}
 function resolvePrecompressConcurrency(value) {
-  const defaultParallelism = typeof import_os6.default.availableParallelism === "function" ? import_os6.default.availableParallelism() : import_os6.default.cpus().length;
+  const defaultParallelism = typeof import_os7.default.availableParallelism === "function" ? import_os7.default.availableParallelism() : import_os7.default.cpus().length;
   if (typeof value === "number" && Number.isFinite(value)) {
     return Math.max(1, Math.floor(value));
   }
@@ -23128,14 +26070,16 @@ function gzipCompressAsync(input, level) {
     });
   });
 }
-async function removeSidecarsWithoutDecision(outDir, outputs, listed, publicClaims) {
+async function removeSidecarsWithoutDecision(outDir, outputs, publicClaims) {
   const removed = [];
   for (const rel of outputs) {
     for (const suffix of [".br", ".gz"]) {
       const sidecarRel = rel + suffix;
-      if (!listed.has(sidecarRel) || publicClaims?.has(sidecarRel)) continue;
+      if (publicClaims?.has(sidecarRel)) continue;
+      const sidecarAbs = import_path54.default.join(outDir, ...sidecarRel.split("/"));
       try {
-        await import_fs46.default.promises.unlink(import_path48.default.join(outDir, ...sidecarRel.split("/")));
+        if (!(await import_fs51.default.promises.lstat(sidecarAbs)).isFile()) continue;
+        await import_fs51.default.promises.unlink(sidecarAbs);
         removed.push(sidecarRel);
       } catch {
       }
@@ -23154,17 +26098,17 @@ function resolveBrotliLargeFilePolicy(precompressConfig, brotliQualityExplicit) 
   return { thresholdBytes, quality };
 }
 function relinquishCompressionManifest(outDir, previousManifestHash, publicClaims) {
-  const file = import_path48.default.join(outDir, "manifest.compression.json");
+  const file = import_path54.default.join(outDir, "manifest.compression.json");
   let bytes;
   try {
-    bytes = import_fs46.default.readFileSync(file);
+    bytes = import_fs51.default.readFileSync(file);
   } catch {
     return "none";
   }
   if (publicClaims?.has("manifest.compression.json")) return "kept-public";
   if (!previousManifestHash || getCacheKey(bytes) !== previousManifestHash) return "kept-unproven";
   try {
-    import_fs46.default.unlinkSync(file);
+    import_fs51.default.unlinkSync(file);
     return "removed";
   } catch {
     return "kept-unproven";
@@ -23175,50 +26119,96 @@ function reportCompressionManifestRelinquish(outcome, outDir) {
     logInfo("[Build][compress] Removed the previous build's manifest.compression.json (this build writes none)");
   } else if (outcome === "kept-unproven") {
     logWarn(
-      `[Build][compress] Left ${import_path48.default.basename(outDir)}/manifest.compression.json in place: this build writes none, and its bytes are not the manifest the previous build recorded; remove it if it is stale`
+      `[Build][compress] Left ${import_path54.default.basename(outDir)}/manifest.compression.json in place: this build writes none, and its bytes are not the manifest the previous build recorded; remove it if it is stale`
     );
   }
 }
-async function removeSidecarsWhenCompressionDisabled(outDir, publicClaims) {
-  const files = await collectFilesRecursive(outDir);
-  const listed = new Set(files.map((absPath) => toPosixPath2(import_path48.default.relative(outDir, absPath))));
-  const outputs = [...listed].filter((rel) => shouldPrecompressPath(rel));
-  return removeSidecarsWithoutDecision(outDir, outputs, listed, publicClaims);
+async function removeSidecarsWhenCompressionDisabled(outDir, publicClaims, currentOutputs) {
+  const outputs = [...new Set(currentOutputs)].filter((rel) => isSafeOutputRel(rel) && shouldPrecompressPath(rel));
+  return removeSidecarsWithoutDecision(outDir, outputs, publicClaims);
+}
+function readAuthenticatedCompressionManifest(outDir, previousManifestHash) {
+  if (!previousManifestHash) return null;
+  try {
+    const bytes = import_fs51.default.readFileSync(import_path54.default.join(outDir, "manifest.compression.json"));
+    if (getCacheKey(bytes) !== previousManifestHash) return null;
+    const parsed = JSON.parse(bytes.toString("utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function compressionManifestSidecars(manifest) {
+  const out = /* @__PURE__ */ new Map();
+  for (const entry of Array.isArray(manifest?.entries) ? manifest.entries : []) {
+    const file = entry?.file;
+    if (typeof file !== "string" || !isSafeOutputRel(file)) continue;
+    const original = typeof entry.originalBytes === "number" && entry.originalBytes >= 0 ? entry.originalBytes : -1;
+    const br = typeof entry.brotliBytes === "number" && entry.brotliBytes > 0 ? entry.brotliBytes : 0;
+    const gz = typeof entry.gzipBytes === "number" && entry.gzipBytes > 0 ? entry.gzipBytes : 0;
+    out.set(file, { original, br, gz });
+  }
+  return out;
+}
+function unownedSidecarsKept(outDir, previousManifest, currentOutputs, publicClaims, isRetained) {
+  const kept = [];
+  const mismatched = [];
+  for (const [file, sizes] of compressionManifestSidecars(previousManifest)) {
+    if (currentOutputs.has(file) || publicClaims?.has(file)) continue;
+    if (!isRetained || isRetained(file)) continue;
+    let plain;
+    for (const [suffix, recorded2] of [[".br", sizes.br], [".gz", sizes.gz]]) {
+      const sidecarRel = file + suffix;
+      if (recorded2 <= 0 || currentOutputs.has(sidecarRel) || publicClaims?.has(sidecarRel)) continue;
+      let sidecar;
+      try {
+        sidecar = import_fs51.default.lstatSync(import_path54.default.join(outDir, ...sidecarRel.split("/")));
+      } catch {
+        continue;
+      }
+      if (!sidecar.isFile()) continue;
+      kept.push(sidecarRel);
+      if (plain === void 0) {
+        try {
+          plain = import_fs51.default.lstatSync(import_path54.default.join(outDir, ...file.split("/")));
+        } catch {
+          plain = null;
+        }
+      }
+      const matches = !!plain && plain.isFile() && plain.size === sizes.original && sidecar.size === recorded2 && sidecar.mtimeMs >= plain.mtimeMs;
+      if (!matches) mismatched.push(sidecarRel);
+    }
+  }
+  return { kept: kept.sort(), mismatched: mismatched.sort() };
 }
 function shouldPrecompressPath(filePath) {
   const lower = filePath.toLowerCase();
   if (lower.endsWith(".br") || lower.endsWith(".gz")) return false;
-  if (import_path48.default.basename(lower) === "manifest.compression.json") return false;
-  const ext = import_path48.default.extname(lower);
+  if (import_path54.default.basename(lower) === "manifest.compression.json") return false;
+  const ext = import_path54.default.extname(lower);
   return ext === ".js" || ext === ".mjs" || ext === ".cjs" || ext === ".css" || ext === ".html" || ext === ".json" || ext === ".svg" || ext === ".xml" || ext === ".txt" || ext === ".map";
 }
-function previousCompressionPolicyMatches(outDir, policy, previousManifestHash) {
-  if (!previousManifestHash) return false;
-  let previous;
-  try {
-    const bytes = import_fs46.default.readFileSync(import_path48.default.join(outDir, "manifest.compression.json"));
-    if (getCacheKey(bytes) !== previousManifestHash) return false;
-    previous = JSON.parse(bytes.toString("utf8"));
-  } catch {
-    return false;
-  }
-  if (!previous || typeof previous !== "object") return false;
-  if (previous.compressionCasVersion !== COMPRESSION_CAS_VERSION) return false;
-  if (previous.gzipLevel !== policy.gzipLevel || previous.brotliQuality !== policy.brotliQuality) return false;
+function admissiblePreviousCompressionManifest(outDir, policy, previousManifestHash) {
+  const previous = readAuthenticatedCompressionManifest(outDir, previousManifestHash);
+  if (!previous) return null;
+  if (previous.compressionCasVersion !== COMPRESSION_CAS_VERSION) return null;
+  if (previous.gzipLevel !== policy.gzipLevel || previous.brotliQuality !== policy.brotliQuality) return null;
   const prevLarge = previous.brotliLargeFile ?? null;
   const nextLarge = policy.brotliLargeFile;
-  if (!prevLarge || !nextLarge) return !prevLarge && !nextLarge;
-  return prevLarge.thresholdBytes === nextLarge.thresholdBytes && prevLarge.quality === nextLarge.quality;
+  if (!prevLarge || !nextLarge) return !prevLarge && !nextLarge ? previous : null;
+  return prevLarge.thresholdBytes === nextLarge.thresholdBytes && prevLarge.quality === nextLarge.quality ? previous : null;
 }
 async function precompressBuildOutputs(outDir, opts) {
-  const files = await collectFilesRecursive(outDir);
+  const currentOutputs = /* @__PURE__ */ new Set([...opts.outputHashHints.keys(), ...opts.currentOutputs ?? []]);
   const candidates = [];
   const brotliLargeFile = opts.brotliLargeFile ?? null;
-  const currentSidecarsAdmissible = !opts.noSidecarReuse && previousCompressionPolicyMatches(
+  const previousManifest = opts.noSidecarReuse ? null : admissiblePreviousCompressionManifest(
     outDir,
     { gzipLevel: opts.gzipLevel, brotliQuality: opts.brotliQuality, brotliLargeFile },
     opts.previousManifestHash ?? null
   );
+  const currentSidecarsAdmissible = previousManifest !== null;
+  const previousRecorded = compressionManifestSidecars(previousManifest);
   const report = {
     version: 1,
     compressionCasVersion: COMPRESSION_CAS_VERSION,
@@ -23228,7 +26218,7 @@ async function precompressBuildOutputs(outDir, opts) {
     ...brotliLargeFile ? { brotliLargeFile: { ...brotliLargeFile } } : {},
     concurrency: opts.concurrency,
     totals: {
-      filesScanned: files.length,
+      filesScanned: currentOutputs.size,
       filesEligible: 0,
       filesWithSidecars: 0,
       filesAlreadyCurrent: 0,
@@ -23247,44 +26237,50 @@ async function precompressBuildOutputs(outDir, opts) {
       gzipSavedBytes: 0
     },
     entries: [],
-    staleSidecarsRemoved: []
+    staleSidecarsRemoved: [],
+    unownedSidecars: [],
+    unownedSidecarsMismatched: []
   };
-  const listedRel = new Set(files.map((absPath) => toPosixPath2(import_path48.default.relative(outDir, absPath))));
   const belowThreshold = [];
-  for (const absPath of files) {
-    if (!shouldPrecompressPath(absPath)) continue;
+  for (const rel of [...currentOutputs].sort()) {
+    if (!isSafeOutputRel(rel) || !shouldPrecompressPath(rel)) continue;
+    const absPath = import_path54.default.join(outDir, ...rel.split("/"));
     let stat;
     try {
-      stat = await import_fs46.default.promises.stat(absPath);
+      stat = await import_fs51.default.promises.lstat(absPath);
     } catch {
       continue;
     }
     if (!stat.isFile()) continue;
     if (stat.size < opts.thresholdBytes) {
-      belowThreshold.push(toPosixPath2(import_path48.default.relative(outDir, absPath)));
+      belowThreshold.push(rel);
       continue;
     }
     candidates.push({
       absPath,
-      rel: toPosixPath2(import_path48.default.relative(outDir, absPath)),
+      rel,
       stat
     });
   }
   report.totals.filesEligible = candidates.length;
-  report.staleSidecarsRemoved = await removeSidecarsWithoutDecision(
+  report.staleSidecarsRemoved = await removeSidecarsWithoutDecision(outDir, belowThreshold, opts.publicClaims);
+  const unowned = unownedSidecarsKept(
     outDir,
-    belowThreshold,
-    listedRel,
-    opts.publicClaims
+    readAuthenticatedCompressionManifest(outDir, opts.previousManifestHash ?? null),
+    currentOutputs,
+    opts.publicClaims,
+    opts.isRetained
   );
-  const atomicSidecarTmp = (target) => import_path48.default.join(import_path48.default.dirname(target), `.${import_path48.default.basename(target)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.ionify-tmp`);
+  report.unownedSidecars = unowned.kept;
+  report.unownedSidecarsMismatched = unowned.mismatched;
+  const atomicSidecarTmp = (target) => import_path54.default.join(import_path54.default.dirname(target), `.${import_path54.default.basename(target)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.ionify-tmp`);
   const writeSidecarAtomic = async (target, data) => {
     const tmp = atomicSidecarTmp(target);
     try {
-      await import_fs46.default.promises.writeFile(tmp, data);
-      await import_fs46.default.promises.rename(tmp, target);
+      await import_fs51.default.promises.writeFile(tmp, data);
+      await import_fs51.default.promises.rename(tmp, target);
     } catch (err) {
-      await import_fs46.default.promises.rm(tmp, { force: true }).catch(() => {
+      await import_fs51.default.promises.rm(tmp, { force: true }).catch(() => {
       });
       throw err;
     }
@@ -23292,17 +26288,17 @@ async function precompressBuildOutputs(outDir, opts) {
   const copySidecarAtomic = async (source, target) => {
     const tmp = atomicSidecarTmp(target);
     try {
-      await import_fs46.default.promises.copyFile(source, tmp);
-      await import_fs46.default.promises.rename(tmp, target);
+      await import_fs51.default.promises.copyFile(source, tmp);
+      await import_fs51.default.promises.rename(tmp, target);
     } catch (err) {
-      await import_fs46.default.promises.rm(tmp, { force: true }).catch(() => {
+      await import_fs51.default.promises.rm(tmp, { force: true }).catch(() => {
       });
       throw err;
     }
   };
   const readUsableSidecar = async (sidecarPath, originalBytes) => {
     try {
-      const stat = await import_fs46.default.promises.stat(sidecarPath);
+      const stat = await import_fs51.default.promises.stat(sidecarPath);
       if (!stat.isFile()) return null;
       if (stat.size <= 0 || stat.size >= originalBytes) return null;
       return { size: stat.size, mtimeMs: stat.mtimeMs };
@@ -23343,7 +26339,7 @@ async function precompressBuildOutputs(outDir, opts) {
     const ensureBody = async () => {
       if (body) return body;
       if (!bodyPromise) {
-        bodyPromise = import_fs46.default.promises.readFile(absPath).then((loaded) => {
+        bodyPromise = import_fs51.default.promises.readFile(absPath).then((loaded) => {
           body = loaded;
           if (!outputHash) outputHash = getCacheKey(loaded);
           return loaded;
@@ -23369,19 +26365,19 @@ async function precompressBuildOutputs(outDir, opts) {
         brotliQuality,
         gzipLevel: opts.gzipLevel
       });
-      const sourceFile = import_path48.default.join(compressionCasDir, sidecarKind === "br" ? "sidecar.br" : "sidecar.gz");
-      const cached = await readUsableSidecar(sourceFile, originalBytes);
-      if (!cached) {
+      const sourceFile = import_path54.default.join(compressionCasDir, sidecarKind === "br" ? "sidecar.br" : "sidecar.gz");
+      const cached2 = await readUsableSidecar(sourceFile, originalBytes);
+      if (!cached2) {
         casMisses += 1;
         return { restored: false, size: null };
       }
       try {
-        await import_fs46.default.promises.mkdir(import_path48.default.dirname(sidecarPath), { recursive: true });
+        await import_fs51.default.promises.mkdir(import_path54.default.dirname(sidecarPath), { recursive: true });
         await copySidecarAtomic(sourceFile, sidecarPath);
         filesTouched += 1;
         casHits += 1;
         sidecarsCopiedFromCas += 1;
-        return { restored: true, size: cached.size };
+        return { restored: true, size: cached2.size };
       } catch {
         casMisses += 1;
         return { restored: false, size: null };
@@ -23392,14 +26388,14 @@ async function precompressBuildOutputs(outDir, opts) {
         brotliQuality,
         gzipLevel: opts.gzipLevel
       });
-      const targetFile = import_path48.default.join(compressionCasDir, sidecarKind === "br" ? "sidecar.br" : "sidecar.gz");
+      const targetFile = import_path54.default.join(compressionCasDir, sidecarKind === "br" ? "sidecar.br" : "sidecar.gz");
       try {
         if (!data || data.length <= 0 || data.length >= originalBytes) {
-          await import_fs46.default.promises.unlink(targetFile).catch(() => {
+          await import_fs51.default.promises.unlink(targetFile).catch(() => {
           });
           return;
         }
-        await import_fs46.default.promises.mkdir(compressionCasDir, { recursive: true });
+        await import_fs51.default.promises.mkdir(compressionCasDir, { recursive: true });
         await writeSidecarAtomic(targetFile, data);
       } catch {
       }
@@ -23413,16 +26409,18 @@ async function precompressBuildOutputs(outDir, opts) {
       try {
         const currentBr = await readUsableSidecar(brPath, originalBytes);
         const currentGz = await readUsableSidecar(gzPath, originalBytes);
-        const skipBr = currentSidecarsAdmissible && !!currentBr && currentBr.mtimeMs >= stat.mtimeMs;
-        const skipGz = currentSidecarsAdmissible && !!currentGz && currentGz.mtimeMs >= stat.mtimeMs;
+        const recorded2 = currentSidecarsAdmissible ? previousRecorded.get(rel) : void 0;
+        const recordedHere = (current, recordedBytes) => !!recorded2 && recorded2.original === originalBytes && !!current && recordedBytes > 0 && current.size === recordedBytes && current.mtimeMs >= stat.mtimeMs;
+        const skipBr = recordedHere(currentBr, recorded2?.br ?? 0);
+        const skipGz = recordedHere(currentGz, recorded2?.gz ?? 0);
         if (skipBr && currentBr) {
           brotliBytes = currentBr.size;
-          brotliSidecar = toPosixPath2(import_path48.default.relative(outDir, brPath));
+          brotliSidecar = toPosixPath2(import_path54.default.relative(outDir, brPath));
           brotliSource = "current";
         }
         if (skipGz && currentGz) {
           gzipBytes = currentGz.size;
-          gzipSidecar = toPosixPath2(import_path48.default.relative(outDir, gzPath));
+          gzipSidecar = toPosixPath2(import_path54.default.relative(outDir, gzPath));
           gzipSource = "current";
         }
         if (skipBr && skipGz) filesAlreadyCurrent = 1;
@@ -23432,12 +26430,12 @@ async function precompressBuildOutputs(outDir, opts) {
         ]);
         if (restoredBr.restored) {
           brotliBytes = restoredBr.size;
-          brotliSidecar = toPosixPath2(import_path48.default.relative(outDir, brPath));
+          brotliSidecar = toPosixPath2(import_path54.default.relative(outDir, brPath));
           brotliSource = "cas";
         }
         if (restoredGz.restored) {
           gzipBytes = restoredGz.size;
-          gzipSidecar = toPosixPath2(import_path48.default.relative(outDir, gzPath));
+          gzipSidecar = toPosixPath2(import_path54.default.relative(outDir, gzPath));
           gzipSource = "cas";
         }
         needsBrCompression = !skipBr && brotliSource === null;
@@ -23479,11 +26477,11 @@ async function precompressBuildOutputs(outDir, opts) {
             filesTouched += 1;
             sidecarsCompressed += 1;
             brotliBytes = br.length;
-            brotliSidecar = toPosixPath2(import_path48.default.relative(outDir, brPath));
+            brotliSidecar = toPosixPath2(import_path54.default.relative(outDir, brPath));
             brotliSource = "compressed";
           } else {
             try {
-              await import_fs46.default.promises.unlink(brPath);
+              await import_fs51.default.promises.unlink(brPath);
               filesTouched += 1;
             } catch {
             }
@@ -23494,7 +26492,7 @@ async function precompressBuildOutputs(outDir, opts) {
           const resolved = await readUsableSidecar(brPath, originalBytes);
           if (resolved) {
             brotliBytes = resolved.size;
-            brotliSidecar = toPosixPath2(import_path48.default.relative(outDir, brPath));
+            brotliSidecar = toPosixPath2(import_path54.default.relative(outDir, brPath));
           }
         }
         if (needsGzCompression && loadedBody) {
@@ -23503,11 +26501,11 @@ async function precompressBuildOutputs(outDir, opts) {
             filesTouched += 1;
             sidecarsCompressed += 1;
             gzipBytes = gz.length;
-            gzipSidecar = toPosixPath2(import_path48.default.relative(outDir, gzPath));
+            gzipSidecar = toPosixPath2(import_path54.default.relative(outDir, gzPath));
             gzipSource = "compressed";
           } else {
             try {
-              await import_fs46.default.promises.unlink(gzPath);
+              await import_fs51.default.promises.unlink(gzPath);
               filesTouched += 1;
             } catch {
             }
@@ -23518,7 +26516,7 @@ async function precompressBuildOutputs(outDir, opts) {
           const resolved = await readUsableSidecar(gzPath, originalBytes);
           if (resolved) {
             gzipBytes = resolved.size;
-            gzipSidecar = toPosixPath2(import_path48.default.relative(outDir, gzPath));
+            gzipSidecar = toPosixPath2(import_path54.default.relative(outDir, gzPath));
           }
         }
       } catch (err) {
@@ -23646,22 +26644,22 @@ async function precompressBuildOutputs(outDir, opts) {
   }
   report.entries.sort((a, b) => a.file.localeCompare(b.file));
   if (opts.emitManifest) {
-    const manifestFile = import_path48.default.join(outDir, "manifest.compression.json");
+    const manifestFile = import_path54.default.join(outDir, "manifest.compression.json");
     const next = JSON.stringify(toBuildCompressionManifest(report), null, 2) + "\n";
     let same = false;
     try {
-      same = import_fs46.default.readFileSync(manifestFile, "utf8") === next;
+      same = import_fs51.default.readFileSync(manifestFile, "utf8") === next;
     } catch {
       same = false;
     }
     if (!same) {
-      const tmp = import_path48.default.join(outDir, `.manifest.compression.json.${process.pid}.${Date.now()}.ionify-tmp`);
+      const tmp = import_path54.default.join(outDir, `.manifest.compression.json.${process.pid}.${Date.now()}.ionify-tmp`);
       try {
-        import_fs46.default.writeFileSync(tmp, next, "utf8");
-        import_fs46.default.renameSync(tmp, manifestFile);
+        import_fs51.default.writeFileSync(tmp, next, "utf8");
+        import_fs51.default.renameSync(tmp, manifestFile);
       } catch {
         try {
-          import_fs46.default.rmSync(tmp, { force: true });
+          import_fs51.default.rmSync(tmp, { force: true });
         } catch {
         }
       }
@@ -23753,6 +26751,8 @@ function pickPrimaryEntryCss(files) {
 async function emitIndexHtml(options) {
   const profileStart = isBuildProfileEnabled() ? process.hrtime.bigint() : 0n;
   const { rootDir, outDir, source, entries, hostEntryIds, plan, artifacts, envValues, envPrefix } = options;
+  const deploymentBase = options.deploymentBase ?? ROOT_DEPLOYMENT_BASE;
+  const docRef = (canonical) => projectDocumentRef(deploymentBase, canonical);
   if (source === null) {
     return null;
   }
@@ -23777,30 +26777,34 @@ async function emitIndexHtml(options) {
   if (!entryScripts.length) {
     return null;
   }
-  const candidateSrcs = /* @__PURE__ */ new Set();
+  const entryRels = /* @__PURE__ */ new Set();
+  let entriesKnown = false;
   for (const entry of entries) {
     if (!entry || typeof entry !== "string") continue;
-    const rel = toPosixPath2(import_path48.default.relative(rootDir, entry));
-    if (rel && rel !== ".") {
-      candidateSrcs.add(`/${rel}`);
-      candidateSrcs.add(rel);
-    }
+    const rel = toPosixPath2(import_path54.default.relative(rootDir, entry));
+    if (!rel || rel === ".") continue;
+    entriesKnown = true;
+    if (!rel.startsWith("..")) entryRels.add(rel);
   }
   let html = source;
   const profileReadEnd = profileStart ? process.hrtime.bigint() : 0n;
   html = substituteEnvPlaceholders(html, envValues, envPrefix);
+  if (deploymentBase.kind !== "root") {
+    const publicDir = options.publicDirAbs ?? null;
+    html = projectHtmlPublishedRefs(html, deploymentBase, publicFileProbe(publicDir));
+  }
   if (entryCss.length) {
     const unique = [];
     const seen = /* @__PURE__ */ new Set();
     for (const href of entryCss) {
       if (seen.has(href)) continue;
       seen.add(href);
-      const hrefRe = new RegExp(`href=["']${escapeRegExp(href)}["']`, "i");
+      const hrefRe = new RegExp(`href=["']${escapeRegExp2(docRef(href))}["']`, "i");
       if (hrefRe.test(html)) continue;
       unique.push(href);
     }
     if (unique.length) {
-      const injected = unique.map((href) => `  <link rel="stylesheet" href="${href}">`).join("\n");
+      const injected = unique.map((href) => `  <link rel="stylesheet" href="${docRef(href)}">`).join("\n");
       const headClose = html.match(/<\/head>/i);
       if (headClose?.index !== void 0) {
         const idx = headClose.index;
@@ -23823,12 +26827,12 @@ ${html}`;
     for (const href of sharedPreloads) {
       if (seen.has(href)) continue;
       seen.add(href);
-      const hrefRe = new RegExp(`href=["']${escapeRegExp(href)}["']`, "i");
+      const hrefRe = new RegExp(`href=["']${escapeRegExp2(docRef(href))}["']`, "i");
       if (hrefRe.test(html)) continue;
       unique.push(href);
     }
     if (unique.length) {
-      const injected = unique.map((href) => `  <link rel="modulepreload" href="${href}">`).join("\n");
+      const injected = unique.map((href) => `  <link rel="modulepreload" href="${docRef(href)}">`).join("\n");
       const headClose = html.match(/<\/head>/i);
       if (headClose?.index !== void 0) {
         const idx = headClose.index;
@@ -23847,15 +26851,16 @@ ${html}`;
     if (scriptIndex >= entryScripts.length) return full;
     const src = typeof srcRaw === "string" ? srcRaw.trim() : "";
     if (!src) return full;
-    if (candidateSrcs.size > 0 && !candidateSrcs.has(src)) {
-      return full;
+    if (entriesKnown) {
+      const named = resolveDocumentRef(src);
+      if (named === null || !entryRels.has(named)) return full;
     }
     replacedAny = true;
     const next = entryScripts[scriptIndex++];
-    return `<script type="module" src="${next}"></script>`;
+    return `<script type="module" src="${docRef(next)}"></script>`;
   });
   if (!replacedAny) {
-    const injected = entryScripts.map((s) => `  <script type="module" src="${s}"></script>`).join("\n");
+    const injected = entryScripts.map((s) => `  <script type="module" src="${docRef(s)}"></script>`).join("\n");
     const bodyClose = html.match(/<\/body>/i);
     if (bodyClose?.index !== void 0) {
       const idx = bodyClose.index;
@@ -23868,8 +26873,8 @@ ${injected}
     }
   }
   const profileRenderEnd = profileStart ? process.hrtime.bigint() : 0n;
-  await import_fs46.default.promises.mkdir(outDir, { recursive: true });
-  const outputFile = import_path48.default.join(outDir, "index.html");
+  await import_fs51.default.promises.mkdir(outDir, { recursive: true });
+  const outputFile = import_path54.default.join(outDir, "index.html");
   await writeTextFileIfChanged2(outputFile, html);
   if (profileStart) {
     const profileWriteEnd = process.hrtime.bigint();
@@ -23884,15 +26889,15 @@ ${injected}
     hash: getCacheKey(html)
   };
 }
-var import_fs46, import_os6, import_path48, import_crypto14, import_zlib3, import_url9, DEPS_OPTIMIZER_OUTPUT_VERSION2, TOPOLOGY_PROOF_VERSION, PACKAGE_GRAPH_VERSION, topologyValidationProfile, depsMeasurementProfile, ENGINE_RESERVED_PUBLIC_OUTPUTS, CSS_CAS_META_VERSION, servedOnDemandReformCounters, LAZY_PLAN_CHUNK_PREFIXES, CANONICAL_CHUNK_KINDS, CanonicalVendorPlanError, canonicalDependencyPlanProbeForTests, dplGenerationAdmissionAuthority, dplUsageDemandMemo, __c3ColdPumpDemand, VENDOR_ENGINE_ROOT, VendorPackMembershipError, OPTIMIZABLE_DEP_ENTRY_EXTS, dplRequestedEntryPathsMemo, dplRequestedEntryCollections, dplExactRequestMemo, GLOBAL_BUILD_FACT_STORAGE_ENABLED, GLOBAL_DEP_CACHE_VERSION, GLOBAL_CSS_ARTIFACT_CACHE_VERSION, globalDepSnapshotSequence, PRECOMPRESS_LARGE_FILE_BYTES_DEFAULT, PRECOMPRESS_LARGE_FILE_BROTLI_QUALITY_DEFAULT;
+var import_fs51, import_os7, import_path54, import_crypto16, import_zlib3, import_url9, DEPS_OPTIMIZER_OUTPUT_VERSION2, TOPOLOGY_PROOF_VERSION, PACKAGE_GRAPH_VERSION, topologyValidationProfile, depsMeasurementProfile, ENGINE_RESERVED_PUBLIC_OUTPUTS, CSS_CAS_META_VERSION, servedOnDemandReformCounters, LAZY_PLAN_CHUNK_PREFIXES, CANONICAL_CHUNK_KINDS, CanonicalVendorPlanError, canonicalDependencyPlanProbeForTests, dplGenerationAdmissionAuthority, dplUsageDemandMemo, __c3ColdPumpDemand, VENDOR_ENGINE_ROOT, VendorPackMembershipError, OPTIMIZABLE_DEP_ENTRY_EXTS, dplRequestedEntryPathsMemo, dplRequestedEntryCollections, dplExactRequestMemo, GLOBAL_BUILD_FACT_STORAGE_ENABLED, GLOBAL_DEP_CACHE_VERSION, GLOBAL_CSS_ARTIFACT_CACHE_VERSION, globalDepSnapshotSequence, PRECOMPRESS_LARGE_FILE_BYTES_DEFAULT, PRECOMPRESS_LARGE_FILE_BROTLI_QUALITY_DEFAULT;
 var init_build = __esm({
   "src/cli/commands/build.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs46 = __toESM(require("fs"), 1);
-    import_os6 = __toESM(require("os"), 1);
-    import_path48 = __toESM(require("path"), 1);
-    import_crypto14 = __toESM(require("crypto"), 1);
+    import_fs51 = __toESM(require("fs"), 1);
+    import_os7 = __toESM(require("os"), 1);
+    import_path54 = __toESM(require("path"), 1);
+    import_crypto16 = __toESM(require("crypto"), 1);
     import_zlib3 = __toESM(require("zlib"), 1);
     init_routing_manifest();
     init_public_assets();
@@ -23917,11 +26922,16 @@ var init_build = __esm({
     init_workspace();
     init_output_dir();
     init_file_proof();
+    init_css_compiler_requirement();
+    init_source_compiler_requirement();
+    init_runtime_global_provider_identity();
     init_css_jobs();
     init_chunk_link();
+    init_deployment_base();
     init_output_retention();
     init_env();
     init_define();
+    init_dpl_refusal();
     init_transform_source_semantics();
     init_define_signature();
     init_module_id();
@@ -24042,20 +27052,20 @@ function resolveCloudProfile(profile = "default") {
   return entry;
 }
 function readCredentialsFile() {
-  if (!import_fs50.default.existsSync(CREDENTIALS_FILE)) return null;
+  if (!import_fs55.default.existsSync(CREDENTIALS_FILE)) return null;
   try {
-    const raw = import_fs50.default.readFileSync(CREDENTIALS_FILE, "utf8");
+    const raw = import_fs55.default.readFileSync(CREDENTIALS_FILE, "utf8");
     return JSON.parse(raw);
   } catch {
     return null;
   }
 }
 function writeCredentials(entry, profile = "default") {
-  const dir = import_path52.default.dirname(CREDENTIALS_FILE);
-  import_fs50.default.mkdirSync(dir, { recursive: true });
+  const dir = import_path58.default.dirname(CREDENTIALS_FILE);
+  import_fs55.default.mkdirSync(dir, { recursive: true });
   const existing = readCredentialsFile() ?? {};
   existing[profile] = entry;
-  import_fs50.default.writeFileSync(CREDENTIALS_FILE, JSON.stringify(existing, null, 2) + "\n", {
+  import_fs55.default.writeFileSync(CREDENTIALS_FILE, JSON.stringify(existing, null, 2) + "\n", {
     encoding: "utf8",
     mode: 384
   });
@@ -24065,23 +27075,23 @@ function removeCredentials(profile = "default") {
   if (!creds || !(profile in creds)) return;
   delete creds[profile];
   if (Object.keys(creds).length === 0) {
-    import_fs50.default.rmSync(CREDENTIALS_FILE, { force: true });
+    import_fs55.default.rmSync(CREDENTIALS_FILE, { force: true });
   } else {
-    import_fs50.default.writeFileSync(CREDENTIALS_FILE, JSON.stringify(creds, null, 2) + "\n", {
+    import_fs55.default.writeFileSync(CREDENTIALS_FILE, JSON.stringify(creds, null, 2) + "\n", {
       encoding: "utf8",
       mode: 384
     });
   }
 }
-var import_fs50, import_os7, import_path52, CREDENTIALS_FILE;
+var import_fs55, import_os8, import_path58, CREDENTIALS_FILE;
 var init_cloud_auth = __esm({
   "src/cli/utils/cloud-auth.ts"() {
     "use strict";
     init_cjs_shims();
-    import_fs50 = __toESM(require("fs"), 1);
-    import_os7 = __toESM(require("os"), 1);
-    import_path52 = __toESM(require("path"), 1);
-    CREDENTIALS_FILE = import_path52.default.join(import_os7.default.homedir(), ".ionify", "credentials.json");
+    import_fs55 = __toESM(require("fs"), 1);
+    import_os8 = __toESM(require("os"), 1);
+    import_path58 = __toESM(require("path"), 1);
+    CREDENTIALS_FILE = import_path58.default.join(import_os8.default.homedir(), ".ionify", "credentials.json");
   }
 });
 
@@ -24327,14 +27337,12 @@ init_logger();
 
 // src/cli/commands/dev.ts
 init_cjs_shims();
-var import_http = __toESM(require("http"), 1);
-var import_https = __toESM(require("https"), 1);
 var import_url7 = __toESM(require("url"), 1);
 var import_child_process = require("child_process");
-var import_fs32 = __toESM(require("fs"), 1);
-var import_path35 = __toESM(require("path"), 1);
+var import_fs37 = __toESM(require("fs"), 1);
+var import_path41 = __toESM(require("path"), 1);
 var import_url8 = require("url");
-var import_module9 = require("module");
+var import_module11 = require("module");
 init_first_use();
 init_logger();
 init_vendor_request();
@@ -24357,8 +27365,8 @@ function isRealPackageName(name) {
 function readPackageJsonForEntry(entryPath, cache) {
   let dir = import_path6.default.dirname(entryPath);
   for (let depth = 0; depth < 12; depth += 1) {
-    const cached = cache.get(dir);
-    if (cached) return cached;
+    const cached2 = cache.get(dir);
+    if (cached2) return cached2;
     const pkgPath = import_path6.default.join(dir, "package.json");
     if (import_fs6.default.existsSync(pkgPath)) {
       try {
@@ -25367,19 +28375,19 @@ var ModuleResolver = class {
       mainFields: options.mainFields || DEFAULT_MAIN_FIELDS
     };
   }
-  resolve(importSpecifier2, importer) {
-    if (import_path13.default.isAbsolute(importSpecifier2)) {
-      return this.tryResolveFile(importSpecifier2);
+  resolve(importSpecifier3, importer) {
+    if (import_path13.default.isAbsolute(importSpecifier3)) {
+      return this.tryResolveFile(importSpecifier3);
     }
-    const aliasResolved = this.resolveAlias(importSpecifier2);
+    const aliasResolved = this.resolveAlias(importSpecifier3);
     if (aliasResolved) {
       return this.tryResolveFile(aliasResolved);
     }
-    if (importSpecifier2.startsWith(".")) {
-      const resolvedPath = import_path13.default.resolve(import_path13.default.dirname(importer), importSpecifier2);
+    if (importSpecifier3.startsWith(".")) {
+      const resolvedPath = import_path13.default.resolve(import_path13.default.dirname(importer), importSpecifier3);
       return this.tryResolveFile(resolvedPath);
     }
-    return this.resolveBareModule(importSpecifier2, importer);
+    return this.resolveBareModule(importSpecifier3, importer);
   }
   getMetadata(resolvedPath) {
     return this.metadataByPath.get(resolvedPath);
@@ -25661,6 +28669,64 @@ init_registry();
 init_module_id();
 init_transform_source_semantics();
 init_asset();
+
+// src/core/refresh/refreshEligibility.ts
+init_cjs_shims();
+function containsJSX(code) {
+  const sample = code.slice(0, 8 * 1024);
+  if (sample.includes("React.createElement")) return true;
+  if (/\bjsx(?:s)?\s*\(/.test(sample)) return true;
+  if (sample.includes("<>") || sample.includes("</>")) return true;
+  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*\/>/.test(sample)) return true;
+  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*>/.test(sample) && /<\/[A-Za-z]/.test(sample)) {
+    return true;
+  }
+  return false;
+}
+var REACT_REFRESH_SESSION_ENV = "IONIFY_REACT_REFRESH";
+var REACT_REFRESH_OFF_MARKER = "react-refresh-off:v1";
+var REACT_REFRESH_REFUSED = "IONIFY_REACT_REFRESH_REFUSED";
+var ReactRefreshRefusedError = class extends Error {
+  code = REACT_REFRESH_REFUSED;
+  constructor(message) {
+    super(message);
+    this.name = "ReactRefreshRefusedError";
+  }
+};
+function resolveReactRefreshSession(input) {
+  const production = input.effectiveNodeEnv === "production";
+  const source = input.fromDefine ? 'the define "process.env.NODE_ENV": "production"' : "NODE_ENV=production";
+  if (production && input.fastRefresh === true) {
+    throw new ReactRefreshRefusedError(
+      `${REACT_REFRESH_REFUSED}: fastRefresh is requested, but ${source} selects React's production build, which has no Refresh runtime. Remove fastRefresh or the production NODE_ENV.`
+    );
+  }
+  if (input.fastRefresh === false) return { active: false, reason: "fastRefresh: false" };
+  if (production) return { active: false, reason: source };
+  return { active: true, reason: null };
+}
+function setReactRefreshSession(session) {
+  if (session.active) delete process.env[REACT_REFRESH_SESSION_ENV];
+  else process.env[REACT_REFRESH_SESSION_ENV] = "off";
+}
+function reactRefreshSessionOff() {
+  return process.env[REACT_REFRESH_SESSION_ENV] === "off";
+}
+function isReactRefreshBoundaryChange(ext, status) {
+  if (status === "deleted" || reactRefreshSessionOff()) return false;
+  return ext === ".tsx" || ext === ".jsx";
+}
+function shouldUseReactRefresh(options) {
+  const { ext, code, isDev, config } = options;
+  if (!isDev) return false;
+  if (config?.fastRefresh === false) return false;
+  if (reactRefreshSessionOff()) return false;
+  if (ext === ".jsx" || ext === ".tsx") return containsJSX(code);
+  if (ext === ".js" || ext === ".ts" || ext === ".mjs" || ext === ".mts") return containsJSX(code);
+  return false;
+}
+
+// src/core/transform.ts
 var TransformCache = class {
   store = /* @__PURE__ */ new Map();
   hits = 0;
@@ -25729,23 +28795,24 @@ var TransformEngine = class {
   }
   async run(ctx) {
     const { getCacheKey: getCacheKey2 } = await Promise.resolve().then(() => (init_cache(), cache_exports));
-    const path63 = await import("path");
-    const fs58 = await import("fs");
+    const path70 = await import("path");
+    const fs64 = await import("fs");
     const moduleHash = ctx.moduleHash || getCacheKey2(ctx.code);
     const workspaceRoot = resolveWorkspaceRoot(ctx.config?.root);
-    const importerPath = fs58.existsSync(ctx.path) ? fs58.realpathSync(ctx.path) : path63.resolve(ctx.path);
+    const importerPath = fs64.existsSync(ctx.path) ? fs64.realpathSync(ctx.path) : path70.resolve(ctx.path);
     const importerId = toWsModuleId(importerPath, workspaceRoot) ?? importerPath;
     const keyParts = [moduleHash, importerId, ctx.ext];
     if (isOxcDeclarationMisread(importerPath)) keyParts.push(TRANSFORM_SOURCE_TYPE_MARKER);
     if (ctx.code.includes(".json")) keyParts.push(JSON_MODULE_MARKER);
+    if (reactRefreshSessionOff()) keyParts.push(REACT_REFRESH_OFF_MARKER);
     const transformHash = getCacheKey2(JSON.stringify(keyParts));
     const loaderSig = `${this.cacheVersion}|${this.loaders.map((l) => l.name || "loader").join("|")}`;
     const loaderHash = getCacheKey2(loaderSig);
     const memKey = `${workspaceRoot}-${this.versionHash ?? ""}-${transformHash}-${loaderHash}`;
-    const casDir = this.casRoot && this.versionHash ? path63.join(this.casRoot, this.versionHash, this.cacheVersion, loaderHash, transformHash) : null;
-    const casFile = casDir ? path63.join(casDir, "transformed.js") : null;
-    const casMapFile = casDir ? path63.join(casDir, "transformed.js.map") : null;
-    const casMetaFile = casDir ? path63.join(casDir, "transform.meta.json") : null;
+    const casDir = this.casRoot && this.versionHash ? path70.join(this.casRoot, this.versionHash, this.cacheVersion, loaderHash, transformHash) : null;
+    const casFile = casDir ? path70.join(casDir, "transformed.js") : null;
+    const casMapFile = casDir ? path70.join(casDir, "transformed.js.map") : null;
+    const casMetaFile = casDir ? path70.join(casDir, "transform.meta.json") : null;
     const debug = process.env.IONIFY_DEV_TRANSFORM_CACHE_DEBUG === "1";
     if (this.cacheEnabled) {
       const memHit = transformCache.get(memKey);
@@ -25760,16 +28827,16 @@ var TransformEngine = class {
           runtimeDependencies: memHit.runtimeDependencies
         };
       }
-      if (casFile && casMetaFile && fs58.existsSync(casFile) && fs58.existsSync(casMetaFile)) {
+      if (casFile && casMetaFile && fs64.existsSync(casFile) && fs64.existsSync(casMetaFile)) {
         try {
-          const code = fs58.readFileSync(casFile, "utf8");
-          const meta = JSON.parse(fs58.readFileSync(casMetaFile, "utf8"));
+          const code = fs64.readFileSync(casFile, "utf8");
+          const meta = JSON.parse(fs64.readFileSync(casMetaFile, "utf8"));
           if (meta.version !== 3 || meta.importerId !== importerId || meta.codeHash !== getCacheKey2(code) || typeof meta.hasMap !== "boolean" || !Array.isArray(meta.dependencyEntries) || !Array.isArray(meta.runtimeDependencies) || !meta.runtimeDependencies.every(
             (dependency) => dependency !== null && typeof dependency === "object" && typeof dependency.specifier === "string" && dependency.specifier.length > 0 && (dependency.kind === "static" || dependency.kind === "dynamic")
           )) {
             throw new Error("incomplete transform metadata");
           }
-          const map = meta.hasMap ? casMapFile && fs58.existsSync(casMapFile) ? fs58.readFileSync(casMapFile, "utf8") : (() => {
+          const map = meta.hasMap ? casMapFile && fs64.existsSync(casMapFile) ? fs64.readFileSync(casMapFile, "utf8") : (() => {
             throw new Error("missing transform source map");
           })() : void 0;
           const dependencyEntries = meta.dependencyEntries;
@@ -25848,19 +28915,19 @@ var TransformEngine = class {
       if (casFile && casMetaFile) {
         const tempFiles = [];
         try {
-          fs58.mkdirSync(path63.dirname(casFile), { recursive: true });
+          fs64.mkdirSync(path70.dirname(casFile), { recursive: true });
           const suffix = `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
           const codeTmp = `${casFile}${suffix}`;
           const metaTmp = `${casMetaFile}${suffix}`;
           tempFiles.push(codeTmp, metaTmp);
-          fs58.writeFileSync(codeTmp, result.code, "utf8");
+          fs64.writeFileSync(codeTmp, result.code, "utf8");
           let mapTmp = null;
           if (result.map && casMapFile) {
             mapTmp = `${casMapFile}${suffix}`;
             tempFiles.push(mapTmp);
-            fs58.writeFileSync(mapTmp, typeof result.map === "string" ? result.map : JSON.stringify(result.map), "utf8");
+            fs64.writeFileSync(mapTmp, typeof result.map === "string" ? result.map : JSON.stringify(result.map), "utf8");
           }
-          fs58.writeFileSync(
+          fs64.writeFileSync(
             metaTmp,
             JSON.stringify({
               version: 3,
@@ -25872,14 +28939,14 @@ var TransformEngine = class {
             }),
             "utf8"
           );
-          fs58.renameSync(codeTmp, casFile);
-          if (mapTmp && casMapFile) fs58.renameSync(mapTmp, casMapFile);
-          fs58.renameSync(metaTmp, casMetaFile);
+          fs64.renameSync(codeTmp, casFile);
+          if (mapTmp && casMapFile) fs64.renameSync(mapTmp, casMapFile);
+          fs64.renameSync(metaTmp, casMetaFile);
         } catch {
         } finally {
           for (const tempFile of tempFiles) {
             try {
-              if (fs58.existsSync(tempFile)) fs58.unlinkSync(tempFile);
+              if (fs64.existsSync(tempFile)) fs64.unlinkSync(tempFile);
             } catch {
             }
           }
@@ -26021,28 +29088,56 @@ function injectHMRClient(html) {
 // src/cli/commands/dev.ts
 init_css_cas_proof();
 init_css();
+init_css_compiler_requirement();
+init_source_compiler_requirement();
+init_runtime_global_provider_identity();
+
+// src/core/dev-refusal-module.ts
+init_cjs_shims();
+var import_es_module_lexer = require("es-module-lexer");
+var IDENTIFIER_NAME = /^[A-Za-z_$][\w$]*$/;
+var BINDING = "__ionify_refused";
+function devRefusalModule(message, exportNames = []) {
+  const names = [.../* @__PURE__ */ new Set(["default", ...exportNames])];
+  const specifiers = names.map((name) => `${BINDING} as ${IDENTIFIER_NAME.test(name) ? name : JSON.stringify(name)}`);
+  return `throw new Error(${JSON.stringify(message)});
+const ${BINDING} = undefined;
+export { ${specifiers.join(", ")} };
+`;
+}
+async function declaredExportNames(code) {
+  await import_es_module_lexer.init;
+  try {
+    const [, exports2] = (0, import_es_module_lexer.parse)(code);
+    return exports2.map((entry) => entry.n);
+  } catch {
+    return [];
+  }
+}
+
+// src/cli/commands/dev.ts
 init_css_demand();
 init_css_ext();
 init_asset();
 
 // src/core/refresh/entryDetection.ts
 init_cjs_shims();
-var import_path25 = __toESM(require("path"), 1);
+var import_path29 = __toESM(require("path"), 1);
 var ENTRY_PATTERNS = [
   /\/src\/main\.(tsx?|jsx?)$/,
   /\/src\/index\.(tsx?|jsx?)$/
 ];
 function normalizePath(input) {
-  const normalized = import_path25.default.normalize(input).replace(/\\/g, "/");
+  const normalized = import_path29.default.normalize(input).replace(/\\/g, "/");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 function isEntryModule(filePath, config) {
-  const normalized = normalizePath(import_path25.default.resolve(filePath));
+  const normalized = normalizePath(import_path29.default.resolve(filePath));
   if (config?.entry) {
     const root = config.root ?? process.cwd();
     const entries = Array.isArray(config.entry) ? config.entry : [config.entry];
     for (const entry of entries) {
-      const resolvedEntry = import_path25.default.resolve(root, entry);
+      const resolvedEntry = import_path29.default.resolve(root, entry);
       const normalizedEntry = normalizePath(resolvedEntry);
       if (normalized === normalizedEntry) return true;
     }
@@ -26056,72 +29151,49 @@ init_cjs_shims();
 // src/core/loaders/js.ts
 init_cjs_shims();
 init_first_use();
-var import_es_module_lexer = require("es-module-lexer");
+var import_es_module_lexer2 = require("es-module-lexer");
 init_cache();
 init_resolver();
 init_public_path();
 init_cas();
 init_css_ext();
+init_source_compiler_requirement();
 init_declaration_file();
 init_native();
 init_registry();
 init_runtime_url();
 init_reactRefreshInstrumentation();
-
-// src/core/refresh/refreshEligibility.ts
-init_cjs_shims();
-function containsJSX(code) {
-  const sample = code.slice(0, 8 * 1024);
-  if (sample.includes("React.createElement")) return true;
-  if (/\bjsx(?:s)?\s*\(/.test(sample)) return true;
-  if (sample.includes("<>") || sample.includes("</>")) return true;
-  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*\/>/.test(sample)) return true;
-  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*>/.test(sample) && /<\/[A-Za-z]/.test(sample)) {
-    return true;
-  }
-  return false;
-}
-function shouldUseReactRefresh(options) {
-  const { ext, code, isDev, config } = options;
-  if (!isDev) return false;
-  if (config?.fastRefresh === false) return false;
-  if (ext === ".jsx" || ext === ".tsx") return containsJSX(code);
-  if (ext === ".js" || ext === ".ts" || ext === ".mjs" || ext === ".mts") return containsJSX(code);
-  return false;
-}
-
-// src/core/loaders/js.ts
-var import_fs24 = __toESM(require("fs"), 1);
-var import_path27 = __toESM(require("path"), 1);
+var import_fs27 = __toESM(require("fs"), 1);
+var import_path31 = __toESM(require("path"), 1);
 var JS_EXTENSIONS = /* @__PURE__ */ new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
 function depsRuntimeUrl(fileName, chunkGroup) {
   return formatDepsRuntimeUrl(fileName, process.env.IONIFY_DEPS_HASH, chunkGroup);
 }
 function resolveIonifyDir3(rootDir) {
   const fromEnv = process.env.IONIFY_STATE_DIR;
-  if (fromEnv && import_path27.default.isAbsolute(fromEnv)) return fromEnv;
-  return import_path27.default.join(rootDir, ".ionify");
+  if (fromEnv && import_path31.default.isAbsolute(fromEnv)) return fromEnv;
+  return import_path31.default.join(rootDir, ".ionify");
 }
 function resolveDepsRoot(rootDir, depsHash) {
-  return import_path27.default.join(resolveIonifyDir3(rootDir), "deps", depsHash);
+  return import_path31.default.join(resolveIonifyDir3(rootDir), "deps", depsHash);
 }
 var featurePackIndexCache = null;
 function getFeaturePackChunkGroupId(rootDir, fileName) {
   const depsHash = process.env.IONIFY_DEPS_HASH;
   if (!depsHash) return null;
   const depsRoot = resolveDepsRoot(rootDir, depsHash);
-  const indexPath = import_path27.default.join(depsRoot, "vendor-pack.feature.index.json");
-  if (!import_fs24.default.existsSync(indexPath)) return null;
+  const indexPath = import_path31.default.join(depsRoot, "vendor-pack.feature.index.json");
+  if (!import_fs27.default.existsSync(indexPath)) return null;
   let stat;
   try {
-    stat = import_fs24.default.statSync(indexPath);
+    stat = import_fs27.default.statSync(indexPath);
   } catch {
     return null;
   }
   const mtimeMs = stat.mtimeMs;
   if (!featurePackIndexCache || featurePackIndexCache.depsRoot !== depsRoot || featurePackIndexCache.depsHash !== depsHash || featurePackIndexCache.mtimeMs !== mtimeMs) {
     try {
-      const raw = import_fs24.default.readFileSync(indexPath, "utf8");
+      const raw = import_fs27.default.readFileSync(indexPath, "utf8");
       const parsed = JSON.parse(raw);
       const mapping = /* @__PURE__ */ new Map();
       if (parsed?.version === 1 && parsed?.depsHash === depsHash) {
@@ -26140,8 +29212,8 @@ function getFeaturePackChunkGroupId(rootDir, fileName) {
   }
   const cg = featurePackIndexCache.mapping.get(fileName) ?? null;
   if (!cg) return null;
-  const sharedPath = import_path27.default.join(depsRoot, `shared.${cg}.js`);
-  if (!import_fs24.default.existsSync(sharedPath)) return null;
+  const sharedPath = import_path31.default.join(depsRoot, `shared.${cg}.js`);
+  if (!import_fs27.default.existsSync(sharedPath)) return null;
   return cg;
 }
 var vendorPackV2IndexCache = null;
@@ -26150,31 +29222,31 @@ function vendorPackV2MemberKey2(fileName) {
 }
 var vendorPackV2PackValidationCache = null;
 function validateVendorPackV2Module(depsRoot, depsHash, packFileName, expectedKey, chunkFiles) {
-  const packPath = import_path27.default.join(depsRoot, packFileName);
-  if (!import_fs24.default.existsSync(packPath)) return false;
+  const packPath = import_path31.default.join(depsRoot, packFileName);
+  if (!import_fs27.default.existsSync(packPath)) return false;
   for (const chunkFile of chunkFiles) {
     if (typeof chunkFile !== "string" || !chunkFile.endsWith(".js")) return false;
-    if (!import_fs24.default.existsSync(import_path27.default.join(depsRoot, chunkFile))) return false;
+    if (!import_fs27.default.existsSync(import_path31.default.join(depsRoot, chunkFile))) return false;
   }
   if (!vendorPackV2PackValidationCache || vendorPackV2PackValidationCache.depsRoot !== depsRoot || vendorPackV2PackValidationCache.depsHash !== depsHash) {
     vendorPackV2PackValidationCache = { depsRoot, depsHash, byPackFile: /* @__PURE__ */ new Map() };
   }
   let stat;
   try {
-    stat = import_fs24.default.statSync(packPath);
+    stat = import_fs27.default.statSync(packPath);
   } catch {
     return false;
   }
-  const cached = vendorPackV2PackValidationCache.byPackFile.get(packFileName);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    if (!cached.ok) return false;
-    if (expectedKey && cached.key !== expectedKey) return false;
+  const cached2 = vendorPackV2PackValidationCache.byPackFile.get(packFileName);
+  if (cached2 && cached2.mtimeMs === stat.mtimeMs && cached2.size === stat.size) {
+    if (!cached2.ok) return false;
+    if (expectedKey && cached2.key !== expectedKey) return false;
     return true;
   }
   let ok = false;
   let actualKey = null;
   try {
-    const head = import_fs24.default.readFileSync(packPath, "utf8").slice(0, 256);
+    const head = import_fs27.default.readFileSync(packPath, "utf8").slice(0, 256);
     const match = head.match(/\/\/\s*ionify:vendor-pack-v2\s+([0-9a-fA-F]{32,})/);
     actualKey = match?.[1] ? String(match[1]).toLowerCase() : null;
     ok = !!actualKey && (!expectedKey || actualKey === expectedKey);
@@ -26194,18 +29266,18 @@ function getVendorPackV2ImportFileName(rootDir, fileName) {
   const depsHash = process.env.IONIFY_DEPS_HASH;
   if (!depsHash) return null;
   const depsRoot = resolveDepsRoot(rootDir, depsHash);
-  const indexPath = import_path27.default.join(depsRoot, "vendor-pack.v2.index.json");
-  if (!import_fs24.default.existsSync(indexPath)) return null;
+  const indexPath = import_path31.default.join(depsRoot, "vendor-pack.v2.index.json");
+  if (!import_fs27.default.existsSync(indexPath)) return null;
   let stat;
   try {
-    stat = import_fs24.default.statSync(indexPath);
+    stat = import_fs27.default.statSync(indexPath);
   } catch {
     return null;
   }
   const mtimeMs = stat.mtimeMs;
   if (!vendorPackV2IndexCache || vendorPackV2IndexCache.depsRoot !== depsRoot || vendorPackV2IndexCache.depsHash !== depsHash || vendorPackV2IndexCache.mtimeMs !== mtimeMs) {
     try {
-      const raw = import_fs24.default.readFileSync(indexPath, "utf8");
+      const raw = import_fs27.default.readFileSync(indexPath, "utf8");
       const parsed = JSON.parse(raw);
       const fileNameToPackFile = /* @__PURE__ */ new Map();
       const packFileToSharedFile = /* @__PURE__ */ new Map();
@@ -26304,8 +29376,8 @@ function rewriteVendorPackV2Imports(code, rootDir) {
   if (!depsHash) return code;
   if (!code.includes("/@deps/")) return code;
   const depsRoot = resolveDepsRoot(rootDir, depsHash);
-  const indexPath = import_path27.default.join(depsRoot, "vendor-pack.v2.index.json");
-  if (!import_fs24.default.existsSync(indexPath)) return code;
+  const indexPath = import_path31.default.join(depsRoot, "vendor-pack.v2.index.json");
+  if (!import_fs27.default.existsSync(indexPath)) return code;
   let ast;
   try {
     ast = loadSwc().parseSync(code, {
@@ -26414,7 +29486,7 @@ function shouldTransform(ext, filePath) {
 }
 function computeSubpathForDep(fsPath, pkg) {
   const computed = computeSubpathFromEntryPath(fsPath);
-  if (!computed && !import_fs24.default.existsSync(fsPath) && pkg && typeof pkg.subpath === "string") {
+  if (!computed && !import_fs27.default.existsSync(fsPath) && pkg && typeof pkg.subpath === "string") {
     const raw = pkg.subpath;
     const cleaned = raw.replace(/^\.\//, "").replace(/^\/+/, "");
     if (cleaned && cleaned !== "." && cleaned !== "index") {
@@ -26437,11 +29509,11 @@ function looksLikeEsmSource(source) {
   return sample.includes("import ") || sample.includes("export ") || sample.includes("import{") || sample.includes("export{") || sample.includes("import(");
 }
 function findNearestPackageJson(filePath) {
-  let current = import_path27.default.dirname(filePath);
+  let current = import_path31.default.dirname(filePath);
   for (let i = 0; i < 25; i++) {
-    const candidate = import_path27.default.join(current, "package.json");
-    if (import_fs24.default.existsSync(candidate)) return candidate;
-    const parent = import_path27.default.dirname(current);
+    const candidate = import_path31.default.join(current, "package.json");
+    if (import_fs27.default.existsSync(candidate)) return candidate;
+    const parent = import_path31.default.dirname(current);
     if (parent === current) break;
     current = parent;
   }
@@ -26452,7 +29524,7 @@ function makeDepsProxyForFile(filePath, code, rootDir, recordDepEntry) {
   const pkgJsonPath = findNearestPackageJson(filePath);
   if (!pkgJsonPath) return null;
   try {
-    const pkg = JSON.parse(import_fs24.default.readFileSync(pkgJsonPath, "utf8"));
+    const pkg = JSON.parse(import_fs27.default.readFileSync(pkgJsonPath, "utf8"));
     const depEntry = registerDepEntry({
       entryPath: filePath,
       packageName: pkg?.name ?? "dep",
@@ -26467,11 +29539,11 @@ function makeDepsProxyForFile(filePath, code, rootDir, recordDepEntry) {
     if (importFileName) {
       const depsHash = process.env.IONIFY_DEPS_HASH;
       const depsRoot = depsHash ? resolveDepsRoot(rootDir, depsHash) : null;
-      const wrapperPath = depsRoot ? import_path27.default.join(depsRoot, fileName) : null;
+      const wrapperPath = depsRoot ? import_path31.default.join(depsRoot, fileName) : null;
       let exportNames = [];
-      if (wrapperPath && import_fs24.default.existsSync(wrapperPath)) {
+      if (wrapperPath && import_fs27.default.existsSync(wrapperPath)) {
         try {
-          const wrapperCode = import_fs24.default.readFileSync(wrapperPath, "utf8");
+          const wrapperCode = import_fs27.default.readFileSync(wrapperPath, "utf8");
           const names = [];
           for (const match of wrapperCode.matchAll(
             /export\s+\{\s*__ionify_export_[A-Za-z0-9_$]+\s+as\s+([A-Za-z0-9_$]+)\s*\}\s*;\s*/g
@@ -26563,14 +29635,14 @@ var jsLoader = {
   transform: async ({ path: filePath, code, ext, config }) => {
     const isNodeModules = filePath.includes("node_modules");
     const rewriteDebug = process.env.IONIFY_IMPORT_REWRITE_DEBUG === "1";
-    const rootDir = config?.root ? import_path27.default.resolve(config.root) : process.cwd();
+    const rootDir = config?.root ? import_path31.default.resolve(config.root) : process.cwd();
     const dependencyEntries = /* @__PURE__ */ new Map();
     const recordDepEntry = (entry) => {
       dependencyEntries.set(entry.fileName, cacheDepRegistration(entry, rootDir));
     };
-    const stateDir = process.env.IONIFY_STATE_DIR && import_path27.default.isAbsolute(process.env.IONIFY_STATE_DIR) ? process.env.IONIFY_STATE_DIR : null;
+    const stateDir = process.env.IONIFY_STATE_DIR && import_path31.default.isAbsolute(process.env.IONIFY_STATE_DIR) ? process.env.IONIFY_STATE_DIR : null;
     const versionHash = process.env.IONIFY_CONFIG_HASH || null;
-    const casRoot = stateDir ? import_path27.default.join(stateDir, "cas") : null;
+    const casRoot = stateDir ? import_path31.default.join(stateDir, "cas") : null;
     let output = code;
     if (isNodeModules) {
       const depsProxy = makeDepsProxyForFile(filePath, code, rootDir, recordDepEntry);
@@ -26606,12 +29678,12 @@ var jsLoader = {
         try {
           const baseHash = getCacheKey(code);
           const baseDir = getCasArtifactPath(casRoot, versionHash, baseHash);
-          const baseFile = import_path27.default.join(baseDir, "transformed.js");
-          if (!import_fs24.default.existsSync(baseFile)) {
-            import_fs24.default.mkdirSync(baseDir, { recursive: true });
+          const baseFile = import_path31.default.join(baseDir, "transformed.js");
+          if (!import_fs27.default.existsSync(baseFile)) {
+            import_fs27.default.mkdirSync(baseDir, { recursive: true });
             const tmp = `${baseFile}.tmp-${process.pid}`;
-            import_fs24.default.writeFileSync(tmp, transpiled, "utf8");
-            import_fs24.default.renameSync(tmp, baseFile);
+            import_fs27.default.writeFileSync(tmp, transpiled, "utf8");
+            import_fs27.default.renameSync(tmp, baseFile);
           }
         } catch {
         }
@@ -26649,8 +29721,8 @@ if (import.meta.hot) {
 `;
       }
     }
-    await import_es_module_lexer.init;
-    const [imports] = (0, import_es_module_lexer.parse)(output);
+    await import_es_module_lexer2.init;
+    const [imports] = (0, import_es_module_lexer2.parse)(output);
     const runtimeDependencies = Array.from(
       new Map(
         imports.filter((record) => typeof record.n === "string" && record.n.length > 0).map((record) => {
@@ -26691,7 +29763,7 @@ if (import.meta.hot) {
           const resolvedNative = native.resolveModule(pathPart, filePath);
           const kind = resolvedNative?.kind;
           const fsPath = resolvedNative?.fsPath ?? resolvedNative?.fs_path ?? null;
-          if (fsPath && isCssLikeExt(import_path27.default.extname(fsPath))) {
+          if (fsPath && isCssLikeExt(import_path31.default.extname(fsPath))) {
             const replacement2 = publicPathForFile(rootDir, fsPath) + (suffix || "?inline");
             mutated = true;
             if (record.t === 2) {
@@ -26735,7 +29807,7 @@ if (import.meta.hot) {
           }
           if (kind === "PkgEsm" && fsPath) {
             try {
-              const resolvedCode = import_fs24.default.readFileSync(fsPath, "utf8");
+              const resolvedCode = import_fs27.default.readFileSync(fsPath, "utf8");
               if (looksLikeCjsWrapperSource(resolvedCode)) {
                 const pkg2 = resolvedNative?.pkg;
                 const depEntry2 = registerDepEntry({
@@ -26802,6 +29874,17 @@ if (import.meta.hot) {
         }
         const resolvedExt = resolved.slice(resolved.lastIndexOf("."));
         let augmentedSuffix = suffix;
+        const requiredCompiler = requiredSourceCompiler(`${resolved}${suffix}`);
+        if (requiredCompiler && !sourceCompilerProvided(resolved)) {
+          throw new SourceCompilerRequiredError(
+            sourceCompilerRequiredMessage({
+              sourceClass: requiredCompiler,
+              source: import_path31.default.relative(rootDir, resolved) || resolved,
+              specifier: spec,
+              importer: import_path31.default.relative(rootDir, filePath) || filePath
+            })
+          );
+        }
         if (isCssLikeExt(resolvedExt) && !suffix) {
           augmentedSuffix = "?inline";
         }
@@ -26874,6 +29957,10 @@ if (import.meta.hot) {
 };
 
 // src/core/loaders/registry.ts
+init_source_compiler_requirement();
+function declareLoaderCapability(loader) {
+  declareSourceCompilerProvider((filePath) => loaderAcceptsFile(loader, filePath));
+}
 var registry2 = /* @__PURE__ */ new Set();
 function registerLoader(registration) {
   registry2.add(registration);
@@ -26887,12 +29974,16 @@ async function applyRegisteredLoaders(engine, config) {
       if (plugin.loaders) {
         for (const loader of plugin.loaders) {
           engine.useLoader(loader);
+          declareLoaderCapability(loader);
         }
       }
       if (plugin.setup) {
         const context = {
           config: config ?? null,
-          registerLoader: (loader) => engine.useLoader(loader)
+          registerLoader: (loader) => {
+            engine.useLoader(loader);
+            declareLoaderCapability(loader);
+          }
         };
         await plugin.setup(context);
       }
@@ -26901,6 +29992,7 @@ async function applyRegisteredLoaders(engine, config) {
   if (config?.loaders) {
     for (const loader of config.loaders) {
       engine.useLoader(loader);
+      declareLoaderCapability(loader);
     }
   }
 }
@@ -26981,6 +30073,8 @@ function recordObservedPackEntry(groupMap, entry, canonicalPaths) {
 // src/cli/commands/dev.ts
 init_reactRefreshInstrumentation();
 init_define();
+init_dpl_refusal();
+init_deployment_base();
 
 // src/core/http-cache.ts
 init_cjs_shims();
@@ -27007,25 +30101,25 @@ function weakEtagFromContent(prefix, content) {
 }
 
 // src/cli/commands/dev.ts
-var import_crypto9 = __toESM(require("crypto"), 1);
+var import_crypto11 = __toESM(require("crypto"), 1);
 var import_zlib = __toESM(require("zlib"), 1);
 init_deps_hash();
 
 // src/core/deps/dependency-environment.ts
 init_cjs_shims();
-var import_crypto8 = __toESM(require("crypto"), 1);
-var import_fs31 = __toESM(require("fs"), 1);
-var import_path34 = __toESM(require("path"), 1);
+var import_crypto10 = __toESM(require("crypto"), 1);
+var import_fs36 = __toESM(require("fs"), 1);
+var import_path40 = __toESM(require("path"), 1);
 init_lockfile();
 function uniqueRoots2(workspaceRoot, projectRoot) {
-  return Array.from(new Set([workspaceRoot, projectRoot].map((root) => import_path34.default.resolve(root))));
+  return Array.from(new Set([workspaceRoot, projectRoot].map((root) => import_path40.default.resolve(root))));
 }
 function dependencyEnvironmentWatchPaths(workspaceRoot, projectRoot) {
   const paths = /* @__PURE__ */ new Set();
   for (const root of uniqueRoots2(workspaceRoot, projectRoot)) {
-    paths.add(import_path34.default.join(root, "package.json"));
+    paths.add(import_path40.default.join(root, "package.json"));
     for (const lockfileName of LOCKFILE_ORDER) {
-      paths.add(import_path34.default.join(root, lockfileName));
+      paths.add(import_path40.default.join(root, lockfileName));
     }
   }
   return Array.from(paths).sort();
@@ -27034,11 +30128,11 @@ function validateJsonFile(filePath, contents) {
   try {
     const parsed = JSON.parse(contents.toString("utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return `${import_path34.default.basename(filePath)} must contain a JSON object`;
+      return `${import_path40.default.basename(filePath)} must contain a JSON object`;
     }
     return null;
   } catch {
-    return `${import_path34.default.basename(filePath)} is not stable valid JSON`;
+    return `${import_path40.default.basename(filePath)} is not stable valid JSON`;
   }
 }
 function validateLockfile(lockfile) {
@@ -27060,13 +30154,13 @@ function validateLockfile(lockfile) {
 }
 function readDependencyEnvironmentSnapshot(workspaceRoot, projectRoot) {
   const watchedPaths = dependencyEnvironmentWatchPaths(workspaceRoot, projectRoot);
-  const hash = import_crypto8.default.createHash("sha256");
+  const hash = import_crypto10.default.createHash("sha256");
   for (const root of uniqueRoots2(workspaceRoot, projectRoot)) {
-    const packagePath = import_path34.default.join(root, "package.json");
-    if (!import_fs31.default.existsSync(packagePath)) continue;
+    const packagePath = import_path40.default.join(root, "package.json");
+    if (!import_fs36.default.existsSync(packagePath)) continue;
     let contents;
     try {
-      contents = import_fs31.default.readFileSync(packagePath);
+      contents = import_fs36.default.readFileSync(packagePath);
     } catch {
       return { ok: false, reason: `${packagePath} could not be read`, watchedPaths };
     }
@@ -27165,14 +30259,15 @@ var DependencyEnvironmentSettler = class {
 // src/cli/commands/dev.ts
 init_federation();
 init_module_id();
+init_resolution_context();
 var IONIFY_CSS_JS_MARKER = "// ionify:css";
 var IONIFY_VENDOR_PACK_MARKER = "// ionify:vendor-pack";
 var DEPS_OPTIMIZER_OUTPUT_VERSION = getDepsOptimizerOutputVersion();
 var VENDOR_PACK_V2_REWRITE_POLICY_VERSION = 2;
 var __filename2 = (0, import_url8.fileURLToPath)(importMetaUrl);
-var __dirname = import_path35.default.dirname(__filename2);
-var CLIENT_DIR = import_path35.default.resolve(__dirname, "../client");
-var CLIENT_FALLBACK_DIR = import_path35.default.resolve(process.cwd(), "src/client");
+var __dirname = import_path41.default.dirname(__filename2);
+var CLIENT_DIR = import_path41.default.resolve(__dirname, "../client");
+var CLIENT_FALLBACK_DIR = import_path41.default.resolve(process.cwd(), "src/client");
 var DEPS_PREFIX2 = "/@deps/";
 function syncFederationGraphNodes(graph, nodes) {
   const nextIds = new Set(nodes.map((node) => node.id));
@@ -27193,15 +30288,15 @@ function dplEntrySourcesCurrent(entryPath, sourceProof, groupSources) {
 function resolvePublicDir(rootDir, value) {
   if (value === false) return null;
   const dir = typeof value === "string" && value.trim().length > 0 ? value.trim() : "public";
-  return import_path35.default.isAbsolute(dir) ? dir : import_path35.default.resolve(rootDir, dir);
+  return import_path41.default.isAbsolute(dir) ? dir : import_path41.default.resolve(rootDir, dir);
 }
 function decodePublicDirPath(publicDirAbs, urlPath) {
   if (!urlPath.startsWith("/")) return null;
-  const normalizedRoot = import_path35.default.resolve(publicDirAbs);
-  const joined = import_path35.default.resolve(normalizedRoot, "." + urlPath);
-  if (!joined.startsWith(normalizedRoot + import_path35.default.sep) && joined !== normalizedRoot) return null;
+  const normalizedRoot = import_path41.default.resolve(publicDirAbs);
+  const joined = import_path41.default.resolve(normalizedRoot, "." + urlPath);
+  if (!joined.startsWith(normalizedRoot + import_path41.default.sep) && joined !== normalizedRoot) return null;
   if (isForbiddenFsPath(joined)) return null;
-  if (isOsMetadataName(import_path35.default.basename(joined))) return null;
+  if (isOsMetadataName(import_path41.default.basename(joined))) return null;
   return joined;
 }
 function shouldTryPublicDir(reqPath) {
@@ -27215,9 +30310,9 @@ function resolveSpaFallbackPolicy(rootDir, rawValue) {
   const rawEnabled = objectValue ? objectValue.enabled : rawValue;
   const mode = rawEnabled === void 0 ? "auto" : rawEnabled === true || rawEnabled === false ? rawEnabled : rawEnabled === "auto" ? "auto" : "auto";
   const entryRaw = objectValue && typeof objectValue.entry === "string" && objectValue.entry.trim().length > 0 ? objectValue.entry.trim() : "/index.html";
-  const entryFilePath = entryRaw.startsWith("/") ? import_path35.default.join(rootDir, entryRaw) : import_path35.default.resolve(rootDir, entryRaw);
+  const entryFilePath = entryRaw.startsWith("/") ? import_path41.default.join(rootDir, entryRaw) : import_path41.default.resolve(rootDir, entryRaw);
   const disableDotRule = objectValue?.disableDotRule === true;
-  const entryExists = import_fs32.default.existsSync(entryFilePath) && import_fs32.default.statSync(entryFilePath).isFile();
+  const entryExists = import_fs37.default.existsSync(entryFilePath) && import_fs37.default.statSync(entryFilePath).isFile();
   const enabled = mode === "auto" ? entryExists : mode === true ? entryExists : false;
   return {
     enabled,
@@ -27240,7 +30335,7 @@ function isHtmlNavigationRequest(req, reqPath, query, policy) {
   if ("import" in query || "inline" in query || "raw" in query || "module" in query || "url" in query) {
     return false;
   }
-  const baseName = import_path35.default.posix.basename(reqPath);
+  const baseName = import_path41.default.posix.basename(reqPath);
   if (!policy.disableDotRule && baseName.includes(".")) {
     return false;
   }
@@ -27252,7 +30347,7 @@ function isHtmlNavigationRequest(req, reqPath, query, policy) {
   return accept.includes("text/html");
 }
 function normalizeGraphDepForClient(rootDir, dep) {
-  return dep.startsWith("http://") || dep.startsWith("https://") ? dep : import_path35.default.isAbsolute(dep) ? normalizeUrlFromFs(rootDir, dep) : dep;
+  return dep.startsWith("http://") || dep.startsWith("https://") ? dep : import_path41.default.isAbsolute(dep) ? normalizeUrlFromFs(rootDir, dep) : dep;
 }
 function rewriteCssImportSpecifiers(cssText, filePath, rootDir, moduleResolver) {
   const importRe = /@import\s+(?:url\(\s*)?(?:'([^']+)'|"([^"]+)"|([^'"\s)]+))\s*\)?[^;]*;/gi;
@@ -27285,13 +30380,13 @@ function rewriteCssImportSpecifiers(cssText, filePath, rootDir, moduleResolver) 
   return rewritten;
 }
 function readClientAssetFile(fileName) {
-  const primary = import_path35.default.join(CLIENT_DIR, fileName);
-  if (import_fs32.default.existsSync(primary)) {
-    return { filePath: primary, code: import_fs32.default.readFileSync(primary, "utf8") };
+  const primary = import_path41.default.join(CLIENT_DIR, fileName);
+  if (import_fs37.default.existsSync(primary)) {
+    return { filePath: primary, code: import_fs37.default.readFileSync(primary, "utf8") };
   }
-  const fallback = import_path35.default.join(CLIENT_FALLBACK_DIR, fileName);
-  if (import_fs32.default.existsSync(fallback)) {
-    return { filePath: fallback, code: import_fs32.default.readFileSync(fallback, "utf8") };
+  const fallback = import_path41.default.join(CLIENT_FALLBACK_DIR, fileName);
+  if (import_fs37.default.existsSync(fallback)) {
+    return { filePath: fallback, code: import_fs37.default.readFileSync(fallback, "utf8") };
   }
   throw new Error(`Missing Ionify client asset: ${fileName}`);
 }
@@ -27303,9 +30398,9 @@ function resolveHttpsMaterial(rootDir, rawValue) {
   const trimmed = rawValue.trim();
   if (!trimmed) return void 0;
   if (trimmed.includes("BEGIN ")) return trimmed;
-  const candidate = import_path35.default.isAbsolute(trimmed) ? trimmed : import_path35.default.resolve(rootDir, trimmed);
-  if (!import_fs32.default.existsSync(candidate)) return void 0;
-  return import_fs32.default.readFileSync(candidate);
+  const candidate = import_path41.default.isAbsolute(trimmed) ? trimmed : import_path41.default.resolve(rootDir, trimmed);
+  if (!import_fs37.default.existsSync(candidate)) return void 0;
+  return import_fs37.default.readFileSync(candidate);
 }
 function ensureDevHttpsOptions(httpsConfig, rootDir, ionifyDir) {
   if (!httpsConfig) return null;
@@ -27321,11 +30416,11 @@ function ensureDevHttpsOptions(httpsConfig, rootDir, ionifyDir) {
       };
     }
   }
-  const certDir = import_path35.default.join(ionifyDir, "certs");
-  const keyPath = import_path35.default.join(certDir, "dev-server.key");
-  const certPath = import_path35.default.join(certDir, "dev-server.crt");
-  if (!import_fs32.default.existsSync(keyPath) || !import_fs32.default.existsSync(certPath)) {
-    import_fs32.default.mkdirSync(certDir, { recursive: true });
+  const certDir = import_path41.default.join(ionifyDir, "certs");
+  const keyPath = import_path41.default.join(certDir, "dev-server.key");
+  const certPath = import_path41.default.join(certDir, "dev-server.crt");
+  if (!import_fs37.default.existsSync(keyPath) || !import_fs37.default.existsSync(certPath)) {
+    import_fs37.default.mkdirSync(certDir, { recursive: true });
     const generated = loadSelfsigned().generate(
       [
         { name: "commonName", value: "localhost" },
@@ -27347,19 +30442,19 @@ function ensureDevHttpsOptions(httpsConfig, rootDir, ionifyDir) {
         ]
       }
     );
-    import_fs32.default.writeFileSync(keyPath, generated.private, "utf8");
-    import_fs32.default.writeFileSync(certPath, generated.cert, "utf8");
+    import_fs37.default.writeFileSync(keyPath, generated.private, "utf8");
+    import_fs37.default.writeFileSync(certPath, generated.cert, "utf8");
   }
   return {
-    key: import_fs32.default.readFileSync(keyPath),
-    cert: import_fs32.default.readFileSync(certPath)
+    key: import_fs37.default.readFileSync(keyPath),
+    cert: import_fs37.default.readFileSync(certPath)
   };
 }
 function devResponseTakesDefine(filePath) {
   return guessContentType(filePath).startsWith("application/javascript");
 }
 function guessContentType(filePath) {
-  const ext = import_path35.default.extname(filePath);
+  const ext = import_path41.default.extname(filePath);
   if (ext === ".html") return "text/html; charset=utf-8";
   if (isCssLikeExt(ext)) return "text/css; charset=utf-8";
   if (ext === ".json") return "application/json; charset=utf-8";
@@ -27400,16 +30495,16 @@ function selectPrecompressedVariant(req, baseFilePath) {
   const enc = value.toLowerCase();
   if (enc.includes("br")) {
     const brPath = `${baseFilePath}.br`;
-    if (import_fs32.default.existsSync(brPath)) return { filePath: brPath, encoding: "br" };
+    if (import_fs37.default.existsSync(brPath)) return { filePath: brPath, encoding: "br" };
   }
   if (enc.includes("gzip")) {
     const gzPath = `${baseFilePath}.gz`;
-    if (import_fs32.default.existsSync(gzPath)) return { filePath: gzPath, encoding: "gzip" };
+    if (import_fs37.default.existsSync(gzPath)) return { filePath: gzPath, encoding: "gzip" };
   }
   return null;
 }
 function sendPrecompressedFile(req, res, status, contentType, variant, opts) {
-  const stat = import_fs32.default.statSync(variant.filePath);
+  const stat = import_fs37.default.statSync(variant.filePath);
   const etag = weakEtagFromStat(opts.etagPrefix, stat);
   res.setHeader("Content-Type", contentType);
   res.setHeader("Cache-Control", opts.cacheControl);
@@ -27422,7 +30517,7 @@ function sendPrecompressedFile(req, res, status, contentType, variant, opts) {
     return;
   }
   res.statusCode = status;
-  res.end(import_fs32.default.readFileSync(variant.filePath));
+  res.end(import_fs37.default.readFileSync(variant.filePath));
 }
 function looksLikeIonifyCssJsModule(body) {
   const head = body.subarray(0, 96).toString("utf8");
@@ -27432,9 +30527,9 @@ function computeDepsStampHash(depsAbs) {
   if (!depsAbs.length) return "0";
   const entries = [];
   for (const dep of depsAbs) {
-    const abs = import_path35.default.resolve(dep);
+    const abs = import_path41.default.resolve(dep);
     try {
-      entries.push(`${abs}:${getCacheKey(import_fs32.default.readFileSync(abs))}`);
+      entries.push(`${abs}:${getCacheKey(import_fs37.default.readFileSync(abs))}`);
     } catch {
       entries.push(`${abs}:missing`);
     }
@@ -27466,10 +30561,10 @@ function sendBuffer(req, res, status, contentType, body, opts) {
   res.end(body);
 }
 function readProjectPackageJson2(rootDir) {
-  const pkgPath = import_path35.default.join(rootDir, "package.json");
-  if (!import_fs32.default.existsSync(pkgPath)) return null;
+  const pkgPath = import_path41.default.join(rootDir, "package.json");
+  if (!import_fs37.default.existsSync(pkgPath)) return null;
   try {
-    return JSON.parse(import_fs32.default.readFileSync(pkgPath, "utf8"));
+    return JSON.parse(import_fs37.default.readFileSync(pkgPath, "utf8"));
   } catch {
     return null;
   }
@@ -27480,7 +30575,7 @@ function detectVendorSpecifiers(pkgJson) {
 function computeSubpathForDep2(fsPath, pkg) {
   const computed = computeSubpathFromEntryPath(fsPath);
   if (computed) return computed;
-  if (import_fs32.default.existsSync(fsPath)) return null;
+  if (import_fs37.default.existsSync(fsPath)) return null;
   const raw = pkg?.subpath;
   if (typeof raw === "string") {
     const cleaned = raw.replace(/^\.\//, "").replace(/^\/+/, "");
@@ -27607,11 +30702,11 @@ function buildRouteHintClientKey(req) {
   return key.length > 2 ? key : null;
 }
 function pruneDepsCache(ionifyDir, depsHash) {
-  const depsRoot = import_path35.default.join(ionifyDir, "deps");
-  if (!import_fs32.default.existsSync(depsRoot)) return;
-  const entries = import_fs32.default.readdirSync(depsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
-    const fullPath = import_path35.default.join(depsRoot, entry.name);
-    const stat = import_fs32.default.statSync(fullPath);
+  const depsRoot = import_path41.default.join(ionifyDir, "deps");
+  if (!import_fs37.default.existsSync(depsRoot)) return;
+  const entries = import_fs37.default.readdirSync(depsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
+    const fullPath = import_path41.default.join(depsRoot, entry.name);
+    const stat = import_fs37.default.statSync(fullPath);
     return { name: entry.name, path: fullPath, mtimeMs: stat.mtimeMs };
   }).sort((a, b) => b.mtimeMs - a.mtimeMs);
   const keep = /* @__PURE__ */ new Set();
@@ -27621,13 +30716,13 @@ function pruneDepsCache(ionifyDir, depsHash) {
   }
   for (const entry of entries) {
     if (!keep.has(entry.name)) {
-      import_fs32.default.rmSync(entry.path, { recursive: true, force: true });
+      import_fs37.default.rmSync(entry.path, { recursive: true, force: true });
     }
   }
 }
 function dplImportersOfRetiredRoutes(depsRoot) {
   try {
-    const parsed = JSON.parse(import_fs32.default.readFileSync(import_path35.default.join(depsRoot, "manifest.json"), "utf8"));
+    const parsed = JSON.parse(import_fs37.default.readFileSync(import_path41.default.join(depsRoot, "manifest.json"), "utf8"));
     const retired = new Set(Array.isArray(parsed?.retiredRouteKeys) ? parsed.retiredRouteKeys : []);
     if (retired.size === 0) return [];
     const entries = parsed?.entries ?? {};
@@ -27651,10 +30746,10 @@ function dplImportersOfRetiredRoutes(depsRoot) {
   }
 }
 function loadDepsManifestIndex(depsRoot) {
-  const manifestPath = import_path35.default.join(depsRoot, "manifest.json");
-  if (!import_fs32.default.existsSync(manifestPath)) return /* @__PURE__ */ new Map();
+  const manifestPath = import_path41.default.join(depsRoot, "manifest.json");
+  if (!import_fs37.default.existsSync(manifestPath)) return /* @__PURE__ */ new Map();
   try {
-    const raw = import_fs32.default.readFileSync(manifestPath, "utf8");
+    const raw = import_fs37.default.readFileSync(manifestPath, "utf8");
     const parsed = JSON.parse(raw);
     const entries = parsed?.entries ?? {};
     const groupSources = parsed?.linkedGroupSources ?? {};
@@ -27700,16 +30795,16 @@ function loadDepsManifestIndex(depsRoot) {
   }
 }
 function readJsonFile4(filePath) {
-  if (!import_fs32.default.existsSync(filePath)) return null;
+  if (!import_fs37.default.existsSync(filePath)) return null;
   try {
-    return JSON.parse(import_fs32.default.readFileSync(filePath, "utf8"));
+    return JSON.parse(import_fs37.default.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 function writeJsonFile4(filePath, data) {
   try {
-    import_fs32.default.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
+    import_fs37.default.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
   } catch {
   }
 }
@@ -27717,7 +30812,7 @@ function normalizeAbsList(values) {
   if (!Array.isArray(values)) return [];
   return Array.from(
     new Set(
-      values.filter((value) => typeof value === "string" && value.length > 0).map((value) => import_path35.default.resolve(value))
+      values.filter((value) => typeof value === "string" && value.length > 0).map((value) => import_path41.default.resolve(value))
     )
   ).sort();
 }
@@ -27729,11 +30824,14 @@ function compileTailwindStampForRecipe(tailwindGraphContent) {
   return tailwindGraphContent?.enabled === true && typeof tailwindGraphContent.stamp === "string" && tailwindGraphContent.stamp.length > 0 ? tailwindGraphContent.stamp : "none";
 }
 function devCssConfigEffect(rootDir) {
-  return cssConfigEffect(rootDir, process.env.IONIFY_STATE_DIR || import_path35.default.join(rootDir, ".ionify"));
+  return cssConfigEffect(rootDir, process.env.IONIFY_STATE_DIR || import_path41.default.join(rootDir, ".ionify"));
 }
-function devCssMetaIsCurrent(meta, contentHash, modules, rootDir) {
+function devCssMetaIsCurrent(meta, contentHash, modules, rootDir, filePath, modulesOptions) {
   if (!meta || typeof meta !== "object") return false;
   if (meta.version !== DEV_CSS_META_VERSION || meta.baseHash !== contentHash || meta.modules !== modules) return false;
+  if (cssMetaConcealsUnloadedPostcssConfig(meta, filePath, modulesOptions, () => postcssConfigDiscovery(rootDir).selected)) {
+    return false;
+  }
   if (typeof meta.depsStampHash !== "string" || meta.depsStampHash.length === 0) return false;
   if (meta.configEffect !== cssConfigEffectIdentity(devCssConfigEffect(rootDir), cssMetaTailwindCompiled(meta.tailwindGraphContent))) {
     return false;
@@ -27760,6 +30858,7 @@ function buildDevCssMeta(options) {
     version: DEV_CSS_META_VERSION,
     baseHash: options.contentHash,
     pipelineHash: options.pipelineHash,
+    ...options.postcssConfigFile !== void 0 ? { postcssConfig: postcssConfigRecordId(options.rootDir, options.postcssConfigFile) } : {},
     depsStampHash: computeDepsStampHash([...deps, ...urlDeps]),
     deps,
     urlDeps,
@@ -27848,7 +30947,7 @@ function buildVendorPackPlan(options) {
     if (seen.has(candidate.fileName)) continue;
     const sizeBytes = candidate.signals.sizeBytes ?? 0;
     if (totalBytes + sizeBytes > maxBytes) continue;
-    if (!candidate.entryPath || !import_fs32.default.existsSync(candidate.entryPath)) continue;
+    if (!candidate.entryPath || !import_fs37.default.existsSync(candidate.entryPath)) continue;
     seen.add(candidate.fileName);
     totalBytes += sizeBytes;
     selected.push(candidate);
@@ -27889,7 +30988,7 @@ async function startDevServer({
   process.env.MODE = envMode;
   const userConfig = await loadIonifyConfig(process.cwd(), envMode);
   const configuredExternalSpecifiers = collectConfiguredExternalSpecifiers(userConfig);
-  const projectRootOverride = userConfig?.root ? import_path35.default.resolve(userConfig.root) : null;
+  const projectRootOverride = userConfig?.root ? import_path41.default.resolve(userConfig.root) : null;
   const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), {
     projectRootOverride
   });
@@ -27933,7 +31032,7 @@ async function startDevServer({
     combineEnv: process.env.IONIFY_SCOPE_HOIST_COMBINE
   });
   const resolvedEntries = userConfig?.entry ? (Array.isArray(userConfig.entry) ? userConfig.entry : [userConfig.entry]).map(
-    (entry) => entry.startsWith("/") ? import_path35.default.join(rootDir, entry) : import_path35.default.resolve(rootDir, entry)
+    (entry) => entry.startsWith("/") ? import_path41.default.join(rootDir, entry) : import_path41.default.resolve(rootDir, entry)
   ) : void 0;
   const pluginNames = Array.isArray(userConfig?.plugins) ? userConfig.plugins.map((p) => typeof p === "string" ? p : p?.name).filter((name) => typeof name === "string" && name.length > 0) : void 0;
   const rawVersionInputs = {
@@ -27945,6 +31044,7 @@ async function startDevServer({
     entry: resolvedEntries ?? null,
     resolveOptions: {
       alias: userConfig?.resolve?.alias,
+      tsconfigPaths: tsconfigPathsIdentity(getResolutionContext()),
       builtinFallback: userConfig?.resolve?.builtinFallback,
       runtimeGlobals: userConfig?.resolve?.runtimeGlobals,
       extensions: userConfig?.resolve?.extensions,
@@ -27962,7 +31062,7 @@ async function startDevServer({
   const configHash = computeGraphVersion(rawVersionInputs);
   logInfo(`[Dev] Version hash: ${configHash}`);
   process.env.IONIFY_CONFIG_HASH = configHash;
-  const casRoot = import_path35.default.join(ionifyDir, "cas");
+  const casRoot = import_path41.default.join(ionifyDir, "cas");
   const lockfile = readLockfile(workspace.workspaceRoot, rootDir);
   if (lockfile) {
     const countLabel = lockfile.packageCount === null ? "unknown" : lockfile.packageCount;
@@ -27985,13 +31085,13 @@ async function startDevServer({
   logInfo(`[deps] depsHash: ${depsHash} from ${lockfile?.name ?? "config"}`);
   process.env.IONIFY_DEPS_HASH = depsHash;
   const depsRuntimeUrl2 = (fileName) => formatDepsRuntimeUrl(fileName, depsHash);
-  let depsRoot = import_path35.default.join(ionifyDir, "deps", depsHash);
-  import_fs32.default.mkdirSync(depsRoot, { recursive: true });
+  let depsRoot = import_path41.default.join(ionifyDir, "deps", depsHash);
+  import_fs37.default.mkdirSync(depsRoot, { recursive: true });
   let dplRouteTableCache = null;
   const dplRouteTable = () => {
     let key;
     try {
-      const stat = import_fs32.default.statSync(import_path35.default.join(depsRoot, "manifest.json"));
+      const stat = import_fs37.default.statSync(import_path41.default.join(depsRoot, "manifest.json"));
       key = `${depsRoot}|${stat.size}|${stat.mtimeMs}`;
     } catch {
       return [];
@@ -28005,7 +31105,7 @@ async function startDevServer({
   const dplStoredRouteSet = () => {
     let key;
     try {
-      const stat = import_fs32.default.statSync(import_path35.default.join(depsRoot, "manifest.json"));
+      const stat = import_fs37.default.statSync(import_path41.default.join(depsRoot, "manifest.json"));
       key = `${depsRoot}|${stat.size}|${stat.mtimeMs}`;
     } catch {
       return null;
@@ -28034,14 +31134,14 @@ async function startDevServer({
   let devStableServedCount = 0;
   const writeDevStableSentinel = () => {
     try {
-      const sentinelPath = import_path35.default.join(depsRoot, ".dev-stable");
+      const sentinelPath = import_path41.default.join(depsRoot, ".dev-stable");
       const payload = {
         ts: (/* @__PURE__ */ new Date()).toISOString(),
         depsHash,
         nodeEnv: depsNodeEnv,
         servedDepCount: devStableServedCount
       };
-      import_fs32.default.writeFileSync(sentinelPath, JSON.stringify(payload));
+      import_fs37.default.writeFileSync(sentinelPath, JSON.stringify(payload));
     } catch {
     }
   };
@@ -28075,7 +31175,7 @@ async function startDevServer({
   };
   const realpathOrSelf2 = (filePath) => {
     try {
-      return import_fs32.default.realpathSync(filePath);
+      return import_fs37.default.realpathSync(filePath);
     } catch {
       return filePath;
     }
@@ -28086,7 +31186,7 @@ async function startDevServer({
     const seen = /* @__PURE__ */ new Set();
     for (const depAbs of depAbsPaths) {
       if (typeof depAbs !== "string" || depAbs.length === 0) continue;
-      if (!depAbs.includes(`${import_path35.default.sep}node_modules${import_path35.default.sep}`)) continue;
+      if (!depAbs.includes(`${import_path41.default.sep}node_modules${import_path41.default.sep}`)) continue;
       const canonical = realpathOrSelf2(depAbs);
       if (seen.has(canonical)) continue;
       seen.add(canonical);
@@ -28098,7 +31198,7 @@ async function startDevServer({
       let hash = entry?.artifactHash ?? null;
       if (!hash) {
         try {
-          hash = import_crypto9.default.createHash("sha256").update(import_fs32.default.readFileSync(canonical)).digest("hex");
+          hash = import_crypto11.default.createHash("sha256").update(import_fs37.default.readFileSync(canonical)).digest("hex");
         } catch {
           continue;
         }
@@ -28113,20 +31213,20 @@ async function startDevServer({
     let processed = 0;
     while (queue.length && processed < 2e3) {
       const absPath = queue.shift();
-      if (!import_path35.default.isAbsolute(absPath)) continue;
+      if (!import_path41.default.isAbsolute(absPath)) continue;
       const canonical = realpathOrSelf2(absPath);
       if (seen.has(canonical)) continue;
       seen.add(canonical);
-      if (canonical.includes(`${import_path35.default.sep}node_modules${import_path35.default.sep}`)) {
+      if (canonical.includes(`${import_path41.default.sep}node_modules${import_path41.default.sep}`)) {
         recordDepLeafGraphNodes([canonical]);
         continue;
       }
       if (graph.getNode(canonical)) continue;
-      if (!import_fs32.default.existsSync(canonical)) continue;
-      const extName = import_path35.default.extname(canonical).toLowerCase();
+      if (!import_fs37.default.existsSync(canonical)) continue;
+      const extName = import_path41.default.extname(canonical).toLowerCase();
       if (isAssetExt(extName)) {
         try {
-          const assetHash = import_crypto9.default.createHash("sha256").update(import_fs32.default.readFileSync(canonical)).digest("hex");
+          const assetHash = import_crypto11.default.createHash("sha256").update(import_fs37.default.readFileSync(canonical)).digest("hex");
           graph.recordFile(canonical, assetHash, [], [], "asset");
         } catch {
         }
@@ -28135,7 +31235,7 @@ async function startDevServer({
       if (!graphCompletionExts.has(extName)) continue;
       let code;
       try {
-        code = import_fs32.default.readFileSync(canonical, "utf8");
+        code = import_fs37.default.readFileSync(canonical, "utf8");
       } catch {
         continue;
       }
@@ -28172,7 +31272,7 @@ async function startDevServer({
   const pendingGraphCompletionSeeds = /* @__PURE__ */ new Set();
   const enqueueLocalGraphCompletion = (seedAbsPaths) => {
     for (const depAbs of seedAbsPaths) {
-      if (typeof depAbs !== "string" || depAbs.length === 0 || !import_path35.default.isAbsolute(depAbs)) continue;
+      if (typeof depAbs !== "string" || depAbs.length === 0 || !import_path41.default.isAbsolute(depAbs)) continue;
       pendingGraphCompletionSeeds.add(depAbs);
     }
   };
@@ -28192,8 +31292,8 @@ async function startDevServer({
     packEntryFileNameKeys.observe(entry.entryPath);
     return recordObservedPackEntry(groupMap, entry, packEntryCanonicalPaths);
   };
-  const depUsageStatePath = () => import_path35.default.join(depsRoot, "deps-usage.v2.json");
-  const legacyDepUsageStatePath = () => import_path35.default.join(depsRoot, "deps-usage.v1.json");
+  const depUsageStatePath = () => import_path41.default.join(depsRoot, "deps-usage.v2.json");
+  const legacyDepUsageStatePath = () => import_path41.default.join(depsRoot, "deps-usage.v1.json");
   const directDepUsageFileNames = /* @__PURE__ */ new Set();
   const setDirectDepUsageFileNames = (index) => {
     directDepUsageFileNames.clear();
@@ -28241,7 +31341,7 @@ async function startDevServer({
     if (!cleaned || cleaned === "." || cleaned === "index") return null;
     return cleaned;
   };
-  const escapeRegExp2 = (value) => {
+  const escapeRegExp3 = (value) => {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   };
   const compileManualPackMatchers2 = (patterns) => {
@@ -28250,7 +31350,7 @@ async function startDevServer({
       const pattern = String(rawPattern ?? "").trim();
       if (!pattern) continue;
       if (pattern.includes("*")) {
-        const source = `^${escapeRegExp2(pattern).replace(/\\\*/g, ".*")}$`;
+        const source = `^${escapeRegExp3(pattern).replace(/\\\*/g, ".*")}$`;
         let re = null;
         try {
           re = new RegExp(source);
@@ -28326,8 +31426,8 @@ async function startDevServer({
   const vendorPacksMode = vendorPacksForce ? "force" : "auto";
   const vendorPackMaxBytes = typeof userConfig?.optimizeDeps?.vendorPackMaxBytes === "number" && userConfig.optimizeDeps.vendorPackMaxBytes > 0 ? Math.floor(userConfig.optimizeDeps.vendorPackMaxBytes) : 600 * 1024;
   const vendorPackMaxMembers = typeof userConfig?.optimizeDeps?.vendorPackMaxMembers === "number" && userConfig.optimizeDeps.vendorPackMaxMembers > 0 ? Math.floor(userConfig.optimizeDeps.vendorPackMaxMembers) : 25;
-  const vendorPackPlanPath = () => import_path35.default.join(depsRoot, "vendor-pack.app.json");
-  const vendorPackRequestsPath = () => import_path35.default.join(depsRoot, "deps-requests.json");
+  const vendorPackPlanPath = () => import_path41.default.join(depsRoot, "vendor-pack.app.json");
+  const vendorPackRequestsPath = () => import_path41.default.join(depsRoot, "deps-requests.json");
   let vendorPackLastRequestCounts = vendorPacksEnabled ? loadDepRequestCounts(vendorPackRequestsPath()) : /* @__PURE__ */ new Map();
   const vendorPackPlanFromDisk = vendorPacksForce ? readJsonFile4(vendorPackPlanPath()) : null;
   const vendorPackPlanFromDiskValid = vendorPacksForce && vendorPackPlanFromDisk && typeof vendorPackPlanFromDisk?.depsHash === "string" && vendorPackPlanFromDisk.depsHash === depsHash && Array.isArray(vendorPackPlanFromDisk?.members) ? vendorPackPlanFromDisk : null;
@@ -28354,7 +31454,7 @@ async function startDevServer({
   }
   for (const member of vendorPackMembers) {
     if (!member?.fileName || !member?.entryPath) continue;
-    if (!import_fs32.default.existsSync(member.entryPath)) continue;
+    if (!import_fs37.default.existsSync(member.entryPath)) continue;
     if (vendorPackFileNameSet.has(member.fileName)) continue;
     vendorPackFileNameSet.add(member.fileName);
     vendorPackEntries.push({
@@ -28414,10 +31514,10 @@ async function startDevServer({
     const vendorKey = getCacheKey(
       `vendor:v1:${vendorDeps.map((d) => `${d.specifier}:${d.fileName}`).sort().join("|")}`
     );
-    const filePath = import_path35.default.join(depsRoot, vendorPackFileName);
-    if (import_fs32.default.existsSync(filePath)) {
+    const filePath = import_path41.default.join(depsRoot, vendorPackFileName);
+    if (import_fs37.default.existsSync(filePath)) {
       try {
-        const head = import_fs32.default.readFileSync(filePath, "utf8").slice(0, 256);
+        const head = import_fs37.default.readFileSync(filePath, "utf8").slice(0, 256);
         if (head.includes(`${IONIFY_VENDOR_PACK_MARKER} ${vendorKey}`)) return;
       } catch {
       }
@@ -28429,11 +31529,11 @@ async function startDevServer({
 ${imports}
 `;
     try {
-      import_fs32.default.writeFileSync(filePath, body, "utf8");
+      import_fs37.default.writeFileSync(filePath, body, "utf8");
     } catch {
     }
   };
-  const vendorPackV2IndexPath = () => import_path35.default.join(depsRoot, "vendor-pack.v2.index.json");
+  const vendorPackV2IndexPath = () => import_path41.default.join(depsRoot, "vendor-pack.v2.index.json");
   const vendorPackV2AllowedPrefix = vendorPacksManual ? "vendor-pack.manual." : vendorPacksProgressive ? "vendor-pack.feature." : null;
   let vendorPackV2 = new VendorPackV2IndexManager({
     depsRoot,
@@ -28443,7 +31543,7 @@ ${imports}
     log: { info: logInfo, warn: logWarn }
   });
   vendorPackV2.loadFromDisk();
-  const routeHintStatePath = import_path35.default.join(ionifyDir, "route-hints.v1.json");
+  const routeHintStatePath = import_path41.default.join(ionifyDir, "route-hints.v1.json");
   const routeHints = new RouteHintIndex(routeHintStatePath);
   const startupPolicyRaw = userConfig?.startupPolicy;
   const startupPolicyObject = startupPolicyRaw && typeof startupPolicyRaw === "object" && !Array.isArray(startupPolicyRaw) ? startupPolicyRaw : {};
@@ -28462,8 +31562,8 @@ ${imports}
     maxEagerSourceBytes: typeof startupPolicyObject.maxEagerSourceBytes === "number" ? startupPolicyObject.maxEagerSourceBytes : 128 * 1024,
     maxEagerTotalBytes: typeof startupPolicyObject.maxEagerTotalBytes === "number" ? startupPolicyObject.maxEagerTotalBytes : 384 * 1024
   };
-  const startupObservationStatePath = import_path35.default.join(ionifyDir, "startup-observations.v1.json");
-  const startupPolicyStatePath = import_path35.default.join(ionifyDir, "startup-policy.v1.json");
+  const startupObservationStatePath = import_path41.default.join(ionifyDir, "startup-observations.v1.json");
+  const startupPolicyStatePath = import_path41.default.join(ionifyDir, "startup-policy.v1.json");
   const startupObservations = new StartupObservationIndex(startupObservationStatePath);
   let startupPolicySnapshot = loadStartupPolicySnapshot(startupPolicyStatePath);
   const startupInstrumentJavaScriptBuffer = (buffer) => instrumentJavaScriptBuffer(buffer, startupPolicyObserveEvaluations);
@@ -28472,10 +31572,10 @@ ${imports}
   const resolveBootstrapEntryFile = (rawEntryPath) => {
     const raw = String(rawEntryPath || "").trim();
     if (!raw) return null;
-    const candidates = import_path35.default.isAbsolute(raw) ? [raw, import_path35.default.join(rootDir, raw.replace(/^\/+/, ""))] : [import_path35.default.resolve(rootDir, raw)];
+    const candidates = import_path41.default.isAbsolute(raw) ? [raw, import_path41.default.join(rootDir, raw.replace(/^\/+/, ""))] : [import_path41.default.resolve(rootDir, raw)];
     for (const candidate of candidates) {
       if (!candidate) continue;
-      if (import_fs32.default.existsSync(candidate)) return candidate;
+      if (import_fs37.default.existsSync(candidate)) return candidate;
     }
     return null;
   };
@@ -28485,12 +31585,12 @@ ${imports}
     }
     const entries = [];
     for (const candidate of [
-      import_path35.default.join(rootDir, "src", "main.tsx"),
-      import_path35.default.join(rootDir, "src", "main.ts"),
-      import_path35.default.join(rootDir, "src", "index.tsx"),
-      import_path35.default.join(rootDir, "src", "index.ts")
+      import_path41.default.join(rootDir, "src", "main.tsx"),
+      import_path41.default.join(rootDir, "src", "main.ts"),
+      import_path41.default.join(rootDir, "src", "index.tsx"),
+      import_path41.default.join(rootDir, "src", "index.ts")
     ]) {
-      if (import_fs32.default.existsSync(candidate)) entries.push(candidate);
+      if (import_fs37.default.existsSync(candidate)) entries.push(candidate);
     }
     return entries;
   })();
@@ -28499,7 +31599,7 @@ ${imports}
     if (!fileName) return [];
     const fileNames = resolveAuthoritativeDepPreloadFiles({
       fileName,
-      fileExists: (candidateFileName) => import_fs32.default.existsSync(import_path35.default.join(depsRoot, candidateFileName)),
+      fileExists: (candidateFileName) => import_fs37.default.existsSync(import_path41.default.join(depsRoot, candidateFileName)),
       fileNameToPackFile: vendorPackV2.fileNameToPackFile,
       packFileToChunkFiles: vendorPackV2.packFileToChunkFiles,
       packFileToSharedFile: vendorPackV2.packFileToSharedFile,
@@ -28522,10 +31622,10 @@ ${imports}
       allowedRoots,
       workspaceRoot: workspace.workspaceRoot
     });
-    if (!resolved || !import_fs32.default.existsSync(resolved)) return false;
-    const stat = import_fs32.default.statSync(resolved);
+    if (!resolved || !import_fs37.default.existsSync(resolved)) return false;
+    const stat = import_fs37.default.statSync(resolved);
     if (stat.isDirectory()) return false;
-    const ext = import_path35.default.extname(resolved).toLowerCase();
+    const ext = import_path41.default.extname(resolved).toLowerCase();
     if (ext === ".json") {
       const query = new URLSearchParams(parsedHint.query || "");
       return query.has("import") || query.has("raw");
@@ -28541,10 +31641,10 @@ ${imports}
     const parsed = import_url7.default.parse(assetUrl);
     const pathname = parsed.pathname || "";
     if (!pathname) return null;
-    const candidatePath = kind === "dep" && pathname.startsWith(DEPS_PREFIX2) ? import_path35.default.join(depsRoot, pathname.slice(DEPS_PREFIX2.length)) : decodePublicPath(rootDir, pathname, { allowedRoots, workspaceRoot: workspace.workspaceRoot });
-    if (!candidatePath || !import_fs32.default.existsSync(candidatePath)) return null;
+    const candidatePath = kind === "dep" && pathname.startsWith(DEPS_PREFIX2) ? import_path41.default.join(depsRoot, pathname.slice(DEPS_PREFIX2.length)) : decodePublicPath(rootDir, pathname, { allowedRoots, workspaceRoot: workspace.workspaceRoot });
+    if (!candidatePath || !import_fs37.default.existsSync(candidatePath)) return null;
     try {
-      const stat = import_fs32.default.statSync(candidatePath);
+      const stat = import_fs37.default.statSync(candidatePath);
       return stat.isFile() ? stat.size : null;
     } catch {
       return null;
@@ -28603,20 +31703,20 @@ ${imports}
     const maxSourceFiles = 32;
     while (queue.length > 0 && visited.size < maxSourceFiles) {
       const nextPath = queue.shift();
-      if (!nextPath || !import_fs32.default.existsSync(nextPath)) continue;
+      if (!nextPath || !import_fs37.default.existsSync(nextPath)) continue;
       const canonicalPath3 = (() => {
         try {
-          return import_fs32.default.realpathSync(nextPath);
+          return import_fs37.default.realpathSync(nextPath);
         } catch {
           return nextPath;
         }
       })();
       if (visited.has(canonicalPath3)) continue;
       visited.add(canonicalPath3);
-      if (!bootstrapSourceExts.has(import_path35.default.extname(canonicalPath3).toLowerCase())) continue;
+      if (!bootstrapSourceExts.has(import_path41.default.extname(canonicalPath3).toLowerCase())) continue;
       let code = "";
       try {
-        code = import_fs32.default.readFileSync(canonicalPath3, "utf8");
+        code = import_fs37.default.readFileSync(canonicalPath3, "utf8");
       } catch {
         continue;
       }
@@ -28641,10 +31741,10 @@ ${imports}
         configuredExternalSpecifiers
       );
       for (const localDep of localDeps) {
-        if (!import_path35.default.isAbsolute(localDep)) continue;
-        if (!import_fs32.default.existsSync(localDep)) continue;
-        if (localDep.includes(`${import_path35.default.sep}node_modules${import_path35.default.sep}`)) continue;
-        if (!bootstrapSourceExts.has(import_path35.default.extname(localDep).toLowerCase())) continue;
+        if (!import_path41.default.isAbsolute(localDep)) continue;
+        if (!import_fs37.default.existsSync(localDep)) continue;
+        if (localDep.includes(`${import_path41.default.sep}node_modules${import_path41.default.sep}`)) continue;
+        if (!bootstrapSourceExts.has(import_path41.default.extname(localDep).toLowerCase())) continue;
         queue.push(localDep);
       }
       for (const externalDep of externalDeps) {
@@ -28699,14 +31799,14 @@ ${imports}
       `[deps] vendorPacks:auto enabled but feature packs are unavailable (${reasons.join(", ")}). Falling back to per-entry deps.`
     );
   }
-  const featurePackIndexPath = () => import_path35.default.join(depsRoot, "vendor-pack.feature.index.json");
-  const featurePackStatePathFor = (group) => import_path35.default.join(depsRoot, `vendor-pack.feature.${group}.json`);
-  const featurePackSlimStatePathFor = (group) => import_path35.default.join(depsRoot, `vendor-pack.feature.${group}.slim.json`);
+  const featurePackIndexPath = () => import_path41.default.join(depsRoot, "vendor-pack.feature.index.json");
+  const featurePackStatePathFor = (group) => import_path41.default.join(depsRoot, `vendor-pack.feature.${group}.json`);
+  const featurePackSlimStatePathFor = (group) => import_path41.default.join(depsRoot, `vendor-pack.feature.${group}.slim.json`);
   const discoverFeaturePackGroupsFromDisk = () => {
     if (!featurePacksEnabled) return [];
     let names = [];
     try {
-      names = import_fs32.default.readdirSync(depsRoot);
+      names = import_fs37.default.readdirSync(depsRoot);
     } catch {
       return [];
     }
@@ -28738,9 +31838,9 @@ ${imports}
       if (typeof fileName !== "string" || typeof chunkGroupId !== "string") continue;
       if (!fileName.endsWith(".js")) continue;
       rawCount += 1;
-      const shared = import_path35.default.join(depsRoot, `shared.${chunkGroupId}.js`);
-      const wrapper = import_path35.default.join(depsRoot, fileName);
-      if (!import_fs32.default.existsSync(shared) || !import_fs32.default.existsSync(wrapper)) continue;
+      const shared = import_path41.default.join(depsRoot, `shared.${chunkGroupId}.js`);
+      const wrapper = import_path41.default.join(depsRoot, fileName);
+      if (!import_fs37.default.existsSync(shared) || !import_fs37.default.existsSync(wrapper)) continue;
       featurePackFileNameToChunkGroup.set(fileName, chunkGroupId);
     }
     if (rawCount > 0 && featurePackFileNameToChunkGroup.size !== rawCount) {
@@ -28788,8 +31888,8 @@ ${imports}
     manualObserved.set(def.group, /* @__PURE__ */ new Map());
   }
   const manualHasCore = manualObserved.has("core");
-  const manualPackStatePathFor = (group) => import_path35.default.join(depsRoot, `vendor-pack.manual.${group}.json`);
-  const manualPackSlimStatePathFor = (group) => import_path35.default.join(depsRoot, `vendor-pack.manual.${group}.slim.json`);
+  const manualPackStatePathFor = (group) => import_path41.default.join(depsRoot, `vendor-pack.manual.${group}.json`);
+  const manualPackSlimStatePathFor = (group) => import_path41.default.join(depsRoot, `vendor-pack.manual.${group}.slim.json`);
   const updateManualState = (group, next) => {
     const stamped = { ...next, outputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION };
     manualState.set(group, stamped);
@@ -28818,7 +31918,7 @@ ${imports}
     for (const entry of entries) {
       if (selected.length >= vendorPackMaxMembers) break;
       if (seen.has(entry.fileName)) continue;
-      if (!entry.entryPath || !import_fs32.default.existsSync(entry.entryPath)) continue;
+      if (!entry.entryPath || !import_fs37.default.existsSync(entry.entryPath)) continue;
       if (isCoreSingletonDepFileName(entry.fileName)) continue;
       if (manualHasCore && group !== "core" && vendorDepFileNames.has(entry.fileName)) continue;
       const sizeBytes = depsManifestIndex.get(entry.fileName)?.sizeBytes ?? 0;
@@ -29033,14 +32133,14 @@ ${imports}
               if (!hasAnyUsage) continue;
               const existingSlim = manualSlimState.get(next);
               if (existingSlim && existingSlim.status === "ready" && existingSlim.depsHash === depsHash && existingSlim.group === next && existingSlim.chunkGroupId && existingSlim.sharedFileName && Array.isArray(existingSlim.entries) && existingSlim.entries.length > 0) {
-                const sharedPath = import_path35.default.join(depsRoot, existingSlim.sharedFileName);
+                const sharedPath = import_path41.default.join(depsRoot, existingSlim.sharedFileName);
                 const byBase = new Map(existingSlim.entries.map((e) => [e.baseFileName, e]));
                 const baseSet = new Set(baseEntries.map((e) => e.fileName));
-                const inputsMatch = import_fs32.default.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
+                const inputsMatch = import_fs37.default.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
                   const entry = byBase.get(base.fileName);
                   if (!entry) return false;
                   if (entry.entryPath !== base.entryPath) return false;
-                  if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, entry.wrapperFileName))) return false;
+                  if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, entry.wrapperFileName))) return false;
                   const expected = (usedByBase.get(base.fileName) ?? []).slice().sort();
                   const actual = Array.isArray(entry.usedExports) ? entry.usedExports.slice().sort() : [];
                   if (expected.length !== actual.length) return false;
@@ -29097,8 +32197,8 @@ ${imports}
                 broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
                 const elapsed = Date.now() - start;
                 const sharedFileName = `shared.${groupId}.js`;
-                const sharedOut = import_path35.default.join(depsRoot, sharedFileName);
-                if (!import_fs32.default.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
+                const sharedOut = import_path41.default.join(depsRoot, sharedFileName);
+                if (!import_fs37.default.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
                 const resultsArr = Array.isArray(result?.entries) ? result.entries : [];
                 const outByEntryPath = /* @__PURE__ */ new Map();
                 for (const item of resultsArr) {
@@ -29107,25 +32207,25 @@ ${imports}
                   if (typeof entryPath !== "string" || typeof outPath !== "string") continue;
                   const canonicalEntryPath = (() => {
                     try {
-                      return import_fs32.default.realpathSync(entryPath);
+                      return import_fs37.default.realpathSync(entryPath);
                     } catch {
                       return entryPath;
                     }
                   })();
-                  outByEntryPath.set(canonicalEntryPath, import_path35.default.basename(outPath));
+                  outByEntryPath.set(canonicalEntryPath, import_path41.default.basename(outPath));
                 }
                 const slimMembers = [];
                 const slimEntries = [];
                 for (const base of baseEntries) {
                   const canonicalBaseEntryPath = (() => {
                     try {
-                      return import_fs32.default.realpathSync(base.entryPath);
+                      return import_fs37.default.realpathSync(base.entryPath);
                     } catch {
                       return base.entryPath;
                     }
                   })();
                   const wrapperFileName = outByEntryPath.get(canonicalBaseEntryPath) ?? base.fileName;
-                  if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, wrapperFileName))) {
+                  if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, wrapperFileName))) {
                     throw new Error(`Slim wrapper missing for ${base.packageLabel}: ${wrapperFileName}`);
                   }
                   slimMembers.push({
@@ -29159,9 +32259,9 @@ ${imports}
                   sharedFileName,
                   entries: slimEntries
                 });
-                const fullSharedPath = import_path35.default.join(depsRoot, baseState.sharedFileName);
-                const fullBytes = import_fs32.default.existsSync(fullSharedPath) ? import_fs32.default.statSync(fullSharedPath).size : 0;
-                const slimBytes = import_fs32.default.existsSync(sharedOut) ? import_fs32.default.statSync(sharedOut).size : 0;
+                const fullSharedPath = import_path41.default.join(depsRoot, baseState.sharedFileName);
+                const fullBytes = import_fs37.default.existsSync(fullSharedPath) ? import_fs37.default.statSync(fullSharedPath).size : 0;
+                const slimBytes = import_fs37.default.existsSync(sharedOut) ? import_fs37.default.statSync(sharedOut).size : 0;
                 const saved = fullBytes > 0 && slimBytes > 0 ? fullBytes - slimBytes : 0;
                 const savedLabel = saved > 0 ? ` (-${formatByteDelta2(saved)})` : "";
                 if (process.env.DEBUG_DEPS) {
@@ -29215,8 +32315,8 @@ ${imports}
           if (entries.length === 0) continue;
           const chunkGroupId = computeChunkGroupIdFromStableIds(entries.map((e) => e.fileName));
           const sharedFileName = `shared.${chunkGroupId}.js`;
-          const sharedPath = import_path35.default.join(depsRoot, sharedFileName);
-          const alreadyReady = import_fs32.default.existsSync(sharedPath) && entries.every((e) => import_fs32.default.existsSync(import_path35.default.join(depsRoot, e.fileName)));
+          const sharedPath = import_path41.default.join(depsRoot, sharedFileName);
+          const alreadyReady = import_fs37.default.existsSync(sharedPath) && entries.every((e) => import_fs37.default.existsSync(import_path41.default.join(depsRoot, e.fileName)));
           if (alreadyReady) {
             updateManualState(next, {
               version: 1,
@@ -29263,8 +32363,8 @@ ${imports}
             );
             broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
             const elapsed = Date.now() - start;
-            const sharedOut = import_path35.default.join(depsRoot, `shared.${groupId}.js`);
-            const ok = import_fs32.default.existsSync(sharedOut) && resolvedEntries2.every((entry) => import_fs32.default.existsSync(import_path35.default.join(depsRoot, entry.fileName)));
+            const sharedOut = import_path41.default.join(depsRoot, `shared.${groupId}.js`);
+            const ok = import_fs37.default.existsSync(sharedOut) && resolvedEntries2.every((entry) => import_fs37.default.existsSync(import_path41.default.join(depsRoot, entry.fileName)));
             if (!ok) {
               throw new Error("Manual pack optimizer did not produce expected outputs");
             }
@@ -29325,7 +32425,7 @@ ${imports}
   const recordManualCandidate = (entry) => {
     if (!manualPacksEnabled) return;
     if (!entry.fileName || !entry.entryPath) return;
-    if (!import_fs32.default.existsSync(entry.entryPath)) return;
+    if (!import_fs37.default.existsSync(entry.entryPath)) return;
     if (isCoreSingletonDepFileName(entry.fileName)) return;
     const fileName = canonicalFileNameForEntry(entry.fileName, entry.entryPath);
     const group = classifyManualPackGroup2(entry.packageName, entry.subpath);
@@ -29398,7 +32498,7 @@ ${imports}
     pruneFeaturePackRoutes(group);
     for (const filePath of featureStateFilesFor(group)) {
       try {
-        import_fs32.default.unlinkSync(filePath);
+        import_fs37.default.unlinkSync(filePath);
       } catch {
       }
     }
@@ -29534,7 +32634,7 @@ ${imports}
   const featureEntriesSignature = (entries) => entries.map((entry) => entry.fileName).filter(Boolean).slice().sort().join("|");
   const featurePackSourceExts = /* @__PURE__ */ new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
   const plannedFeatureGroups = /* @__PURE__ */ new Map();
-  const featurePlanReportPath = () => import_path35.default.join(depsRoot, "vendor-pack.feature.plan-report.json");
+  const featurePlanReportPath = () => import_path41.default.join(depsRoot, "vendor-pack.feature.plan-report.json");
   const computeFeatureCandidates = () => {
     const entries = reconcilePackEntries(
       Array.from(featureObserved.values()),
@@ -29549,8 +32649,8 @@ ${imports}
       })
     );
     for (const entry of entries) {
-      if (!entry.entryPath || !import_fs32.default.existsSync(entry.entryPath)) continue;
-      if (!featurePackSourceExts.has(import_path35.default.extname(entry.entryPath).toLowerCase())) continue;
+      if (!entry.entryPath || !import_fs37.default.existsSync(entry.entryPath)) continue;
+      if (!featurePackSourceExts.has(import_path41.default.extname(entry.entryPath).toLowerCase())) continue;
       if (vendorDepFileNames.has(entry.fileName) || isCoreSingletonDepFileName(entry.fileName)) continue;
       const manifestEntry = depsManifestIndex.get(entry.fileName);
       const requestCount = getKnownDepRequestCount(entry.fileName);
@@ -29679,8 +32779,8 @@ ${imports}
           const slimState = packSlimmingEnabled ? featureLastReadySlimState.get(group) : null;
           const activeState = isActivatableFeatureSlimState(baseState, slimState) ? slimState : baseState;
           if (!activeState?.sharedFileName) return null;
-          const sharedPath = import_path35.default.join(depsRoot, activeState.sharedFileName);
-          const sharedBytes = import_fs32.default.existsSync(sharedPath) ? import_fs32.default.statSync(sharedPath).size : null;
+          const sharedPath = import_path41.default.join(depsRoot, activeState.sharedFileName);
+          const sharedBytes = import_fs37.default.existsSync(sharedPath) ? import_fs37.default.statSync(sharedPath).size : null;
           return {
             mode: activeState === slimState ? "slim" : "base",
             sharedFileName: activeState.sharedFileName,
@@ -29693,7 +32793,7 @@ ${imports}
           const baseState = featureLastReadyState.get(group);
           const slimState = packSlimmingEnabled ? featureLastReadySlimState.get(group) : null;
           const activeState = isActivatableFeatureSlimState(baseState, slimState) ? slimState : baseState;
-          const activeSharedBytes = activeState?.sharedFileName && import_fs32.default.existsSync(import_path35.default.join(depsRoot, activeState.sharedFileName)) ? import_fs32.default.statSync(import_path35.default.join(depsRoot, activeState.sharedFileName)).size : null;
+          const activeSharedBytes = activeState?.sharedFileName && import_fs37.default.existsSync(import_path41.default.join(depsRoot, activeState.sharedFileName)) ? import_fs37.default.statSync(import_path41.default.join(depsRoot, activeState.sharedFileName)).size : null;
           return analyzeFeaturePackSharedClosurePressure({
             entries,
             candidatesByFileName: pressureCandidatesByFileName,
@@ -29844,7 +32944,7 @@ ${imports}
           }
           if (shuttingDown) return;
           const cliEntry = process.argv[1];
-          if (!cliEntry || !import_fs32.default.existsSync(cliEntry)) {
+          if (!cliEntry || !import_fs37.default.existsSync(cliEntry)) {
             logWarn("[publish] Production publication skipped: CLI entry is not available for child handoff.");
             return;
           }
@@ -29960,14 +33060,14 @@ ${imports}
               if (usedByBase.size === 0) continue;
               const existingSlim = featureSlimState.get(next);
               if (existingSlim && existingSlim.status === "ready" && existingSlim.depsHash === depsHash && existingSlim.group === next && existingSlim.chunkGroupId && existingSlim.sharedFileName && Array.isArray(existingSlim.entries) && existingSlim.entries.length > 0) {
-                const sharedPath = import_path35.default.join(depsRoot, existingSlim.sharedFileName);
+                const sharedPath = import_path41.default.join(depsRoot, existingSlim.sharedFileName);
                 const byBase = new Map(existingSlim.entries.map((e) => [e.baseFileName, e]));
                 const baseSet = new Set(baseEntries.map((e) => e.fileName));
-                const inputsMatch = import_fs32.default.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
+                const inputsMatch = import_fs37.default.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
                   const entry = byBase.get(base.fileName);
                   if (!entry) return false;
                   if (entry.entryPath !== base.entryPath) return false;
-                  if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, entry.wrapperFileName))) return false;
+                  if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, entry.wrapperFileName))) return false;
                   const expected = (usedByBase.get(base.fileName) ?? []).slice().sort();
                   const actual = Array.isArray(entry.usedExports) ? entry.usedExports.slice().sort() : [];
                   if (expected.length !== actual.length) return false;
@@ -30013,8 +33113,8 @@ ${imports}
                 broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
                 const elapsed = Date.now() - start;
                 const sharedFileName = `shared.${groupId}.js`;
-                const sharedOut = import_path35.default.join(depsRoot, sharedFileName);
-                if (!import_fs32.default.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
+                const sharedOut = import_path41.default.join(depsRoot, sharedFileName);
+                if (!import_fs37.default.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
                 const resultsArr = Array.isArray(result?.entries) ? result.entries : [];
                 const outByEntryPath = /* @__PURE__ */ new Map();
                 for (const item of resultsArr) {
@@ -30023,24 +33123,24 @@ ${imports}
                   if (typeof entryPath !== "string" || typeof outPath !== "string") continue;
                   const canonicalEntryPath = (() => {
                     try {
-                      return import_fs32.default.realpathSync(entryPath);
+                      return import_fs37.default.realpathSync(entryPath);
                     } catch {
                       return entryPath;
                     }
                   })();
-                  outByEntryPath.set(canonicalEntryPath, import_path35.default.basename(outPath));
+                  outByEntryPath.set(canonicalEntryPath, import_path41.default.basename(outPath));
                 }
                 const slimEntries = [];
                 for (const base of baseEntries) {
                   const canonicalBaseEntryPath = (() => {
                     try {
-                      return import_fs32.default.realpathSync(base.entryPath);
+                      return import_fs37.default.realpathSync(base.entryPath);
                     } catch {
                       return base.entryPath;
                     }
                   })();
                   const wrapperFileName = outByEntryPath.get(canonicalBaseEntryPath) ?? base.fileName;
-                  if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, wrapperFileName))) {
+                  if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, wrapperFileName))) {
                     throw new Error(`Slim wrapper missing for ${base.packageLabel}: ${wrapperFileName}`);
                   }
                   slimEntries.push({
@@ -30062,9 +33162,9 @@ ${imports}
                   sharedFileName,
                   entries: slimEntries
                 });
-                const fullSharedPath = import_path35.default.join(depsRoot, baseState.sharedFileName);
-                const fullBytes = import_fs32.default.existsSync(fullSharedPath) ? import_fs32.default.statSync(fullSharedPath).size : 0;
-                const slimBytes = import_fs32.default.existsSync(sharedOut) ? import_fs32.default.statSync(sharedOut).size : 0;
+                const fullSharedPath = import_path41.default.join(depsRoot, baseState.sharedFileName);
+                const fullBytes = import_fs37.default.existsSync(fullSharedPath) ? import_fs37.default.statSync(fullSharedPath).size : 0;
+                const slimBytes = import_fs37.default.existsSync(sharedOut) ? import_fs37.default.statSync(sharedOut).size : 0;
                 const saved = fullBytes > 0 && slimBytes > 0 ? fullBytes - slimBytes : 0;
                 const savedLabel = saved > 0 ? ` (-${formatByteDelta2(saved)})` : "";
                 logInfo(`Slim pack ready: ${next}${savedLabel}`);
@@ -30110,8 +33210,8 @@ ${imports}
           if (!hasPositivePackRequestSavings(entries.length)) continue;
           const chunkGroupId = computeChunkGroupIdFromStableIds(entries.map((e) => e.fileName));
           const sharedFileName = `shared.${chunkGroupId}.js`;
-          const sharedPath = import_path35.default.join(depsRoot, sharedFileName);
-          const alreadyReady = import_fs32.default.existsSync(sharedPath) && entries.every((e) => import_fs32.default.existsSync(import_path35.default.join(depsRoot, e.fileName)));
+          const sharedPath = import_path41.default.join(depsRoot, sharedFileName);
+          const alreadyReady = import_fs37.default.existsSync(sharedPath) && entries.every((e) => import_fs37.default.existsSync(import_path41.default.join(depsRoot, e.fileName)));
           if (alreadyReady) {
             updateFeatureState(next, {
               version: 1,
@@ -30151,8 +33251,8 @@ ${imports}
             );
             broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
             const elapsed = Date.now() - start;
-            const sharedOut = import_path35.default.join(depsRoot, `shared.${groupId}.js`);
-            const ok = import_fs32.default.existsSync(sharedOut) && resolvedEntries2.every((entry) => import_fs32.default.existsSync(import_path35.default.join(depsRoot, entry.fileName)));
+            const sharedOut = import_path41.default.join(depsRoot, `shared.${groupId}.js`);
+            const ok = import_fs37.default.existsSync(sharedOut) && resolvedEntries2.every((entry) => import_fs37.default.existsSync(import_path41.default.join(depsRoot, entry.fileName)));
             if (!ok) {
               throw new Error("Feature pack optimizer did not produce expected outputs");
             }
@@ -30211,7 +33311,7 @@ ${imports}
   const recordFeatureCandidate = (entry) => {
     if (!featurePacksEnabled) return;
     if (!entry.fileName || !entry.entryPath) return;
-    if (!import_fs32.default.existsSync(entry.entryPath)) return;
+    if (!import_fs37.default.existsSync(entry.entryPath)) return;
     const fileName = canonicalFileNameForEntry(entry.fileName, entry.entryPath);
     if (vendorDepFileNames.has(fileName) || isCoreSingletonDepFileName(fileName)) return;
     const wasNew = upsertObservedPackEntry(featureObserved, {
@@ -30228,7 +33328,7 @@ ${imports}
     let changed = false;
     for (const usage of index.values()) {
       if (!usage?.fileName || !usage?.entryPath || !usage?.packageName) continue;
-      if (!import_fs32.default.existsSync(usage.entryPath)) continue;
+      if (!import_fs37.default.existsSync(usage.entryPath)) continue;
       const fileName = canonicalFileNameForEntry(usage.fileName, usage.entryPath);
       if (vendorDepFileNames.has(fileName) || isCoreSingletonDepFileName(fileName)) continue;
       const subpath = typeof getDepEntry(fileName)?.subpath === "string" ? getDepEntry(fileName)?.subpath ?? null : computeSubpathFromEntryPath(usage.entryPath);
@@ -30267,7 +33367,7 @@ ${imports}
     const entryFromManifest = depsManifestIndex.get(fileName);
     const entryFromRegistry = getDepEntry(fileName);
     const entryPath = entryFromManifest?.entryPath ?? entryFromRegistry?.entryPath;
-    if (!entryPath || !import_fs32.default.existsSync(entryPath)) return;
+    if (!entryPath || !import_fs37.default.existsSync(entryPath)) return;
     const packageLabel = entryFromRegistry?.packageName ? formatDepLabel(entryFromRegistry.packageName, entryFromRegistry.subpath) : entryFromManifest?.packageLabel ?? fileName;
     const packageName = entryFromRegistry?.packageName ?? pkgNameFromLabel(entryFromManifest?.packageLabel) ?? null;
     const subpath = typeof entryFromRegistry?.subpath === "string" ? entryFromRegistry.subpath : null;
@@ -30298,7 +33398,7 @@ ${imports}
         const coreState = manualState.get("core");
         const coreChunkGroupId = coreState?.status === "ready" ? coreState.chunkGroupId : null;
         const corePackFileName = coreChunkGroupId ? `vendor-pack.manual.core.${coreChunkGroupId}.js` : null;
-        if (corePackFileName && import_fs32.default.existsSync(import_path35.default.join(depsRoot, corePackFileName))) {
+        if (corePackFileName && import_fs37.default.existsSync(import_path41.default.join(depsRoot, corePackFileName))) {
           const r = native.resolveModule("react-refresh/runtime", rootDir);
           const fsPath = r?.fsPath ?? r?.fs_path ?? null;
           if (fsPath && typeof fsPath === "string") {
@@ -30348,10 +33448,10 @@ ${imports}
     }
     if (!reactRefreshImport) {
       try {
-        const ionifyRequire = (0, import_module9.createRequire)(importMetaUrl);
+        const ionifyRequire = (0, import_module11.createRequire)(importMetaUrl);
         const reactRefreshPath = ionifyRequire.resolve("react-refresh/runtime");
         const reactRefreshPkgPath = ionifyRequire.resolve("react-refresh/package.json");
-        const reactRefreshPkg = JSON.parse(import_fs32.default.readFileSync(reactRefreshPkgPath, "utf8"));
+        const reactRefreshPkg = JSON.parse(import_fs37.default.readFileSync(reactRefreshPkgPath, "utf8"));
         const fileName = registerDepEntry({
           entryPath: reactRefreshPath,
           packageName: "react-refresh",
@@ -30369,6 +33469,8 @@ ${imports}
   const buildHmrClientAssetCode = () => {
     try {
       const hmrAsset = readClientAsset("hmr.js");
+      if (reactRefreshSessionOff()) return `${hmrAsset}
+`;
       const refreshAsset = readClientAsset("react-refresh-runtime.js");
       const refreshImport = resolveReactRefreshRuntimeImportStatement();
       if (!refreshImport) return null;
@@ -30388,13 +33490,13 @@ ${refreshCode}
   const getFeaturePackRoutingHash = () => {
     if (!featurePacksEnabled) return null;
     const indexPath = featurePackIndexPath();
-    if (!import_fs32.default.existsSync(indexPath)) return null;
+    if (!import_fs37.default.existsSync(indexPath)) return null;
     try {
-      const stat = import_fs32.default.statSync(indexPath);
+      const stat = import_fs37.default.statSync(indexPath);
       if (featurePackRoutingHashCache && featurePackRoutingHashCache.mtimeMs === stat.mtimeMs && featurePackRoutingHashCache.size === stat.size) {
         return featurePackRoutingHashCache.hash;
       }
-      const raw = JSON.parse(import_fs32.default.readFileSync(indexPath, "utf8"));
+      const raw = JSON.parse(import_fs37.default.readFileSync(indexPath, "utf8"));
       const hash = hashFeaturePackRoutingIndex(
         raw,
         depsHash,
@@ -30409,13 +33511,13 @@ ${refreshCode}
   };
   const getVendorPackV2RoutingHash = () => {
     const indexPath = vendorPackV2IndexPath();
-    if (!import_fs32.default.existsSync(indexPath)) return null;
+    if (!import_fs37.default.existsSync(indexPath)) return null;
     try {
-      const stat = import_fs32.default.statSync(indexPath);
+      const stat = import_fs37.default.statSync(indexPath);
       if (vendorPackV2RoutingHashCache && vendorPackV2RoutingHashCache.mtimeMs === stat.mtimeMs && vendorPackV2RoutingHashCache.size === stat.size) {
         return vendorPackV2RoutingHashCache.hash;
       }
-      const raw = JSON.parse(import_fs32.default.readFileSync(indexPath, "utf8"));
+      const raw = JSON.parse(import_fs37.default.readFileSync(indexPath, "utf8"));
       const hash = hashVendorPackV2RoutingIndex(
         raw,
         depsHash,
@@ -30466,7 +33568,7 @@ ${refreshCode}
         if (isCoreSingletonDepFileName(depFileName)) continue;
         const packFileName = vendorPackV2.fileNameToPackFile.get(depFileName) ?? null;
         if (!packFileName) continue;
-        if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, packFileName))) continue;
+        if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, packFileName))) continue;
         const memberKey = vendorPackV2MemberKey(depFileName);
         lines[i] = `import { __ionify_vp_${memberKey}__default as ${local} } from "${depsRuntimeUrl2(packFileName)}";`;
         mutated = true;
@@ -30482,7 +33584,7 @@ ${refreshCode}
         if (isCoreSingletonDepFileName(depFileName)) continue;
         const packFileName = vendorPackV2.fileNameToPackFile.get(depFileName) ?? null;
         if (!packFileName) continue;
-        if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, packFileName))) continue;
+        if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, packFileName))) continue;
         const memberKey = vendorPackV2MemberKey(depFileName);
         lines[i] = `import { __ionify_vp_${memberKey}__ns as ${local} } from "${depsRuntimeUrl2(packFileName)}";`;
         mutated = true;
@@ -30514,11 +33616,11 @@ ${refreshCode}
   const ensureBaseCasTransform = async (opts) => {
     const ext = opts.ext.toLowerCase();
     if (!baseCasExts.has(ext)) return;
-    if (opts.filePath.includes(`${import_path35.default.sep}node_modules${import_path35.default.sep}`)) return;
+    if (opts.filePath.includes(`${import_path41.default.sep}node_modules${import_path41.default.sep}`)) return;
     if (!opts.baseHash) return;
     const dir = getCasArtifactPath(casRoot, configHash, opts.baseHash);
-    const outFile = import_path35.default.join(dir, "transformed.js");
-    if (import_fs32.default.existsSync(outFile)) return;
+    const outFile = import_path41.default.join(dir, "transformed.js");
+    if (import_fs37.default.existsSync(outFile)) return;
     const existing = pendingBaseCas.get(opts.baseHash);
     if (existing) {
       await existing;
@@ -30538,15 +33640,15 @@ ${refreshCode}
           return;
         }
         try {
-          import_fs32.default.mkdirSync(dir, { recursive: true });
+          import_fs37.default.mkdirSync(dir, { recursive: true });
           const tmp = `${outFile}.tmp-${process.pid}-${Date.now()}`;
-          import_fs32.default.writeFileSync(tmp, result.code, "utf8");
-          import_fs32.default.renameSync(tmp, outFile);
+          import_fs37.default.writeFileSync(tmp, result.code, "utf8");
+          import_fs37.default.renameSync(tmp, outFile);
           if (result.map) {
             const mapFile = `${outFile}.map`;
             const tmpMap = `${mapFile}.tmp-${process.pid}-${Date.now()}`;
-            import_fs32.default.writeFileSync(tmpMap, result.map, "utf8");
-            import_fs32.default.renameSync(tmpMap, mapFile);
+            import_fs37.default.writeFileSync(tmpMap, result.map, "utf8");
+            import_fs37.default.renameSync(tmpMap, mapFile);
           }
         } catch {
         }
@@ -30596,7 +33698,7 @@ ${refreshCode}
     return registerCssDemandGraphSourceFiles(
       rootDir,
       graph.listFilesByKind("js").filter((filePath) => {
-        if (filePath.includes("node_modules") || filePath.includes(`${import_path35.default.sep}.ionify${import_path35.default.sep}`)) return false;
+        if (filePath.includes("node_modules") || filePath.includes(`${import_path41.default.sep}.ionify${import_path41.default.sep}`)) return false;
         const clean = filePath.split("?")[0].split("#")[0].toLowerCase();
         return clean.endsWith(".js") || clean.endsWith(".jsx") || clean.endsWith(".ts") || clean.endsWith(".tsx") || clean.endsWith(".mdx");
       })
@@ -30720,7 +33822,23 @@ ${refreshCode}
   };
   const envPrefix = userConfig?.envPrefix || ["VITE_", "IONIFY_"];
   const defineConfig = buildDefineConfig(userConfig?.define, envValues, envPrefix);
+  const effectiveNodeEnv = resolveEffectiveNodeEnv(userConfig?.define, process.env.NODE_ENV);
+  const requestedFastRefresh = userConfig?.fastRefresh;
+  const reactRefreshSession = resolveReactRefreshSession({
+    effectiveNodeEnv: effectiveNodeEnv.value,
+    fromDefine: effectiveNodeEnv.fromDefine,
+    fastRefresh: requestedFastRefresh
+  });
+  setReactRefreshSession(reactRefreshSession);
+  if (!reactRefreshSession.active && requestedFastRefresh !== false) {
+    logInfo(`[dev] React Refresh is off: ${reactRefreshSession.reason}; changed modules are hot-replaced or reloaded`);
+  }
+  publishDependencyDefine(defineConfig, ionifyDir);
   logInfo(`[define] ${Object.keys(defineConfig).length} replacements configured`);
+  const devDeploymentBase = normalizeDeploymentBase(userConfig?.base);
+  if (devDeploymentBase.kind !== "root") {
+    logInfo(`[dev] base ${devDeploymentBase.value} applies to the production build; Dev serves at "/" (BASE_URL "/")`);
+  }
   const envEnabledExts = /* @__PURE__ */ new Set([
     ".html",
     ".js",
@@ -30759,7 +33877,7 @@ ${refreshCode}
     for (const mod of modules) {
       let stat = null;
       try {
-        stat = import_fs32.default.statSync(mod.absPath);
+        stat = import_fs37.default.statSync(mod.absPath);
       } catch {
         stat = null;
       }
@@ -30779,12 +33897,12 @@ ${refreshCode}
         continue;
       }
       watcher.watchFile(mod.absPath);
-      const ext = import_path35.default.extname(mod.absPath).toLowerCase();
+      const ext = import_path41.default.extname(mod.absPath).toLowerCase();
       if (isCssLikeExt(ext)) {
         let hash2 = mod.hash;
         if (!hash2) {
           try {
-            hash2 = getCacheKey(import_fs32.default.readFileSync(mod.absPath, "utf8"));
+            hash2 = getCacheKey(import_fs37.default.readFileSync(mod.absPath, "utf8"));
           } catch {
             hash2 = graph.getNode(mod.absPath)?.hash ?? getCacheKey(mod.absPath);
           }
@@ -30805,8 +33923,8 @@ ${refreshCode}
         let hash2 = mod.hash;
         if (!hash2) {
           try {
-            const buf = import_fs32.default.readFileSync(mod.absPath);
-            hash2 = import_crypto9.default.createHash("sha256").update(buf).digest("hex");
+            const buf = import_fs37.default.readFileSync(mod.absPath);
+            hash2 = import_crypto11.default.createHash("sha256").update(buf).digest("hex");
           } catch {
             hash2 = graph.getNode(mod.absPath)?.hash ?? getCacheKey(mod.absPath);
           }
@@ -30824,7 +33942,7 @@ ${refreshCode}
       }
       let code;
       try {
-        code = import_fs32.default.readFileSync(mod.absPath, "utf8");
+        code = import_fs37.default.readFileSync(mod.absPath, "utf8");
       } catch (err) {
         logError("Failed to read module during HMR apply", err);
         throw err;
@@ -30866,7 +33984,7 @@ ${refreshCode}
         });
         continue;
       }
-      const extName = import_path35.default.extname(mod.absPath);
+      const extName = import_path41.default.extname(mod.absPath);
       const result = await transformer.run({
         path: mod.absPath,
         code,
@@ -31070,9 +34188,9 @@ ${refreshCode}
           ensureVendorPackFile();
         }
         if (fileName.endsWith(".js.map")) {
-          const mapPath = import_path35.default.join(depsRoot, fileName);
-          if (import_fs32.default.existsSync(mapPath)) {
-            const stat = import_fs32.default.statSync(mapPath);
+          const mapPath = import_path41.default.join(depsRoot, fileName);
+          if (import_fs37.default.existsSync(mapPath)) {
+            const stat = import_fs37.default.statSync(mapPath);
             const etag = weakEtagFromStat(`deps-map-${depsHash}`, stat);
             if (isNotModified(req, etag)) {
               res.setHeader("ETag", etag);
@@ -31086,7 +34204,7 @@ ${refreshCode}
               res,
               200,
               "application/json; charset=utf-8",
-              import_fs32.default.readFileSync(mapPath),
+              import_fs37.default.readFileSync(mapPath),
               { etag, cacheControl: "no-cache" }
             );
             return;
@@ -31100,7 +34218,7 @@ ${refreshCode}
           vendorPackRequestCountsDirty = true;
           flushVendorPackRequestCounts(false);
         }
-        let depsFilePath = import_path35.default.join(depsRoot, fileName);
+        let depsFilePath = import_path41.default.join(depsRoot, fileName);
         let entryFromManifest = depsManifestIndex.get(fileName);
         let entryFromRegistry = getDepEntry(fileName);
         let entryPath = entryFromManifest?.entryPath ?? entryFromRegistry?.entryPath;
@@ -31108,7 +34226,7 @@ ${refreshCode}
           const routeFileName = canonicalFileNameForEntry(fileName, entryPath);
           const routeEntry = routeFileName !== fileName ? depsManifestIndex.get(routeFileName) : void 0;
           if (routeEntry?.routeActive) {
-            depsFilePath = import_path35.default.join(depsRoot, routeFileName);
+            depsFilePath = import_path41.default.join(depsRoot, routeFileName);
             entryFromManifest = routeEntry;
             entryPath = routeEntry.entryPath;
           }
@@ -31125,8 +34243,8 @@ ${refreshCode}
           });
         };
         observeDepForPackPlanning(fileName);
-        const ownArtifactPath = import_path35.default.join(depsRoot, fileName);
-        if (isDplArtifactFileName(fileName) && import_fs32.default.existsSync(ownArtifactPath) && // Open item (p1 V5): vendor-pack-v2 still rewrites shared chunks at serve time below.
+        const ownArtifactPath = import_path41.default.join(depsRoot, fileName);
+        if (isDplArtifactFileName(fileName) && import_fs37.default.existsSync(ownArtifactPath) && // Open item (p1 V5): vendor-pack-v2 still rewrites shared chunks at serve time below.
         !(fileName.startsWith("shared.") && getVendorPackV2RoutingHash())) {
           observeRouteHintDepRequest();
           const own = depsManifestIndex.get(fileName);
@@ -31139,7 +34257,7 @@ ${refreshCode}
             });
             return;
           }
-          const ownStat = import_fs32.default.statSync(ownArtifactPath);
+          const ownStat = import_fs37.default.statSync(ownArtifactPath);
           const ownEtag = weakEtagFromStat(`deps-${depsHash}`, ownStat);
           if (isNotModified(req, ownEtag)) {
             res.setHeader("ETag", ownEtag);
@@ -31148,7 +34266,7 @@ ${refreshCode}
             res.end();
             return;
           }
-          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(import_fs32.default.readFileSync(ownArtifactPath)), {
+          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(import_fs37.default.readFileSync(ownArtifactPath)), {
             etag: ownEtag,
             cacheControl: "no-cache"
           });
@@ -31188,7 +34306,7 @@ ${refreshCode}
             refreshDepsManifestIndex();
             routed = depsManifestIndex.get(route.outFile);
           }
-          const routeCurrent = !!route && !!routed && routed.outputVersion === DEPS_OPTIMIZER_OUTPUT_VERSION && dplEntrySourcesCurrent(route.entryPath, routed.sourceProof, routed.groupSources) && import_fs32.default.existsSync(import_path35.default.join(depsRoot, route.outFile));
+          const routeCurrent = !!route && !!routed && routed.outputVersion === DEPS_OPTIMIZER_OUTPUT_VERSION && dplEntrySourcesCurrent(route.entryPath, routed.sourceProof, routed.groupSources) && import_fs37.default.existsSync(import_path41.default.join(depsRoot, route.outFile));
           if (routeCurrent) {
             observeRouteHintDepRequest();
             if (answerRoute()) return;
@@ -31213,12 +34331,12 @@ ${refreshCode}
         if (!sharedGroupCurrent) {
           logInfo(`[deps] OPTIMIZE ${packageLabel}: STALE group (a member source changed) \u2192 RE-FORM before serving`);
         }
-        if (import_fs32.default.existsSync(depsFilePath) && manifestVersionCurrent && sharedGroupCurrent) {
+        if (import_fs37.default.existsSync(depsFilePath) && manifestVersionCurrent && sharedGroupCurrent) {
           observeRouteHintDepRequest();
-          if (isVersionedDepWrapper && entryFromManifest) noteServedDepRoute(entryFromManifest.entryPath, import_path35.default.basename(depsFilePath));
+          if (isVersionedDepWrapper && entryFromManifest) noteServedDepRoute(entryFromManifest.entryPath, import_path41.default.basename(depsFilePath));
           const vendorV2Hash = getVendorPackV2RoutingHash();
           if (vendorV2Hash && fileName.startsWith("shared.") && fileName.endsWith(".js")) {
-            const stat2 = import_fs32.default.statSync(depsFilePath);
+            const stat2 = import_fs37.default.statSync(depsFilePath);
             const etag2 = weakEtagFromStat(`deps-${depsHash}-vp2-${vendorV2Hash}`, stat2);
             if (isNotModified(req, etag2)) {
               res.setHeader("ETag", etag2);
@@ -31228,7 +34346,7 @@ ${refreshCode}
               logInfo(`[deps] OPTIMIZE ${packageLabel}: HIT from cache (304) (vp2)`);
               return;
             }
-            const raw = import_fs32.default.readFileSync(depsFilePath, "utf8");
+            const raw = import_fs37.default.readFileSync(depsFilePath, "utf8");
             const rewritten = rewriteIonifySharedChunkImportsForVendorPackV2(raw) ?? raw;
             if (routeKeyRequest && answerRoute()) return;
             sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(Buffer.from(rewritten, "utf8")), {
@@ -31249,7 +34367,7 @@ ${refreshCode}
             logInfo(`[deps] OPTIMIZE ${packageLabel}: HIT from cache${status} (${variant.encoding})`);
             return;
           }
-          const stat = import_fs32.default.statSync(depsFilePath);
+          const stat = import_fs37.default.statSync(depsFilePath);
           const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
           if (isNotModified(req, etag)) {
             res.setHeader("ETag", etag);
@@ -31260,14 +34378,14 @@ ${refreshCode}
             return;
           }
           if (routeKeyRequest && answerRoute()) return;
-          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(import_fs32.default.readFileSync(depsFilePath)), {
+          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(import_fs37.default.readFileSync(depsFilePath)), {
             etag,
             cacheControl: "no-cache"
           });
           logInfo(`[deps] OPTIMIZE ${packageLabel}: HIT from cache`);
           return;
         }
-        if (import_fs32.default.existsSync(depsFilePath) && !manifestVersionCurrent && !routeSuperseded) {
+        if (import_fs37.default.existsSync(depsFilePath) && !manifestVersionCurrent && !routeSuperseded) {
           logInfo(
             `[deps] OPTIMIZE ${packageLabel}: STALE cache (${entryFromManifest?.outputVersion === DEPS_OPTIMIZER_OUTPUT_VERSION ? "linked dependency source changed" : `outputVersion=${entryFromManifest?.outputVersion ?? 0} expected=${DEPS_OPTIMIZER_OUTPUT_VERSION}`}) \u2192 REBUILD`
           );
@@ -31275,7 +34393,7 @@ ${refreshCode}
         if (canChunkVendorPacks && vendorPackEntries.length > 1 && (vendorPackDepFileNames.has(fileName) || vendorPackSharedFileName && fileName === vendorPackSharedFileName)) {
           try {
             const start = Date.now();
-            const rawSize = entryPath && import_fs32.default.existsSync(entryPath) ? import_fs32.default.statSync(entryPath).size : 0;
+            const rawSize = entryPath && import_fs37.default.existsSync(entryPath) ? import_fs37.default.statSync(entryPath).size : 0;
             const chunked2 = native?.optimizeDependenciesChunked;
             if (!chunked2) throw new Error("native.optimizeDependenciesChunked is not available");
             const result2 = chunked2(
@@ -31286,10 +34404,10 @@ ${refreshCode}
             broadcastPeerDepWarnings(result2?.peerDepWarnings ?? result2?.peer_dep_warnings);
             const group = result2?.chunk_group ?? result2?.chunkGroup ?? "unknown";
             const chunks = result2?.chunk_files ?? result2?.chunkFiles ?? [];
-            if (!import_fs32.default.existsSync(depsFilePath)) {
+            if (!import_fs37.default.existsSync(depsFilePath)) {
               throw new Error("Vendor pack optimizer did not produce requested file");
             }
-            const stat = import_fs32.default.statSync(depsFilePath);
+            const stat = import_fs37.default.statSync(depsFilePath);
             const optimizedSize = stat.size;
             const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
             observeRouteHintDepRequest();
@@ -31302,7 +34420,7 @@ ${refreshCode}
               });
             } else {
               if (routeKeyRequest && answerRoute()) return;
-              sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(import_fs32.default.readFileSync(depsFilePath)), {
+              sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(import_fs37.default.readFileSync(depsFilePath)), {
                 etag,
                 cacheControl: "no-cache"
               });
@@ -31326,7 +34444,7 @@ ${refreshCode}
         if (canChunkVendorCore && (vendorDepFileNames.has(fileName) || vendorCoreSharedFileName && fileName === vendorCoreSharedFileName)) {
           try {
             const start = Date.now();
-            const rawSize = entryPath && import_fs32.default.existsSync(entryPath) ? import_fs32.default.statSync(entryPath).size : 0;
+            const rawSize = entryPath && import_fs37.default.existsSync(entryPath) ? import_fs37.default.statSync(entryPath).size : 0;
             const chunked2 = native?.optimizeDependenciesChunked;
             if (!chunked2) throw new Error("native.optimizeDependenciesChunked is not available");
             const result2 = chunked2(
@@ -31337,10 +34455,10 @@ ${refreshCode}
             broadcastPeerDepWarnings(result2?.peerDepWarnings ?? result2?.peer_dep_warnings);
             const group = result2?.chunk_group ?? result2?.chunkGroup ?? "unknown";
             const chunks = result2?.chunk_files ?? result2?.chunkFiles ?? [];
-            if (!import_fs32.default.existsSync(depsFilePath)) {
+            if (!import_fs37.default.existsSync(depsFilePath)) {
               throw new Error("Chunked optimizer did not produce requested file");
             }
-            const stat = import_fs32.default.statSync(depsFilePath);
+            const stat = import_fs37.default.statSync(depsFilePath);
             const optimizedSize = stat.size;
             const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
             observeRouteHintDepRequest();
@@ -31353,7 +34471,7 @@ ${refreshCode}
               });
             } else {
               if (routeKeyRequest && answerRoute()) return;
-              sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(import_fs32.default.readFileSync(depsFilePath)), {
+              sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(import_fs37.default.readFileSync(depsFilePath)), {
                 etag,
                 cacheControl: "no-cache"
               });
@@ -31381,7 +34499,7 @@ ${refreshCode}
         }
         try {
           const start = Date.now();
-          const rawSize = import_fs32.default.existsSync(entryPath) ? import_fs32.default.statSync(entryPath).size : 0;
+          const rawSize = import_fs37.default.existsSync(entryPath) ? import_fs37.default.statSync(entryPath).size : 0;
           for (const producer of staleRouteProducers) {
             native.optimizeDependency(producer, depsHash, depsSourcemapEnabled, depsBundleEsmEnabled, ionifyDir);
           }
@@ -31404,14 +34522,28 @@ ${refreshCode}
           }
           const outPath = result2?.out_path ?? result2?.outPath ?? depsFilePath;
           const mapPath = result2?.map_path ?? result2?.mapPath ?? null;
-          const resolvedOutPath = import_path35.default.isAbsolute(outPath) ? outPath : import_path35.default.join(depsRoot, outPath);
-          if (!import_fs32.default.existsSync(resolvedOutPath)) {
+          const resolvedOutPath = import_path41.default.isAbsolute(outPath) ? outPath : import_path41.default.join(depsRoot, outPath);
+          if (!import_fs37.default.existsSync(resolvedOutPath)) {
             throw new Error("Optimizer did not produce output");
           }
-          const stat = import_fs32.default.statSync(resolvedOutPath);
+          const stat = import_fs37.default.statSync(resolvedOutPath);
           const optimizedSize = stat.size;
           const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
           observeRouteHintDepRequest();
+          {
+            const elapsed = Date.now() - start;
+            const rawKb = (rawSize / 1024).toFixed(1);
+            const optKb = (optimizedSize / 1024).toFixed(1);
+            const mapSuffix = mapPath ? ` map=${import_path41.default.basename(mapPath)}` : "";
+            logInfo(`[deps] OPTIMIZE ${packageLabel}: MISS \u2192 BUILD (${elapsed}ms, ${rawKb}KB \u2192 ${optKb}KB)${mapSuffix}`);
+            refreshDepsManifestIndex();
+            noteServedDepRoute(
+              depsManifestIndex.get(import_path41.default.basename(resolvedOutPath))?.entryPath ?? entryPath,
+              import_path41.default.basename(resolvedOutPath)
+            );
+            reconcileServedDepRoutes();
+            observeDepForPackPlanning(fileName);
+          }
           const variant = selectPrecompressedVariant(req, resolvedOutPath);
           if (variant) {
             if (routeKeyRequest && answerRoute()) return;
@@ -31420,32 +34552,27 @@ ${refreshCode}
               cacheControl: "no-cache"
             });
           } else {
-            const outBuffer = import_fs32.default.readFileSync(resolvedOutPath);
+            const outBuffer = import_fs37.default.readFileSync(resolvedOutPath);
             if (routeKeyRequest && answerRoute()) return;
             sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(outBuffer), {
               etag,
               cacheControl: "no-cache"
             });
           }
-          const elapsed = Date.now() - start;
-          const rawKb = (rawSize / 1024).toFixed(1);
-          const optKb = (optimizedSize / 1024).toFixed(1);
-          const mapSuffix = mapPath ? ` map=${import_path35.default.basename(mapPath)}` : "";
-          logInfo(`[deps] OPTIMIZE ${packageLabel}: MISS \u2192 BUILD (${elapsed}ms, ${rawKb}KB \u2192 ${optKb}KB)${mapSuffix}`);
-          refreshDepsManifestIndex();
-          noteServedDepRoute(
-            depsManifestIndex.get(import_path35.default.basename(resolvedOutPath))?.entryPath ?? entryPath,
-            import_path35.default.basename(resolvedOutPath)
-          );
-          reconcileServedDepRoutes();
-          observeDepForPackPlanning(fileName);
           return;
         } catch (err) {
           logWarn(
             `[deps] WARN: Optimization failed for ${packageLabel}; refusing raw fallback to preserve /@deps contract: ${String(err)}`
           );
+          const refusal = String(err?.message ?? err).split("\n")[0];
+          const guidance = dplRefusalGuidance(refusal);
+          if (guidance) logWarn(`[deps] ${guidance}`);
           res.statusCode = 500;
-          res.end("Dependency optimization failed");
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.end(
+            `Dependency optimization failed for ${packageLabel}: ${refusal}${guidance ? `
+${guidance}` : ""}`
+          );
           return;
         }
       }
@@ -31453,7 +34580,7 @@ ${refreshCode}
       let isPublicFile = false;
       if (publicDirAbs && shouldTryPublicDir(reqPath)) {
         const candidate = decodePublicDirPath(publicDirAbs, reqPath);
-        if (candidate && import_fs32.default.existsSync(candidate)) {
+        if (candidate && import_fs37.default.existsSync(candidate)) {
           fsPath = candidate;
           isPublicFile = true;
         }
@@ -31468,12 +34595,12 @@ ${refreshCode}
       }
       let effectiveFsPath = fsPath;
       let effectiveUrlPath = reqPath;
-      if (import_fs32.default.existsSync(effectiveFsPath) && import_fs32.default.statSync(effectiveFsPath).isDirectory()) {
+      if (import_fs37.default.existsSync(effectiveFsPath) && import_fs37.default.statSync(effectiveFsPath).isDirectory()) {
         const indexExtensions = [".html", ".js", ".ts", ".tsx", ".jsx"];
         let found = false;
         for (const ext2 of indexExtensions) {
-          const indexFile = import_path35.default.join(effectiveFsPath, `index${ext2}`);
-          if (import_fs32.default.existsSync(indexFile)) {
+          const indexFile = import_path41.default.join(effectiveFsPath, `index${ext2}`);
+          if (import_fs37.default.existsSync(indexFile)) {
             effectiveFsPath = indexFile;
             effectiveUrlPath = effectiveUrlPath.endsWith("/") ? `${effectiveUrlPath}index${ext2}` : `${effectiveUrlPath}/index${ext2}`;
             found = true;
@@ -31481,13 +34608,13 @@ ${refreshCode}
           }
         }
         if (!found) {
-          const packageJson = import_path35.default.join(effectiveFsPath, "package.json");
-          if (import_fs32.default.existsSync(packageJson)) {
+          const packageJson = import_path41.default.join(effectiveFsPath, "package.json");
+          if (import_fs37.default.existsSync(packageJson)) {
             try {
-              const pkg = JSON.parse(import_fs32.default.readFileSync(packageJson, "utf8"));
+              const pkg = JSON.parse(import_fs37.default.readFileSync(packageJson, "utf8"));
               if (pkg.main) {
-                const mainFile = import_path35.default.join(effectiveFsPath, pkg.main);
-                if (import_fs32.default.existsSync(mainFile)) {
+                const mainFile = import_path41.default.join(effectiveFsPath, pkg.main);
+                if (import_fs37.default.existsSync(mainFile)) {
                   effectiveFsPath = mainFile;
                   found = true;
                 }
@@ -31498,8 +34625,8 @@ ${refreshCode}
         }
         if (!found) {
           for (const ext2 of indexExtensions) {
-            const moduleFile = import_path35.default.join(effectiveFsPath, `module${ext2}`);
-            if (import_fs32.default.existsSync(moduleFile)) {
+            const moduleFile = import_path41.default.join(effectiveFsPath, `module${ext2}`);
+            if (import_fs37.default.existsSync(moduleFile)) {
               effectiveFsPath = moduleFile;
               found = true;
               break;
@@ -31517,7 +34644,7 @@ ${refreshCode}
           }
         }
       }
-      if (!import_fs32.default.existsSync(effectiveFsPath)) {
+      if (!import_fs37.default.existsSync(effectiveFsPath)) {
         if (isHtmlNavigationRequest(req, reqPath, q, spaFallback) && spaFallback.entryFilePath) {
           effectiveFsPath = spaFallback.entryFilePath;
           isPublicFile = false;
@@ -31527,16 +34654,16 @@ ${refreshCode}
           return;
         }
       }
-      if (!import_fs32.default.existsSync(effectiveFsPath)) {
+      if (!import_fs37.default.existsSync(effectiveFsPath)) {
         res.statusCode = 404;
         res.end("Not found");
         return;
       }
-      const ext = import_path35.default.extname(effectiveFsPath);
+      const ext = import_path41.default.extname(effectiveFsPath);
       if ("raw" in q && !isCssLikeExt(ext.toLowerCase()) && !RAW_EXCLUDED_SCRIPT_EXTS.has(ext.toLowerCase())) {
         let text;
         try {
-          text = import_fs32.default.readFileSync(effectiveFsPath, "utf8");
+          text = import_fs37.default.readFileSync(effectiveFsPath, "utf8");
           watcher.watchFile(effectiveFsPath);
         } catch {
           res.statusCode = 404;
@@ -31551,7 +34678,7 @@ ${refreshCode}
       if (ext.toLowerCase() === ".json" && "import" in q && !("url" in q)) {
         let text;
         try {
-          text = import_fs32.default.readFileSync(effectiveFsPath, "utf8");
+          text = import_fs37.default.readFileSync(effectiveFsPath, "utf8");
           watcher.watchFile(effectiveFsPath);
         } catch {
           res.statusCode = 404;
@@ -31580,19 +34707,43 @@ ${refreshCode}
         );
         return;
       }
+      const compiledClass = isPublicFile ? null : compiledSourceClass(effectiveFsPath);
+      if (compiledClass && "url" in q) {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(assetAsModule(normalizeUrlFromFs(rootDir, effectiveFsPath)));
+        return;
+      }
+      if (compiledClass && req.headers["sec-fetch-dest"] === "script" && !sourceCompilerProvided(effectiveFsPath)) {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(devRefusalModule(`[Ionify] ${sourceCompilerRequiredMessage({ sourceClass: compiledClass, source: reqPath })}`));
+        return;
+      }
+      const providedGlobals = isPublicFile || "raw" in q || "url" in q || req.headers["sec-fetch-dest"] !== "script" ? null : localRuntimeGlobalsProvidedBy(effectiveFsPath);
+      if (providedGlobals) {
+        const refusal = runtimeGlobalProviderImportedMessage({ rootDir, file: effectiveFsPath, globals: providedGlobals });
+        logError(`[resolve.runtimeGlobals] ${refusal}`);
+        let providerExports = [];
+        try {
+          providerExports = await declaredExportNames(import_fs37.default.readFileSync(effectiveFsPath, "utf8"));
+        } catch {
+        }
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(devRefusalModule(`[Ionify] [resolve.runtimeGlobals] ${refusal}`, providerExports));
+        return;
+      }
       if (isPublicFile && !isAssetExt(ext)) {
         try {
           watcher.watchFile(effectiveFsPath);
         } catch {
         }
         res.writeHead(200, { "Content-Type": guessContentType(effectiveFsPath) });
-        import_fs32.default.createReadStream(effectiveFsPath).pipe(res);
+        import_fs37.default.createReadStream(effectiveFsPath).pipe(res);
         return;
       }
       if (isAssetExt(ext)) {
         try {
-          const data = import_fs32.default.readFileSync(effectiveFsPath);
-          const assetHash = import_crypto9.default.createHash("sha256").update(data).digest("hex");
+          const data = import_fs37.default.readFileSync(effectiveFsPath);
+          const assetHash = import_crypto11.default.createHash("sha256").update(data).digest("hex");
           const kind = "asset";
           const changed2 = graph.recordFile(effectiveFsPath, assetHash, [], [], kind);
           watcher.watchFile(effectiveFsPath);
@@ -31609,24 +34760,31 @@ ${refreshCode}
           return;
         } else {
           res.writeHead(200, { "Content-Type": contentTypeForAsset(ext) });
-          import_fs32.default.createReadStream(effectiveFsPath).pipe(res);
+          import_fs37.default.createReadStream(effectiveFsPath).pipe(res);
           return;
         }
       }
       if (isCssLikeExt(ext)) {
         try {
-          const cssSource = import_fs32.default.readFileSync(effectiveFsPath, "utf8");
+          const cssSource = import_fs37.default.readFileSync(effectiveFsPath, "utf8");
           const isModule = "module" in q || isCssModuleLikePath(effectiveFsPath);
           const mode2 = "raw" in q ? "css:raw-string" : "url" in q ? "css:url" : isModule ? "css:module" : "inline" in q ? "css:inline" : "css:raw";
           const contentHash = getCacheKey(cssSource);
           const baseCssDir = getCasArtifactPath(casRoot, configHash, contentHash);
-          const baseCssFile = import_path35.default.join(baseCssDir, "transformed.css");
-          const baseCssMetaFile = import_path35.default.join(baseCssDir, "meta.json");
+          const baseCssFile = import_path41.default.join(baseCssDir, "transformed.css");
+          const baseCssMetaFile = import_path41.default.join(baseCssDir, "meta.json");
           watcher.watchFile(effectiveFsPath);
           const kind = "css";
           registerDevCssGraphSources();
           const baseCssMeta = readJsonFile4(baseCssMetaFile);
-          const baseCssMetaCurrent = devCssMetaIsCurrent(baseCssMeta, contentHash, isModule, rootDir);
+          const baseCssMetaCurrent = devCssMetaIsCurrent(
+            baseCssMeta,
+            contentHash,
+            isModule,
+            rootDir,
+            effectiveFsPath,
+            userConfig?.css?.modules
+          );
           const prevDeps = graph.getNode(effectiveFsPath)?.deps ?? [];
           graph.recordStructuralFiles(prevDeps);
           scheduleDependencyWatches(prevDeps);
@@ -31636,13 +34794,27 @@ ${refreshCode}
           );
           let casDir = getCasArtifactPath(casRoot, configHash, artifactHash);
           const jsMode = mode2 !== "css:raw";
-          let casFile = import_path35.default.join(casDir, jsMode ? "transformed.js" : "transformed.css");
+          let casFile = import_path41.default.join(casDir, jsMode ? "transformed.js" : "transformed.css");
           let finalBuffer = null;
-          if (import_fs32.default.existsSync(casFile)) {
+          if (import_fs37.default.existsSync(casFile)) {
             try {
-              finalBuffer = import_fs32.default.readFileSync(casFile);
+              finalBuffer = import_fs37.default.readFileSync(casFile);
               const ok = jsMode ? looksLikeIonifyCssJsModule(finalBuffer) : !looksLikeIonifyCssJsModule(finalBuffer);
-              if (ok) {
+              const uncompiled = ok && storedCssHoldsCompilerDirective(
+                finalBuffer.toString("latin1"),
+                effectiveFsPath,
+                jsMode ? () => {
+                  try {
+                    return import_fs37.default.readFileSync(baseCssFile, "utf8");
+                  } catch {
+                    return null;
+                  }
+                } : () => finalBuffer.toString("utf8")
+              );
+              if (uncompiled) {
+                finalBuffer = null;
+                res.setHeader("X-Ionify-Cache", "STALE");
+              } else if (ok) {
                 if (baseCssMetaCurrent) {
                   res.setHeader("X-Ionify-Cache", "HIT");
                 } else {
@@ -31657,10 +34829,10 @@ ${refreshCode}
               finalBuffer = null;
             }
           }
-          if (finalBuffer && !import_fs32.default.existsSync(baseCssFile)) {
+          if (finalBuffer && !import_fs37.default.existsSync(baseCssFile)) {
             try {
               registerDevCssGraphSources();
-              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, tailwindGraphContent } = await compileCss({
+              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
                 code: cssSource,
                 filePath: effectiveFsPath,
                 rootDir,
@@ -31681,10 +34853,10 @@ ${refreshCode}
                 logInfo(`[Graph] CSS updated: ${effectiveFsPath}`);
               }
               scheduleDependencyWatches(allDepsAbs);
-              import_fs32.default.mkdirSync(baseCssDir, { recursive: true });
+              import_fs37.default.mkdirSync(baseCssDir, { recursive: true });
               const tmp = `${baseCssFile}.tmp-${process.pid}-${Date.now()}`;
-              import_fs32.default.writeFileSync(tmp, compiledCss, "utf8");
-              import_fs32.default.renameSync(tmp, baseCssFile);
+              import_fs37.default.writeFileSync(tmp, compiledCss, "utf8");
+              import_fs37.default.renameSync(tmp, baseCssFile);
               writeJsonFile4(baseCssMetaFile, buildDevCssMeta({
                 rootDir,
                 contentHash,
@@ -31692,11 +34864,12 @@ ${refreshCode}
                 depsAbs,
                 urlDepsAbs,
                 modules: isModule,
-                tailwindGraphContent
+                tailwindGraphContent,
+                postcssConfigFile
               }));
               if (isModule && tokens) {
-                const tokPath = import_path35.default.join(baseCssDir, "tokens.json");
-                if (!import_fs32.default.existsSync(tokPath)) writeJsonFile4(tokPath, tokens);
+                const tokPath = import_path41.default.join(baseCssDir, "tokens.json");
+                if (!import_fs37.default.existsSync(tokPath)) writeJsonFile4(tokPath, tokens);
               }
             } catch {
             }
@@ -31706,10 +34879,10 @@ ${refreshCode}
             if (mode2 === "css:url") {
               const rawUrl = `${effectiveUrlPath}?v=${contentHash}-${depsStampHash.slice(0, 8)}`;
               body = renderCssUrlModule(rawUrl);
-              if (!import_fs32.default.existsSync(baseCssFile) || !baseCssMetaCurrent) {
+              if (!import_fs37.default.existsSync(baseCssFile) || !baseCssMetaCurrent) {
                 try {
                   registerDevCssGraphSources();
-                  const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, tailwindGraphContent } = await compileCss({
+                  const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
                     code: cssSource,
                     filePath: effectiveFsPath,
                     rootDir,
@@ -31729,10 +34902,10 @@ ${refreshCode}
                     logInfo(`[Graph] CSS updated: ${effectiveFsPath}`);
                   }
                   scheduleDependencyWatches(allDepsAbs);
-                  import_fs32.default.mkdirSync(baseCssDir, { recursive: true });
+                  import_fs37.default.mkdirSync(baseCssDir, { recursive: true });
                   const tmp = `${baseCssFile}.tmp-${process.pid}-${Date.now()}`;
-                  import_fs32.default.writeFileSync(tmp, compiledCss, "utf8");
-                  import_fs32.default.renameSync(tmp, baseCssFile);
+                  import_fs37.default.writeFileSync(tmp, compiledCss, "utf8");
+                  import_fs37.default.renameSync(tmp, baseCssFile);
                   writeJsonFile4(baseCssMetaFile, buildDevCssMeta({
                     rootDir,
                     contentHash,
@@ -31740,18 +34913,19 @@ ${refreshCode}
                     depsAbs,
                     urlDepsAbs,
                     modules: isModule,
-                    tailwindGraphContent
+                    tailwindGraphContent,
+                    postcssConfigFile
                   }));
                   if (isModule && tokens) {
-                    const tokPath = import_path35.default.join(baseCssDir, "tokens.json");
-                    if (!import_fs32.default.existsSync(tokPath)) writeJsonFile4(tokPath, tokens);
+                    const tokPath = import_path41.default.join(baseCssDir, "tokens.json");
+                    if (!import_fs37.default.existsSync(tokPath)) writeJsonFile4(tokPath, tokens);
                   }
                 } catch {
                 }
               }
             } else {
               registerDevCssGraphSources();
-              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, tailwindGraphContent } = await compileCss({
+              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
                 code: cssSource,
                 filePath: effectiveFsPath,
                 rootDir,
@@ -31776,7 +34950,7 @@ ${refreshCode}
                 // dev-served public path so `@/`-alias + bare-package url()s resolve (relative ones
                 // already would). Mirrors the build emit-time rebasing via the shared resolver, so
                 // the phase-neutral CAS `transformed.css` stays untouched.
-                (abs) => isForbiddenFsPath(abs) || !import_fs32.default.existsSync(abs) ? null : normalizeUrlFromFs(rootDir, abs)
+                (abs) => isForbiddenFsPath(abs) || !import_fs37.default.existsSync(abs) ? null : normalizeUrlFromFs(rootDir, abs)
               );
               const depsAbs = deps.map((d) => d.filePath).filter(Boolean);
               const urlDepsAbs = urlDeps.map((d) => d.filePath).filter(Boolean);
@@ -31786,7 +34960,7 @@ ${refreshCode}
                 `css:v3:${effectiveFsPath}:${contentHash}:${mode2}:${nextDepsStampHash}:${compileTailwindStampForRecipe(tailwindGraphContent)}`
               );
               casDir = getCasArtifactPath(casRoot, configHash, artifactHash);
-              casFile = import_path35.default.join(casDir, jsMode ? "transformed.js" : "transformed.css");
+              casFile = import_path41.default.join(casDir, jsMode ? "transformed.js" : "transformed.css");
               graph.recordStructuralFiles(allDepsAbs);
               const changed2 = graph.recordFile(effectiveFsPath, contentHash, allDepsAbs, [], kind);
               if (changed2) {
@@ -31794,12 +34968,12 @@ ${refreshCode}
               }
               scheduleDependencyWatches(allDepsAbs);
               try {
-                const alreadyExists = import_fs32.default.existsSync(baseCssFile) && baseCssMetaCurrent;
+                const alreadyExists = import_fs37.default.existsSync(baseCssFile) && baseCssMetaCurrent;
                 if (!alreadyExists) {
-                  import_fs32.default.mkdirSync(baseCssDir, { recursive: true });
+                  import_fs37.default.mkdirSync(baseCssDir, { recursive: true });
                   const tmp = `${baseCssFile}.tmp-${process.pid}-${Date.now()}`;
-                  import_fs32.default.writeFileSync(tmp, compiledCss, "utf8");
-                  import_fs32.default.renameSync(tmp, baseCssFile);
+                  import_fs37.default.writeFileSync(tmp, compiledCss, "utf8");
+                  import_fs37.default.renameSync(tmp, baseCssFile);
                 }
                 writeJsonFile4(baseCssMetaFile, buildDevCssMeta({
                   rootDir,
@@ -31808,11 +34982,12 @@ ${refreshCode}
                   depsAbs,
                   urlDepsAbs,
                   modules: isModule,
-                  tailwindGraphContent
+                  tailwindGraphContent,
+                  postcssConfigFile
                 }));
                 if (isModule && tokens) {
-                  const tokPath = import_path35.default.join(baseCssDir, "tokens.json");
-                  if (!import_fs32.default.existsSync(tokPath)) writeJsonFile4(tokPath, tokens);
+                  const tokPath = import_path41.default.join(baseCssDir, "tokens.json");
+                  if (!import_fs37.default.existsSync(tokPath)) writeJsonFile4(tokPath, tokens);
                 }
               } catch {
               }
@@ -31831,8 +35006,8 @@ ${refreshCode}
             finalBuffer = Buffer.from(body, "utf8");
             res.setHeader("X-Ionify-Cache", "MISS");
             try {
-              import_fs32.default.mkdirSync(casDir, { recursive: true });
-              import_fs32.default.writeFileSync(casFile, finalBuffer);
+              import_fs37.default.mkdirSync(casDir, { recursive: true });
+              import_fs37.default.writeFileSync(casFile, finalBuffer);
             } catch {
             }
           }
@@ -31856,11 +35031,17 @@ ${refreshCode}
             message: err instanceof Error ? `Failed to process CSS: ${err.stack || err.message}` : `Failed to process CSS: ${String(err)}`
           });
           res.statusCode = 500;
+          const refusalCode = err?.code;
+          if ((refusalCode === CSS_COMPILER_REQUIRED || refusalCode === POSTCSS_CONFIG_UNLOADABLE) && err instanceof Error) {
+            res.setHeader("Content-Type", "text/plain; charset=utf-8");
+            res.end(err.message);
+            return;
+          }
           res.end("Failed to process CSS");
           return;
         }
       }
-      const code = import_fs32.default.readFileSync(effectiveFsPath, "utf8");
+      const code = import_fs37.default.readFileSync(effectiveFsPath, "utf8");
       let hash;
       let specs;
       if (native?.parseModuleIr) {
@@ -31926,7 +35107,7 @@ ${refreshCode}
       res.setHeader("X-Ionify-Cache", changed ? "MISS" : "HIT");
       const withDefine = devResponseTakesDefine(effectiveFsPath) ? applyDefineReplacements(transformedCode, defineConfig, effectiveFsPath) : transformedCode;
       const envApplied = applyEnvPlaceholders(withDefine, ext);
-      if (import_path35.default.extname(effectiveFsPath) === ".html") {
+      if (import_path41.default.extname(effectiveFsPath) === ".html") {
         activateFeaturePacksOnNextDocument();
         const documentRouteKey = normalizeDocumentRouteKey(reqPath);
         routeHints.beginDocument({
@@ -31970,7 +35151,7 @@ ${refreshCode}
           const preloadDepsUrl = (hintUrl) => {
             const fileName = depsFileNameFromRuntimeUrl(hintUrl);
             if (!fileName) return;
-            if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, fileName))) return;
+            if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, fileName))) return;
             preloadUrl(depsRuntimeUrl2(fileName));
           };
           const packPreloads = new Set(collectBootstrapRoutedPackPreloadUrls());
@@ -31979,7 +35160,7 @@ ${refreshCode}
             for (const dep of vendorDeps) {
               const packFileName = vendorPackV2.fileNameToPackFile.get(dep.fileName) ?? null;
               if (!packFileName) continue;
-              if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, packFileName))) continue;
+              if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, packFileName))) continue;
               packFilesForVendorDeps.add(packFileName);
               const chunkFiles = vendorPackV2.packFileToChunkFiles.get(packFileName) ?? (() => {
                 const shared = vendorPackV2.packFileToSharedFile.get(packFileName) ?? null;
@@ -31988,7 +35169,7 @@ ${refreshCode}
               if (chunkFiles.length === 0) continue;
               for (const chunkFile of chunkFiles) {
                 if (typeof chunkFile !== "string" || !chunkFile.endsWith(".js")) continue;
-                if (!import_fs32.default.existsSync(import_path35.default.join(depsRoot, chunkFile))) continue;
+                if (!import_fs37.default.existsSync(import_path41.default.join(depsRoot, chunkFile))) continue;
                 packPreloads.add(depsRuntimeUrl2(chunkFile));
               }
             }
@@ -32049,7 +35230,8 @@ ${refreshCode}
       lastRequestEndedAt = Date.now();
     }
   };
-  const server = httpsOptions ? import_https.default.createServer(httpsOptions, requestHandler) : import_http.default.createServer(requestHandler);
+  const builtinRequire = (0, import_module11.createRequire)(importMetaUrl);
+  const server = httpsOptions ? builtinRequire("https").createServer(httpsOptions, requestHandler) : builtinRequire("http").createServer(requestHandler);
   const dependencyEnvironmentPaths = new Set(
     dependencyEnvironmentWatchPaths(workspace.workspaceRoot, rootDir)
   );
@@ -32079,14 +35261,14 @@ ${refreshCode}
     papDirty = true;
     cancelProductionArtifactsPublication("dependency-environment");
     if (nextDepsHash !== previousDepsHash) {
-      const nextDepsRoot = import_path35.default.join(ionifyDir, "deps", nextDepsHash);
-      import_fs32.default.mkdirSync(nextDepsRoot, { recursive: true });
+      const nextDepsRoot = import_path41.default.join(ionifyDir, "deps", nextDepsHash);
+      import_fs37.default.mkdirSync(nextDepsRoot, { recursive: true });
       let promoted = 0;
       let skipped = 0;
       if (native?.depsPromoteArtifacts) {
         try {
           const result = native.depsPromoteArtifacts(
-            import_fs32.default.existsSync(import_path35.default.join(previousDepsRoot, "manifest.json")) ? previousDepsRoot : null,
+            import_fs37.default.existsSync(import_path41.default.join(previousDepsRoot, "manifest.json")) ? previousDepsRoot : null,
             nextDepsRoot,
             nextDepsHash,
             DEPS_OPTIMIZER_OUTPUT_VERSION,
@@ -32181,13 +35363,13 @@ ${refreshCode}
   }
   watcher.on("change", (file, status) => {
     logInfo(`[Watcher] ${status}: ${file}`);
-    if (dependencyEnvironmentPaths.has(import_path35.default.resolve(file))) {
+    if (dependencyEnvironmentPaths.has(import_path41.default.resolve(file))) {
       dependencyEnvironmentReconciling = true;
       papContractsPublished = false;
       papArtifactsPublished = false;
       papDirty = true;
       cancelProductionArtifactsPublication(`dependency:${status}`);
-      dependencyEnvironmentSettler.notify(`${status}:${import_path35.default.basename(file)}`);
+      dependencyEnvironmentSettler.notify(`${status}:${import_path41.default.basename(file)}`);
       return;
     }
     papContractsPublished = false;
@@ -32195,8 +35377,8 @@ ${refreshCode}
     papDirty = true;
     cancelProductionArtifactsPublication(`watch:${status}`);
     scheduleProductionArtifactPublication(`watch:${status}`, "contracts");
-    const ext = import_path35.default.extname(file).toLowerCase();
-    const isReactFastRefreshBoundary = status !== "deleted" && (ext === ".tsx" || ext === ".jsx");
+    const ext = import_path41.default.extname(file).toLowerCase();
+    const isReactFastRefreshBoundary = isReactRefreshBoundaryChange(ext, status);
     const isCssBoundary = status !== "deleted" && isCssLikeExt(ext);
     const collected = graph.collectAffected([file]);
     const affected = isReactFastRefreshBoundary || isCssBoundary ? [
@@ -32215,7 +35397,7 @@ ${refreshCode}
       if (reason !== "deleted") {
         if (absPath === file) {
           try {
-            const code = import_fs32.default.readFileSync(absPath, "utf8");
+            const code = import_fs37.default.readFileSync(absPath, "utf8");
             hash = getCacheKey(code);
           } catch {
             hash = graph.getNode(absPath)?.hash ?? null;
@@ -32226,7 +35408,7 @@ ${refreshCode}
       }
       modules.push({
         absPath,
-        url: isCssLikePath(absPath) ? `${normalizeUrlFromFs(rootDir, absPath)}?inline` : isAssetExt(import_path35.default.extname(absPath).toLowerCase()) || import_path35.default.extname(absPath).toLowerCase() === ".json" ? `${normalizeUrlFromFs(rootDir, absPath)}?import` : normalizeUrlFromFs(rootDir, absPath),
+        url: isCssLikePath(absPath) ? `${normalizeUrlFromFs(rootDir, absPath)}?inline` : isAssetExt(import_path41.default.extname(absPath).toLowerCase()) || import_path41.default.extname(absPath).toLowerCase() === ".json" ? `${normalizeUrlFromFs(rootDir, absPath)}?import` : normalizeUrlFromFs(rootDir, absPath),
         hash,
         reason
       });
@@ -32382,8 +35564,8 @@ ${refreshCode}
     const labels = prewarmEntries.map((d) => d.packageLabel).join(", ");
     logInfo(`[deps] ${prewarmLabel} detected (${prewarmEntries.length}): ${labels}`);
     ensureVendorPackFile();
-    const missing = prewarmEntries.filter((d) => !import_fs32.default.existsSync(import_path35.default.join(depsRoot, d.fileName)));
-    const sharedMissing = vendorPacksForce ? vendorPackSharedFileName ? !import_fs32.default.existsSync(import_path35.default.join(depsRoot, vendorPackSharedFileName)) : false : vendorCoreSharedFileName ? !import_fs32.default.existsSync(import_path35.default.join(depsRoot, vendorCoreSharedFileName)) : false;
+    const missing = prewarmEntries.filter((d) => !import_fs37.default.existsSync(import_path41.default.join(depsRoot, d.fileName)));
+    const sharedMissing = vendorPacksForce ? vendorPackSharedFileName ? !import_fs37.default.existsSync(import_path41.default.join(depsRoot, vendorPackSharedFileName)) : false : vendorCoreSharedFileName ? !import_fs37.default.existsSync(import_path41.default.join(depsRoot, vendorCoreSharedFileName)) : false;
     if (missing.length > 0 || sharedMissing) {
       const entryCount = missing.length;
       logInfo(`[deps] Pre-warming ${prewarmLabel} (${entryCount}) in parallel...`);
@@ -32424,7 +35606,7 @@ ${refreshCode}
             } else if (r?.out_path || r?.outPath) {
               const outPath = r.out_path ?? r.outPath;
               logInfo(
-                `[deps] \u2713 Prewarmed ${dep.packageLabel} \u2192 ${import_path35.default.basename(outPath)}`
+                `[deps] \u2713 Prewarmed ${dep.packageLabel} \u2192 ${import_path41.default.basename(outPath)}`
               );
             }
           });
@@ -32443,7 +35625,7 @@ ${refreshCode}
             broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
             const outPath = result?.out_path ?? result?.outPath ?? null;
             if (outPath) {
-              logInfo(`[deps] \u2713 Prewarmed ${dep.packageLabel} \u2192 ${import_path35.default.basename(outPath)}`);
+              logInfo(`[deps] \u2713 Prewarmed ${dep.packageLabel} \u2192 ${import_path41.default.basename(outPath)}`);
             }
           } catch (err) {
             logWarn(`[deps] Prewarm failed ${dep.packageLabel}: ${String(err)}`);
@@ -32480,7 +35662,7 @@ ${refreshCode}
             );
             broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
             if (result?.out_path) {
-              const fileName = import_path35.default.basename(result.out_path);
+              const fileName = import_path41.default.basename(result.out_path);
               logInfo(`[deps] \u2713 Pre-warmed ${pkgName} \u2192 ${fileName}`);
             }
           } catch (err) {
@@ -32498,12 +35680,12 @@ ${refreshCode}
       usageEntries.push(...resolvedEntries);
     } else {
       for (const candidate of [
-        import_path35.default.join(rootDir, "src", "main.tsx"),
-        import_path35.default.join(rootDir, "src", "main.ts"),
-        import_path35.default.join(rootDir, "src", "index.tsx"),
-        import_path35.default.join(rootDir, "src", "index.ts")
+        import_path41.default.join(rootDir, "src", "main.tsx"),
+        import_path41.default.join(rootDir, "src", "main.ts"),
+        import_path41.default.join(rootDir, "src", "index.tsx"),
+        import_path41.default.join(rootDir, "src", "index.ts")
       ]) {
-        if (import_fs32.default.existsSync(candidate)) usageEntries.push(candidate);
+        if (import_fs37.default.existsSync(candidate)) usageEntries.push(candidate);
       }
     }
     if (!native?.resolveModule) {
@@ -32574,8 +35756,8 @@ ${refreshCode}
 
 // src/cli/commands/analyze.ts
 init_cjs_shims();
-var import_fs35 = __toESM(require("fs"), 1);
-var import_path38 = __toESM(require("path"), 1);
+var import_fs40 = __toESM(require("fs"), 1);
+var import_path44 = __toESM(require("path"), 1);
 var import_chalk2 = __toESM(require("chalk"), 1);
 init_logger();
 init_config();
@@ -32673,19 +35855,19 @@ function resolveAnalyzeEntryFromHtmlInput(htmlInput, rootDir, specifier) {
   if (typeof specifier !== "string" || specifier.length === 0) return null;
   if (/^(?:https?:)?\/\//.test(specifier)) return null;
   const withoutHash = specifier.split("#", 1)[0] ?? specifier;
-  const withoutQuery = withoutHash.split("?", 1)[0] ?? withoutHash;
-  if (!withoutQuery) return null;
-  if (withoutQuery.startsWith("/")) {
-    return import_path38.default.join(rootDir, withoutQuery);
+  const withoutQuery2 = withoutHash.split("?", 1)[0] ?? withoutHash;
+  if (!withoutQuery2) return null;
+  if (withoutQuery2.startsWith("/")) {
+    return import_path44.default.join(rootDir, withoutQuery2);
   }
-  return import_path38.default.resolve(import_path38.default.dirname(htmlInput), withoutQuery);
+  return import_path44.default.resolve(import_path44.default.dirname(htmlInput), withoutQuery2);
 }
 function inferAnalyzeEntriesFromHtml(rootDir) {
-  const htmlInput = import_path38.default.join(rootDir, "index.html");
-  if (!import_fs35.default.existsSync(htmlInput)) return [];
+  const htmlInput = import_path44.default.join(rootDir, "index.html");
+  if (!import_fs40.default.existsSync(htmlInput)) return [];
   let html = "";
   try {
-    html = import_fs35.default.readFileSync(htmlInput, "utf8");
+    html = import_fs40.default.readFileSync(htmlInput, "utf8");
   } catch {
     return [];
   }
@@ -32695,23 +35877,23 @@ function inferAnalyzeEntriesFromHtml(rootDir) {
   for (const match of html.matchAll(moduleScriptRe)) {
     const src = typeof match[1] === "string" ? match[1] : "";
     const resolved = resolveAnalyzeEntryFromHtmlInput(htmlInput, rootDir, src);
-    if (!resolved || !import_fs35.default.existsSync(resolved) || seen.has(resolved)) continue;
+    if (!resolved || !import_fs40.default.existsSync(resolved) || seen.has(resolved)) continue;
     seen.add(resolved);
     entries.push(resolved);
   }
   return entries;
 }
 function readJson3(filePath) {
-  if (!import_fs35.default.existsSync(filePath)) return null;
+  if (!import_fs40.default.existsSync(filePath)) return null;
   try {
-    return JSON.parse(import_fs35.default.readFileSync(filePath, "utf8"));
+    return JSON.parse(import_fs40.default.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 function statSize(filePath) {
   try {
-    return import_fs35.default.statSync(filePath).size;
+    return import_fs40.default.statSync(filePath).size;
   } catch {
     return null;
   }
@@ -32737,7 +35919,7 @@ function resolveRouteSourceAssetPath(projectRoot, url2) {
   if (!normalized.startsWith("/")) return null;
   const relative = normalized.slice(1);
   if (!relative) return null;
-  return import_path38.default.join(projectRoot, relative);
+  return import_path44.default.join(projectRoot, relative);
 }
 function formatBytes(bytes) {
   if (bytes === null) return "n/a";
@@ -32751,7 +35933,7 @@ function formatBytes(bytes) {
   return `${gb.toFixed(2)}GB`;
 }
 function loadVendorPackRoutingIndex(depsRoot, depsHash) {
-  const index = readJson3(import_path38.default.join(depsRoot, "vendor-pack.v2.index.json"));
+  const index = readJson3(import_path44.default.join(depsRoot, "vendor-pack.v2.index.json"));
   if (!index || index.version !== 1 || index.depsHash !== depsHash) return null;
   return index;
 }
@@ -32783,23 +35965,23 @@ function getSelectedSurfaces(options) {
   return selected.length > 0 ? selected : ["graph", "build", "packs", "routes", "findings"];
 }
 function listDepsRootCandidates(ionifyDir) {
-  const depsDir = import_path38.default.join(ionifyDir, "deps");
-  if (!import_fs35.default.existsSync(depsDir)) return [];
-  return import_fs35.default.readdirSync(depsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
+  const depsDir = import_path44.default.join(ionifyDir, "deps");
+  if (!import_fs40.default.existsSync(depsDir)) return [];
+  return import_fs40.default.readdirSync(depsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
     const depsHash = entry.name;
-    const depsRoot = import_path38.default.join(depsDir, depsHash);
-    const indexPath = import_path38.default.join(depsRoot, "vendor-pack.v2.index.json");
-    const manifestPath = import_path38.default.join(depsRoot, "manifest.json");
-    const usagePath = import_path38.default.join(depsRoot, "deps-usage.v2.json");
-    const legacyUsagePath = import_path38.default.join(depsRoot, "deps-usage.v1.json");
-    const statPath = import_fs35.default.existsSync(indexPath) ? indexPath : depsRoot;
+    const depsRoot = import_path44.default.join(depsDir, depsHash);
+    const indexPath = import_path44.default.join(depsRoot, "vendor-pack.v2.index.json");
+    const manifestPath = import_path44.default.join(depsRoot, "manifest.json");
+    const usagePath = import_path44.default.join(depsRoot, "deps-usage.v2.json");
+    const legacyUsagePath = import_path44.default.join(depsRoot, "deps-usage.v1.json");
+    const statPath = import_fs40.default.existsSync(indexPath) ? indexPath : depsRoot;
     let mtimeMs = 0;
     try {
-      mtimeMs = import_fs35.default.statSync(statPath).mtimeMs;
+      mtimeMs = import_fs40.default.statSync(statPath).mtimeMs;
     } catch {
       mtimeMs = 0;
     }
-    const completeness = Number(import_fs35.default.existsSync(indexPath)) + Number(import_fs35.default.existsSync(manifestPath)) + Number(import_fs35.default.existsSync(usagePath) || import_fs35.default.existsSync(legacyUsagePath));
+    const completeness = Number(import_fs40.default.existsSync(indexPath)) + Number(import_fs40.default.existsSync(manifestPath)) + Number(import_fs40.default.existsSync(usagePath) || import_fs40.default.existsSync(legacyUsagePath));
     return { depsHash, depsRoot, mtimeMs, completeness };
   }).sort((a, b) => b.completeness - a.completeness || b.mtimeMs - a.mtimeMs || a.depsHash.localeCompare(b.depsHash));
 }
@@ -32891,10 +36073,10 @@ function computeGraphSummary(nodes, limit = 10, includeTree = false) {
   };
 }
 function readGraphFromDisk(ionifyDir) {
-  const file = import_path38.default.join(ionifyDir, "graph.json");
-  if (!import_fs35.default.existsSync(file)) return null;
+  const file = import_path44.default.join(ionifyDir, "graph.json");
+  if (!import_fs40.default.existsSync(file)) return null;
   try {
-    const snapshot = JSON.parse(import_fs35.default.readFileSync(file, "utf8"));
+    const snapshot = JSON.parse(import_fs40.default.readFileSync(file, "utf8"));
     if (snapshot?.version !== 1 || !snapshot?.nodes) return null;
     return Object.entries(snapshot.nodes).map(([id, node]) => ({
       id,
@@ -32925,7 +36107,7 @@ async function loadGraphSnapshot(ionifyDir) {
 async function resolveAnalyzeWorkspace() {
   const envMode = process.env.IONIFY_MODE ?? process.env.MODE ?? process.env.NODE_ENV ?? "development";
   const config = await loadIonifyConfig(process.cwd(), envMode);
-  const projectRootOverride = config?.root ? import_path38.default.resolve(config.root) : null;
+  const projectRootOverride = config?.root ? import_path44.default.resolve(config.root) : null;
   const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), {
     projectRootOverride
   });
@@ -32944,7 +36126,7 @@ async function resolveAnalyzeWorkspace() {
     constantEnv: process.env.IONIFY_SCOPE_HOIST_CONST,
     combineEnv: process.env.IONIFY_SCOPE_HOIST_COMBINE
   });
-  const configuredEntries = config?.entry ? (Array.isArray(config.entry) ? config.entry : [config.entry]).map((entry) => entry.startsWith("/") ? import_path38.default.join(rootDir, entry) : import_path38.default.resolve(rootDir, entry)).filter((entry) => typeof entry === "string" && entry.length > 0) : [];
+  const configuredEntries = config?.entry ? (Array.isArray(config.entry) ? config.entry : [config.entry]).map((entry) => entry.startsWith("/") ? import_path44.default.join(rootDir, entry) : import_path44.default.resolve(rootDir, entry)).filter((entry) => typeof entry === "string" && entry.length > 0) : [];
   const entries = configuredEntries.length > 0 ? configuredEntries : inferAnalyzeEntriesFromHtml(rootDir);
   const pluginNames = Array.isArray(config?.plugins) ? config.plugins.map((plugin) => typeof plugin === "string" ? plugin : plugin?.name).filter((name) => typeof name === "string" && name.length > 0) : void 0;
   const configHash = computeGraphVersion({
@@ -32961,13 +36143,13 @@ async function resolveAnalyzeWorkspace() {
     }
   });
   process.env.IONIFY_CONFIG_HASH = configHash;
-  ensureNativeGraph(import_path38.default.join(workspace.ionifyDir, "graph.db"), configHash);
+  ensureNativeGraph(import_path44.default.join(workspace.ionifyDir, "graph.db"), configHash);
   return workspace;
 }
 function summarizeBuildOutputs(outDir, limit) {
-  const absOutDir = import_path38.default.resolve(outDir);
-  const manifestPath = import_path38.default.join(absOutDir, ROUTING_MANIFEST_FILE);
-  const statsPath = import_path38.default.join(absOutDir, "build.stats.json");
+  const absOutDir = import_path44.default.resolve(outDir);
+  const manifestPath = import_path44.default.join(absOutDir, ROUTING_MANIFEST_FILE);
+  const statsPath = import_path44.default.join(absOutDir, "build.stats.json");
   const manifest = readJson3(manifestPath);
   const stats = readJson3(statsPath);
   if (!manifest && !stats) return null;
@@ -33061,11 +36243,11 @@ function analyzeVendorPacks(depsRoot, depsHash, selectionMode, limit) {
     const requestsPacked = 1 + uniqueChunks.length;
     const requestsUnpacked = members.length;
     const requestsSaved = Math.max(0, requestsUnpacked - requestsPacked);
-    const packBytes = statSize(import_path38.default.join(depsRoot, packFileName));
+    const packBytes = statSize(import_path44.default.join(depsRoot, packFileName));
     let chunksBytes = 0;
     let chunksKnown = true;
     for (const chunk of uniqueChunks) {
-      const b = statSize(import_path38.default.join(depsRoot, chunk));
+      const b = statSize(import_path44.default.join(depsRoot, chunk));
       if (b === null) chunksKnown = false;
       chunksBytes += b ?? 0;
     }
@@ -33073,7 +36255,7 @@ function analyzeVendorPacks(depsRoot, depsHash, selectionMode, limit) {
     let wrappersBytes = 0;
     let wrappersKnown = true;
     for (const fileName of members) {
-      const b = statSize(import_path38.default.join(depsRoot, fileName));
+      const b = statSize(import_path44.default.join(depsRoot, fileName));
       if (b === null) wrappersKnown = false;
       wrappersBytes += b ?? 0;
     }
@@ -33091,20 +36273,20 @@ function analyzeVendorPacks(depsRoot, depsHash, selectionMode, limit) {
   }
   packs.sort((a, b) => b.requestsSaved - a.requestsSaved || b.members - a.members || a.packFileName.localeCompare(b.packFileName));
   const slimGroups = [];
-  const files = import_fs35.default.existsSync(depsRoot) ? import_fs35.default.readdirSync(depsRoot) : [];
+  const files = import_fs40.default.existsSync(depsRoot) ? import_fs40.default.readdirSync(depsRoot) : [];
   const stateFiles = files.filter((f) => f.startsWith("vendor-pack.") && f.endsWith(".json"));
   for (const file of stateFiles) {
     if (file.endsWith(".slim.json")) continue;
-    const base = readJson3(import_path38.default.join(depsRoot, file));
+    const base = readJson3(import_path44.default.join(depsRoot, file));
     if (!base || base.version !== 1 || base.depsHash !== depsHash) continue;
     const slimFile = file.replace(/\.json$/, ".slim.json");
-    const slim = readJson3(import_path38.default.join(depsRoot, slimFile));
+    const slim = readJson3(import_path44.default.join(depsRoot, slimFile));
     if (!slim || slim.version !== 1 || slim.depsHash !== depsHash) continue;
     if (base.status !== "ready" || slim.status !== "ready") continue;
     const baseShared = typeof base.sharedFileName === "string" ? base.sharedFileName : null;
     const slimShared = typeof slim.sharedFileName === "string" ? slim.sharedFileName : null;
-    const baseBytes = baseShared ? statSize(import_path38.default.join(depsRoot, baseShared)) : null;
-    const slimBytes = slimShared ? statSize(import_path38.default.join(depsRoot, slimShared)) : null;
+    const baseBytes = baseShared ? statSize(import_path44.default.join(depsRoot, baseShared)) : null;
+    const slimBytes = slimShared ? statSize(import_path44.default.join(depsRoot, slimShared)) : null;
     const savedBytes = baseBytes !== null && slimBytes !== null && baseBytes > 0 && slimBytes > 0 ? baseBytes - slimBytes : null;
     const label = file.replace(/^vendor-pack\./, "").replace(/\.json$/, "");
     slimGroups.push({ label, baseSharedBytes: baseBytes, slimSharedBytes: slimBytes, savedBytes });
@@ -33131,7 +36313,7 @@ function buildRouteFirstRouteBytes(projectRoot, routeAssets, depsSelection) {
     if (asset.kind === "dep") {
       const fileName = getDepFileNameFromUrl(asset.url);
       if (fileName && depsSelection) {
-        bytes = statSize(import_path38.default.join(depsSelection.depsRoot, fileName));
+        bytes = statSize(import_path44.default.join(depsSelection.depsRoot, fileName));
       }
     } else {
       const filePath = resolveRouteSourceAssetPath(projectRoot, asset.url);
@@ -33219,7 +36401,7 @@ function buildRoutePackCoverage(options) {
     uncoveredDepAssets += 1;
     const manifestEntry = depsManifestIndex.get(asset.fileName);
     const usageEntry = depUsageIndex?.get(asset.fileName);
-    const bytes = manifestEntry?.sizeBytes ?? statSize(import_path38.default.join(depsSelection.depsRoot, asset.fileName));
+    const bytes = manifestEntry?.sizeBytes ?? statSize(import_path44.default.join(depsSelection.depsRoot, asset.fileName));
     const packageLabel = manifestEntry?.packageLabel ?? (usageEntry ? `${usageEntry.packageName}@${usageEntry.packageVersion}` : null);
     uncoveredHotDeps.push({
       url: asset.url,
@@ -33316,7 +36498,7 @@ function buildRoutePolicyVisibility(options) {
   };
 }
 function summarizeRoutes(routeHintStatePath, limit, options) {
-  if (!import_fs35.default.existsSync(routeHintStatePath)) return null;
+  if (!import_fs40.default.existsSync(routeHintStatePath)) return null;
   const raw = readJson3(routeHintStatePath);
   if (!raw || raw.version !== 1 || !raw.routes || typeof raw.routes !== "object") return null;
   const index = new RouteHintIndex(routeHintStatePath);
@@ -33377,7 +36559,7 @@ function summarizeRoutes(routeHintStatePath, limit, options) {
     depsSelection: options?.depsSelection,
     limit
   });
-  const startupPolicyStatePath = import_path38.default.join(import_path38.default.dirname(routeHintStatePath), "startup-policy.v1.json");
+  const startupPolicyStatePath = import_path44.default.join(import_path44.default.dirname(routeHintStatePath), "startup-policy.v1.json");
   const startupPolicySnapshot = loadStartupPolicySnapshot(startupPolicyStatePath);
   const startupPolicyRoute = normalizedPrimaryRouteKey ? startupPolicySnapshot?.routes?.[normalizedPrimaryRouteKey] ?? null : null;
   const startupPolicy = startupPolicyRoute && normalizedPrimaryRouteKey ? {
@@ -33429,18 +36611,18 @@ function parsePackageLabel(label) {
 }
 var packageVersionCache = /* @__PURE__ */ new Map();
 function readPackageVersion(packageRoot) {
-  const normalizedRoot = import_path38.default.resolve(packageRoot);
+  const normalizedRoot = import_path44.default.resolve(packageRoot);
   if (packageVersionCache.has(normalizedRoot)) {
     return packageVersionCache.get(normalizedRoot) ?? null;
   }
-  const manifest = readJson3(import_path38.default.join(normalizedRoot, "package.json"));
+  const manifest = readJson3(import_path44.default.join(normalizedRoot, "package.json"));
   const version = typeof manifest?.version === "string" && manifest.version.length > 0 ? manifest.version : null;
   packageVersionCache.set(normalizedRoot, version);
   return version;
 }
 function extractPackageIdentityFromModuleId(moduleId) {
   const fsPath = moduleId.startsWith("ws://") ? moduleId.slice("ws://".length) : moduleId;
-  const marker = `${import_path38.default.sep}node_modules${import_path38.default.sep}`;
+  const marker = `${import_path44.default.sep}node_modules${import_path44.default.sep}`;
   const idx = fsPath.lastIndexOf(marker);
   if (idx < 0) return null;
   const packageRootBase = fsPath.slice(0, idx + marker.length);
@@ -33449,7 +36631,7 @@ function extractPackageIdentityFromModuleId(moduleId) {
   if (parts.length === 0) return null;
   const packageName = parts[0].startsWith("@") && parts.length >= 2 ? `${parts[0]}/${parts[1]}` : parts[0];
   if (!packageName) return null;
-  const pnpmMarker = `${import_path38.default.sep}.pnpm${import_path38.default.sep}`;
+  const pnpmMarker = `${import_path44.default.sep}.pnpm${import_path44.default.sep}`;
   const pnpmIdx = fsPath.indexOf(pnpmMarker);
   if (pnpmIdx >= 0) {
     const segment = fsPath.slice(pnpmIdx + pnpmMarker.length).split(/[\\/]/, 1)[0] ?? "";
@@ -33459,13 +36641,13 @@ function extractPackageIdentityFromModuleId(moduleId) {
       if (version2) return { packageName, packageVersion: version2 };
     }
   }
-  const packageRoot = parts[0].startsWith("@") && parts.length >= 2 ? import_path38.default.join(packageRootBase, parts[0], parts[1]) : import_path38.default.join(packageRootBase, parts[0]);
+  const packageRoot = parts[0].startsWith("@") && parts.length >= 2 ? import_path44.default.join(packageRootBase, parts[0], parts[1]) : import_path44.default.join(packageRootBase, parts[0]);
   const version = readPackageVersion(packageRoot);
   return version ? { packageName, packageVersion: version } : null;
 }
 function loadDepUsageIndex(depsRoot, depsHash) {
-  const depUsagePath = import_path38.default.join(depsRoot, "deps-usage.v2.json");
-  const legacyPath = import_path38.default.join(depsRoot, "deps-usage.v1.json");
+  const depUsagePath = import_path44.default.join(depsRoot, "deps-usage.v2.json");
+  const legacyPath = import_path44.default.join(depsRoot, "deps-usage.v1.json");
   const raw = readJson3(depUsagePath) ?? readJson3(legacyPath);
   if (!raw || raw.version !== 1 && raw.version !== 2 || raw.depsHash !== depsHash) return null;
   const entries = raw.deps && typeof raw.deps === "object" ? raw.deps : {};
@@ -33489,7 +36671,7 @@ function loadDepUsageIndex(depsRoot, depsHash) {
   return out;
 }
 function loadDepsManifestIndex2(depsRoot) {
-  const manifestPath = import_path38.default.join(depsRoot, "manifest.json");
+  const manifestPath = import_path44.default.join(depsRoot, "manifest.json");
   const raw = readJson3(manifestPath);
   const entries = raw?.entries && typeof raw.entries === "object" ? raw.entries : {};
   const out = /* @__PURE__ */ new Map();
@@ -33519,7 +36701,7 @@ function loadDepsManifestIndex2(depsRoot) {
   return out;
 }
 function loadVendorPackRouting(depsRoot, depsHash) {
-  const raw = readJson3(import_path38.default.join(depsRoot, "vendor-pack.v2.index.json"));
+  const raw = readJson3(import_path44.default.join(depsRoot, "vendor-pack.v2.index.json"));
   if (!raw || raw.version !== 1 || raw.depsHash !== depsHash) return /* @__PURE__ */ new Map();
   const routing = raw.fileNameToPackFile && typeof raw.fileNameToPackFile === "object" ? raw.fileNameToPackFile : {};
   return new Map(
@@ -33601,8 +36783,8 @@ function summarizeDuplicateFindings(graphNodes, depUsageIndex, depsManifestIndex
   ).slice(0, Math.max(1, limit));
 }
 function summarizeChunkBloatFindings(outDir, limit) {
-  const manifest = readJson3(import_path38.default.join(import_path38.default.resolve(outDir), ROUTING_MANIFEST_FILE));
-  const stats = readJson3(import_path38.default.join(import_path38.default.resolve(outDir), "build.stats.json"));
+  const manifest = readJson3(import_path44.default.join(import_path44.default.resolve(outDir), ROUTING_MANIFEST_FILE));
+  const stats = readJson3(import_path44.default.join(import_path44.default.resolve(outDir), "build.stats.json"));
   const chunks = Array.isArray(manifest?.chunks) ? manifest.chunks : [];
   if (!chunks.length || !stats) return [];
   return chunks.map((chunk) => {
@@ -33855,7 +37037,7 @@ function buildTopFindings(findings, limit) {
   ).slice(0, Math.max(1, limit));
 }
 function compactWorkspaceLabel(projectRoot) {
-  const base = import_path38.default.basename(projectRoot);
+  const base = import_path44.default.basename(projectRoot);
   return base || projectRoot;
 }
 function uniquePreservingOrder(values) {
@@ -34338,7 +37520,7 @@ async function runAnalyzeCommand(options = {}) {
     summary.packs = depsInfo ? analyzeVendorPacks(depsInfo.depsRoot, depsInfo.depsHash, depsInfo.selectionMode, limit) : null;
   }
   if (selected.includes("routes")) {
-    const routeHintStatePath = import_path38.default.join(ws.ionifyDir, "route-hints.v1.json");
+    const routeHintStatePath = import_path44.default.join(ws.ionifyDir, "route-hints.v1.json");
     summary.routes = summarizeRoutes(routeHintStatePath, limit, {
       projectRoot: ws.projectRoot,
       depsSelection: depsInfo
@@ -34408,8 +37590,8 @@ init_build();
 
 // src/cli/commands/publish.ts
 init_cjs_shims();
-var import_fs48 = __toESM(require("fs"), 1);
-var import_path50 = __toESM(require("path"), 1);
+var import_fs53 = __toESM(require("fs"), 1);
+var import_path56 = __toESM(require("path"), 1);
 init_config();
 init_env();
 init_logger();
@@ -34421,6 +37603,7 @@ init_native();
 init_bundler();
 init_workspace();
 init_define();
+init_deployment_base();
 init_external_policy();
 init_federation();
 init_module_id();
@@ -34433,8 +37616,8 @@ init_dep_stops();
 
 // src/core/production-transform-publication.ts
 init_cjs_shims();
-var import_fs47 = __toESM(require("fs"), 1);
-var import_path49 = __toESM(require("path"), 1);
+var import_fs52 = __toESM(require("fs"), 1);
+var import_path55 = __toESM(require("path"), 1);
 init_native();
 init_cache();
 init_transform_artifact_proof();
@@ -34447,6 +37630,7 @@ init_transform_source_semantics();
 init_css_ext();
 init_css();
 init_pool();
+init_css_compiler_requirement();
 init_css_jobs();
 init_css_cas_proof();
 init_css_demand();
@@ -34461,11 +37645,11 @@ async function preparePublicationCssDemand(rootDir, casRoot, configHash, moduleM
   if (cssMetas.length === 0) return null;
   registerCssDemandStylesheets(
     rootDir,
-    cssMetas.filter((meta) => !meta.fsPath.includes(`${import_path49.default.sep}.ionify${import_path49.default.sep}`)).map((meta) => meta.fsPath)
+    cssMetas.filter((meta) => !meta.fsPath.includes(`${import_path55.default.sep}.ionify${import_path55.default.sep}`)).map((meta) => meta.fsPath)
   );
   const facts = cssMetas.map((meta) => {
     if (!meta.hash) return null;
-    const cssMeta = readJsonFile6(import_path49.default.join(getCasArtifactPath(casRoot, configHash, meta.hash), "meta.json"));
+    const cssMeta = readJsonFile6(import_path55.default.join(getCasArtifactPath(casRoot, configHash, meta.hash), "meta.json"));
     if (!cssMeta || cssMeta.version !== CSS_CAS_META_VERSION2 || cssMeta.baseHash !== meta.hash || !cssMeta.tailwindGraphContent) {
       return null;
     }
@@ -34487,7 +37671,7 @@ async function preparePublicationCssDemand(rootDir, casRoot, configHash, moduleM
 }
 function describeDplUnproven(modules, casRoot, configHash, repairStatus) {
   const first = modules[0];
-  const slot = import_path49.default.join(getCasArtifactPath(casRoot, configHash, first.loadedHash || first.contentHash), "transformed.js");
+  const slot = import_path55.default.join(getCasArtifactPath(casRoot, configHash, first.loadedHash || first.contentHash), "transformed.js");
   return `[publish] dpl-slot-unproven: DPL module '${first.id}'${modules.length > 1 ? ` (and ${modules.length - 1} more)` : ""}: the slot its chunk loads (${slot}) holds ${textFileHashState(slot)}, expected DPL content hash ${first.contentHash || "none"}, after DPL's bounded repair (${repairStatus}) and one retry. Production Publishing refused it: it neither transforms a DPL module nor replaces a DPL slot, and published nothing.`;
 }
 async function publishProductionTransformCas(options) {
@@ -34537,7 +37721,7 @@ async function publishProductionTransformCas(options) {
       const baseDir = getCasArtifactPath(options.casRoot, options.configHash, baseLoc(baseHash));
       if (!admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHash)).admissible) return null;
       try {
-        code = import_fs47.default.readFileSync(import_path49.default.join(baseDir, "transformed.js"), "utf8");
+        code = import_fs52.default.readFileSync(import_path55.default.join(baseDir, "transformed.js"), "utf8");
       } catch {
         return null;
       }
@@ -34549,7 +37733,7 @@ async function publishProductionTransformCas(options) {
   let publicationCssConfigEffect = null;
   const cssConfigEffect2 = () => publicationCssConfigEffect ??= cssConfigEffect(
     projectRoot,
-    process.env.IONIFY_STATE_DIR || import_path49.default.dirname(options.casRoot)
+    process.env.IONIFY_STATE_DIR || import_path55.default.dirname(options.casRoot)
   );
   let hits = 0;
   let defineDerived = 0;
@@ -34558,16 +37742,19 @@ async function publishProductionTransformCas(options) {
   const admittedOutputHashById = /* @__PURE__ */ new Map();
   const dplUnproven = [];
   const metaRecipeHashById = /* @__PURE__ */ new Map();
+  let declaredPostcssConfigMemo;
+  const declaredPostcssConfig = () => declaredPostcssConfigMemo === void 0 ? declaredPostcssConfigMemo = postcssConfigDiscovery(projectRoot).selected : declaredPostcssConfigMemo;
   for (const [id, meta] of moduleMetaById.entries()) {
     const baseHashFromPlan = meta.hash;
     const cssNeedsJsWrapper = meta.kind === "css" && (isCssModuleLikePath(meta.fsPath) || cssImportMode(id) === "module");
     let artifactHashFromPlan = baseHashFromPlan && meta.kind !== "css" ? getArtifactHash(baseHashFromPlan, meta.kind) : null;
     if (meta.kind === "css" && baseHashFromPlan) {
       const baseDir = getCasArtifactPath(options.casRoot, options.configHash, baseHashFromPlan);
-      const cssMeta = readJsonFile6(import_path49.default.join(baseDir, "meta.json"));
+      const cssMeta = readJsonFile6(import_path55.default.join(baseDir, "meta.json"));
       const tailwindGraphMeta = cssMeta?.tailwindGraphContent?.enabled === true && Number(cssMeta.tailwindGraphContent.files ?? 0) > 0;
       const recipeStamp = tailwindGraphMeta ? cssDemand?.stamp ?? null : "none";
-      if (cssMeta && cssMeta.version === CSS_CAS_META_VERSION2 && cssMeta.baseHash === baseHashFromPlan && typeof cssMeta.pipelineHash === "string" && cssMeta.pipelineHash.length > 0 && cssDepProofIsCurrent(cssMeta.depsProof) && recipeStamp !== null) {
+      if (cssMeta && cssMeta.version === CSS_CAS_META_VERSION2 && cssMeta.baseHash === baseHashFromPlan && typeof cssMeta.pipelineHash === "string" && cssMeta.pipelineHash.length > 0 && cssDepProofIsCurrent(cssMeta.depsProof) && recipeStamp !== null && // R3: a stored compile that did not load the declared PostCSS config is not reused (Build's rule).
+      !cssMetaConcealsUnloadedPostcssConfig(cssMeta, meta.fsPath, options.cssOptions?.modules, declaredPostcssConfig)) {
         const depsAbs = Array.from(
           new Set(
             [...cssMeta.deps ?? [], ...cssMeta.urlDeps ?? []].filter(
@@ -34589,21 +37776,21 @@ async function publishProductionTransformCas(options) {
       }
     }
     const casDir = artifactHashFromPlan ? getCasArtifactPath(options.casRoot, options.configHash, artifactHashFromPlan) : null;
-    const casJsFile = casDir ? import_path49.default.join(casDir, "transformed.js") : null;
-    const casCssFile = casDir ? import_path49.default.join(casDir, "transformed.css") : null;
+    const casJsFile = casDir ? import_path55.default.join(casDir, "transformed.js") : null;
+    const casCssFile = casDir ? import_path55.default.join(casDir, "transformed.css") : null;
     if (artifactHashFromPlan) {
       artifactHashById.set(id, artifactHashFromPlan);
     }
     if (meta.kind === "js" && meta.proofKind === "DplContentHash") {
       const dplArtifactHash = artifactHashFromPlan ?? baseHashFromPlan;
       if (baseHashFromPlan && dplArtifactHash) {
-        const dplFile = import_path49.default.join(getCasArtifactPath(options.casRoot, options.configHash, baseHashFromPlan), "transformed.js");
-        const slotFile = import_path49.default.join(getCasArtifactPath(options.casRoot, options.configHash, dplArtifactHash), "transformed.js");
+        const dplFile = import_path55.default.join(getCasArtifactPath(options.casRoot, options.configHash, baseHashFromPlan), "transformed.js");
+        const slotFile = import_path55.default.join(getCasArtifactPath(options.casRoot, options.configHash, dplArtifactHash), "transformed.js");
         if (dplCasSlotHoldsContentHash(slotFile, baseHashFromPlan)) {
           hits++;
           continue;
         }
-        if (slotFile !== dplFile && !import_fs47.default.existsSync(slotFile)) {
+        if (slotFile !== dplFile && !import_fs52.default.existsSync(slotFile)) {
           const proven = [dplFile, meta.fsPath].find((file) => dplCasSlotHoldsContentHash(file, baseHashFromPlan));
           if (proven) createDplDerivedArtifactSlotExclusive({ sourceFile: proven, contentHash: baseHashFromPlan, derivedFile: slotFile });
         }
@@ -34625,7 +37812,7 @@ async function publishProductionTransformCas(options) {
         `[publish] Non-self-describing plan: JS consumable '${id}' (${meta.fsPath}) carries no proofKind; Production Publishing does not classify it as Transform. \`ionify build\` re-stamps the plan.`
       );
     }
-    if (meta.kind === "js" && casDir && casJsFile && baseHashFromPlan && artifactHashFromPlan && import_fs47.default.existsSync(casJsFile)) {
+    if (meta.kind === "js" && casDir && casJsFile && baseHashFromPlan && artifactHashFromPlan && import_fs52.default.existsSync(casJsFile)) {
       const admission = admitTransformArtifact(casDir, jsProofExpectation(baseHashFromPlan, artifactHashFromPlan));
       if (admission.admissible) {
         admittedOutputHashById.set(id, admission.proof.outputHash);
@@ -34633,20 +37820,20 @@ async function publishProductionTransformCas(options) {
         continue;
       }
     }
-    if (meta.kind === "css" && casCssFile && import_fs47.default.existsSync(casCssFile)) {
+    if (meta.kind === "css" && casCssFile && import_fs52.default.existsSync(casCssFile) && !storedCssFileHoldsCompilerDirective(casCssFile, meta.fsPath)) {
       hits++;
-      if (cssNeedsJsWrapper && casJsFile && !import_fs47.default.existsSync(casJsFile)) {
-        const tokens = readJsonFile6(import_path49.default.join(casDir, "tokens.json"));
-        if (tokens) writeTextFile(import_path49.default.join(casDir, "transformed.js"), renderCssTokensModule(tokens));
+      if (cssNeedsJsWrapper && casJsFile && !import_fs52.default.existsSync(casJsFile)) {
+        const tokens = readJsonFile6(import_path55.default.join(casDir, "tokens.json"));
+        if (tokens) writeTextFile(import_path55.default.join(casDir, "transformed.js"), renderCssTokensModule(tokens));
       }
       continue;
     }
     if (meta.kind === "js" && baseHashFromPlan && defineHash) {
       const baseDir = getCasArtifactPath(options.casRoot, options.configHash, baseLoc(baseHashFromPlan));
-      const baseFile = import_path49.default.join(baseDir, "transformed.js");
-      const baseAdmission = import_fs47.default.existsSync(baseFile) ? admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHashFromPlan)) : null;
+      const baseFile = import_path55.default.join(baseDir, "transformed.js");
+      const baseAdmission = import_fs52.default.existsSync(baseFile) ? admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHashFromPlan)) : null;
       if (baseAdmission?.admissible) {
-        const baseCode = import_fs47.default.readFileSync(baseFile, "utf8");
+        const baseCode = import_fs52.default.readFileSync(baseFile, "utf8");
         const moduleDefine = moduleDefineOf(baseHashFromPlan, baseCode);
         const artifactHash = moduleDefineArtifactHash(baseLoc(baseHashFromPlan), moduleDefine);
         artifactHashById.set(id, artifactHash);
@@ -34671,16 +37858,16 @@ async function publishProductionTransformCas(options) {
         continue;
       }
     }
-    if (!import_fs47.default.existsSync(meta.fsPath)) {
+    if (!import_fs52.default.existsSync(meta.fsPath)) {
       throw new Error(`Module missing on disk: ${meta.fsPath}`);
     }
-    const code = import_fs47.default.readFileSync(meta.fsPath, "utf8");
+    const code = import_fs52.default.readFileSync(meta.fsPath, "utf8");
     const baseHash = baseHashFromPlan ?? getCacheKey(code);
     if (meta.kind === "js" && isOxcDeclarationMisread(meta.fsPath)) foldedSourceHashes.add(baseHash);
     jobs.push({
       id,
       filePath: meta.fsPath,
-      ext: import_path49.default.extname(meta.fsPath),
+      ext: import_path55.default.extname(meta.fsPath),
       code,
       kind: meta.kind,
       baseHash,
@@ -34769,14 +37956,15 @@ async function publishProductionTransformCas(options) {
       });
       artifactHashById.set(job.id, artifactHash);
       const baseDir = getCasArtifactPath(options.casRoot, options.configHash, job.baseHash);
-      if (metaRecipeHashById.get(job.id) !== artifactHash) writeJsonFile6(import_path49.default.join(baseDir, "meta.json"), {
+      if (metaRecipeHashById.get(job.id) !== artifactHash) writeJsonFile6(import_path55.default.join(baseDir, "meta.json"), {
         version: CSS_CAS_META_VERSION2,
         baseHash: job.baseHash,
         artifactHash,
         pipelineHash,
+        ...result.postcssConfigFile !== void 0 ? { postcssConfig: postcssConfigRecordId(projectRoot, result.postcssConfigFile) } : {},
         depsStampHash,
         deps: depsAbs.sort(),
-        urlDeps: Array.from(new Set(urlDeps.map((p) => import_path49.default.resolve(p)))).sort(),
+        urlDeps: Array.from(new Set(urlDeps.map((p) => import_path55.default.resolve(p)))).sort(),
         depsProof: buildCssCasDepProof(
           depsAbs,
           moduleMetaById,
@@ -34796,11 +37984,11 @@ async function publishProductionTransformCas(options) {
         } : null
       });
       const artifactDir = getCasArtifactPath(options.casRoot, options.configHash, artifactHash);
-      writeTextFile(import_path49.default.join(artifactDir, "transformed.css"), result.code);
+      writeTextFile(import_path55.default.join(artifactDir, "transformed.css"), result.code);
       if (job.cssNeedsJsWrapper) {
         const tokens = result.tokens && typeof result.tokens === "object" ? result.tokens : {};
-        writeTextFile(import_path49.default.join(artifactDir, "transformed.js"), renderCssTokensModule(tokens));
-        writeJsonFile6(import_path49.default.join(artifactDir, "tokens.json"), tokens);
+        writeTextFile(import_path55.default.join(artifactDir, "transformed.js"), renderCssTokensModule(tokens));
+        writeJsonFile6(import_path55.default.join(artifactDir, "tokens.json"), tokens);
       }
     }
   }
@@ -34837,7 +38025,7 @@ function collectModuleMeta(plan, workspaceRoot) {
       if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
         fsPath = fromWsModuleId(mod.id, workspaceRoot);
       }
-      if (!fsPath || !import_path49.default.isAbsolute(fsPath)) continue;
+      if (!fsPath || !import_path55.default.isAbsolute(fsPath)) continue;
       if (out.has(mod.id)) continue;
       out.set(mod.id, {
         fsPath,
@@ -34920,28 +38108,28 @@ async function runTransformJobs(jobs, parserMode, cssOptions, projectRoot, cssDe
   return resultsById;
 }
 function readJsonFile6(filePath) {
-  if (!import_fs47.default.existsSync(filePath)) return null;
+  if (!import_fs52.default.existsSync(filePath)) return null;
   try {
-    return JSON.parse(import_fs47.default.readFileSync(filePath, "utf8"));
+    return JSON.parse(import_fs52.default.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 function writeJsonFile6(filePath, data) {
-  import_fs47.default.mkdirSync(import_path49.default.dirname(filePath), { recursive: true });
-  import_fs47.default.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}
+  import_fs52.default.mkdirSync(import_path55.default.dirname(filePath), { recursive: true });
+  import_fs52.default.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}
 `, "utf8");
 }
 function textFileHashState(filePath) {
   try {
-    return getCacheKey(import_fs47.default.readFileSync(filePath, "utf8"));
+    return getCacheKey(import_fs52.default.readFileSync(filePath, "utf8"));
   } catch {
     return "absent";
   }
 }
 function writeTextFile(filePath, contents) {
-  import_fs47.default.mkdirSync(import_path49.default.dirname(filePath), { recursive: true });
-  import_fs47.default.writeFileSync(filePath, contents, "utf8");
+  import_fs52.default.mkdirSync(import_path55.default.dirname(filePath), { recursive: true });
+  import_fs52.default.writeFileSync(filePath, contents, "utf8");
 }
 
 // src/cli/commands/publish.ts
@@ -35010,7 +38198,7 @@ async function runPublishCommand(options = {}) {
     process.env.MODE = mode;
     process.env.IONIFY_MODE = mode;
     const config = await loadIonifyConfig(process.cwd(), mode);
-    const projectRootOverride = config?.root ? import_path50.default.resolve(config.root) : null;
+    const projectRootOverride = config?.root ? import_path56.default.resolve(config.root) : null;
     const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), {
       projectRootOverride
     });
@@ -35038,7 +38226,10 @@ async function runPublishCommand(options = {}) {
       ...envFromFiles,
       NODE_ENV: "production",
       MODE: mode
-    }, envPrefix);
+    }, envPrefix, {
+      // B40-3: the same BASE_URL as `ionify build`, so both name one define identity.
+      baseUrl: baseUrlValue(normalizeDeploymentBase(config?.base))
+    });
     logInfo(`[publish] Production define contract: ${Object.keys(defineConfig).length} replacement(s)`);
     const defineSignature = computeDefineSignature(defineConfig);
     const plannedDefineHash = defineSignature ? getCacheKey(defineSignature) : "";
@@ -35085,8 +38276,8 @@ async function runPublishCommand(options = {}) {
       // OB-42: same projection as build (read after the IONIFY_VENDOR_MAX_CHUNK_BYTES export above).
       plannerChunkPolicy: readPlannerChunkPolicyIdentity()
     };
-    const depsRoot = import_path50.default.join(ionifyDir, "deps", depsHash);
-    const casRoot = import_path50.default.join(ionifyDir, "cas");
+    const depsRoot = import_path56.default.join(ionifyDir, "deps", depsHash);
+    const casRoot = import_path56.default.join(ionifyDir, "cas");
     const priorPublicationState = readProductionPublicationState(ionifyDir);
     const priorPublishedPlan = publicationPlannedUnderDefine(priorPublicationState, plannedDefineHash) ? readProductionPublicationPlan(ionifyDir, identity, priorPublicationState) : null;
     const recordOnDisk = priorPublishedPlan ? readProductionReadinessRecord(ionifyDir) : null;
@@ -35146,6 +38337,7 @@ async function runPublishCommand(options = {}) {
     );
     let plan;
     let readinessPlanForIdentity;
+    let serializedPlanHash = null;
     const federationExposeEntries = collectFederationExposeEntryPaths(config, rootDir);
     if (reusableContractsPlan && priorPublishedPlan) {
       readinessPlanForIdentity = JSON.parse(JSON.stringify(priorPublishedPlan));
@@ -35222,6 +38414,7 @@ async function runPublishCommand(options = {}) {
         identity,
         readinessPlanForIdentity
       );
+      serializedPlanHash = state.planHash;
       const planSummary2 = summarizePlanForPublication(plan);
       state.tiers.graph = {
         state: "published",
@@ -35251,7 +38444,7 @@ async function runPublishCommand(options = {}) {
     });
     let transformResult = await publishTransforms();
     if (transformResult.dplUnproven && transformResult.dplUnproven.length > 0) {
-      const unproven = transformResult.dplUnproven;
+      const unproven2 = transformResult.dplUnproven;
       const repair = await repairDplGenerationForPublication(
         {
           ionifyDir,
@@ -35263,16 +38456,16 @@ async function runPublishCommand(options = {}) {
           config,
           casRoot,
           configHash,
-          modules: unproven
+          modules: unproven2
         },
         dplGenerationAdmissionAuthority
       );
       logInfo(
-        `[publish] DPL repair for Production Publishing: ${repair.status}` + (repair.status === "failed" ? ` (${repair.reason}: ${repair.detail})` : ` (modules=${unproven.length}, republished=${repair.republished}, groups=${repair.groups}, mirrors=${repair.mirrors}, admitted=${repair.admitted ? 1 : 0})`)
+        `[publish] DPL repair for Production Publishing: ${repair.status}` + (repair.status === "failed" ? ` (${repair.reason}: ${repair.detail})` : ` (modules=${unproven2.length}, republished=${repair.republished}, groups=${repair.groups}, mirrors=${repair.mirrors}, admitted=${repair.admitted ? 1 : 0})`)
       );
       if (repair.status === "failed") {
         throw new Error(
-          `[publish] dpl-repair-${repair.reason}: ${unproven.length} DPL module(s) of this publication could not be admitted (first: '${unproven[0].id}'), and DPL's bounded repair failed: ${repair.detail}. ` + (repair.reason === "identity-changed" || repair.reason === "generation-moved" ? "The dependency inputs moved: no retry; the next publication or build recomputes them." : repair.reason === "generation-busy" ? "Another process holds the dependency generation: nothing was inspected or written; no retry in this run." : "Production Publishing published nothing.")
+          `[publish] dpl-repair-${repair.reason}: ${unproven2.length} DPL module(s) of this publication could not be admitted (first: '${unproven2[0].id}'), and DPL's bounded repair failed: ${repair.detail}. ` + (repair.reason === "identity-changed" || repair.reason === "generation-moved" ? "The dependency inputs moved: no retry; the next publication or build recomputes them." : repair.reason === "generation-busy" ? "Another process holds the dependency generation: nothing was inspected or written; no retry in this run." : "Production Publishing published nothing.")
         );
       }
       if (repair.depsHash !== depsHash) {
@@ -35326,7 +38519,7 @@ async function runPublishCommand(options = {}) {
     state.state = "published";
     state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     state.plannedDefineHash = plannedDefineHash;
-    writeProductionPublicationState(ionifyDir, state);
+    const committedPublication = writeProductionPublicationState(ionifyDir, state);
     clearProductionPublicationProgress(ionifyDir);
     try {
       const readinessWrite = writeProductionPublicationReadinessRecord(
@@ -35339,7 +38532,10 @@ async function runPublishCommand(options = {}) {
           depsHash,
           plan: readinessPlanForIdentity,
           tier4ChunkManifestHash,
-          depsOptimizerOutputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION3
+          depsOptimizerOutputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION3,
+          // L2-1A: `readinessPlanForIdentity` is a private clone, referenced only by its serializer and this record.
+          committedPlanPublication: committedPublication && serializedPlanHash !== null && committedPublication.planHash === serializedPlanHash ? { plan: readinessPlanForIdentity, ...committedPublication } : null,
+          planPublicationEvidence: [recordOnDisk]
         }),
         {
           producedTransformArtifacts: transformResult.transformed,
@@ -35395,7 +38591,7 @@ function normalizePublicationPhase(phase) {
 }
 function countManifestEntries(depsRoot) {
   try {
-    const manifest = JSON.parse(import_fs48.default.readFileSync(import_path50.default.join(depsRoot, "manifest.json"), "utf8"));
+    const manifest = JSON.parse(import_fs53.default.readFileSync(import_path56.default.join(depsRoot, "manifest.json"), "utf8"));
     return Object.keys(manifest?.entries ?? {}).length;
   } catch {
     return 0;
@@ -35404,8 +38600,8 @@ function countManifestEntries(depsRoot) {
 
 // src/cli/commands/add.ts
 init_cjs_shims();
-var import_fs49 = __toESM(require("fs"), 1);
-var import_path51 = __toESM(require("path"), 1);
+var import_fs54 = __toESM(require("fs"), 1);
+var import_path57 = __toESM(require("path"), 1);
 init_logger();
 
 // src/cli/components/registry.ts
@@ -35640,21 +38836,21 @@ var IONIFY_COMPONENTS = {
 
 // src/cli/commands/add.ts
 function findProjectRoot2(startDir) {
-  let dir = import_path51.default.resolve(startDir);
+  let dir = import_path57.default.resolve(startDir);
   for (let i = 0; i < 15; i++) {
-    const pkg = import_path51.default.join(dir, "package.json");
-    if (import_fs49.default.existsSync(pkg) && import_fs49.default.statSync(pkg).isFile()) return dir;
-    const parent = import_path51.default.dirname(dir);
+    const pkg = import_path57.default.join(dir, "package.json");
+    if (import_fs54.default.existsSync(pkg) && import_fs54.default.statSync(pkg).isFile()) return dir;
+    const parent = import_path57.default.dirname(dir);
     if (!parent || parent === dir) break;
     dir = parent;
   }
   return null;
 }
 function isTypeScriptProject(projectRoot) {
-  const tsconfig = import_path51.default.join(projectRoot, "tsconfig.json");
-  if (import_fs49.default.existsSync(tsconfig) && import_fs49.default.statSync(tsconfig).isFile()) return true;
+  const tsconfig = import_path57.default.join(projectRoot, "tsconfig.json");
+  if (import_fs54.default.existsSync(tsconfig) && import_fs54.default.statSync(tsconfig).isFile()) return true;
   try {
-    const pkg = JSON.parse(import_fs49.default.readFileSync(import_path51.default.join(projectRoot, "package.json"), "utf8"));
+    const pkg = JSON.parse(import_fs54.default.readFileSync(import_path57.default.join(projectRoot, "package.json"), "utf8"));
     const deps = { ...pkg?.dependencies ?? {}, ...pkg?.devDependencies ?? {} };
     return typeof deps.typescript === "string";
   } catch {
@@ -35687,24 +38883,24 @@ async function runAddCommand(componentName, options = {}) {
     return;
   }
   const ts = isTypeScriptProject(projectRoot);
-  const targetDir = import_path51.default.resolve(projectRoot, options.dir ?? "src/components/ui");
+  const targetDir = import_path57.default.resolve(projectRoot, options.dir ?? "src/components/ui");
   const ext = ts ? "tsx" : "jsx";
-  const outFile = import_path51.default.join(targetDir, `${template.fileBase}.${ext}`);
-  import_fs49.default.mkdirSync(targetDir, { recursive: true });
-  if (import_fs49.default.existsSync(outFile) && !force) {
+  const outFile = import_path57.default.join(targetDir, `${template.fileBase}.${ext}`);
+  import_fs54.default.mkdirSync(targetDir, { recursive: true });
+  if (import_fs54.default.existsSync(outFile) && !force) {
     logError(`File already exists: ${outFile} (use --force to overwrite)`);
     process.exitCode = 1;
     return;
   }
   const code = ts ? template.tsx : template.jsx;
-  import_fs49.default.writeFileSync(outFile, code, "utf8");
-  logInfo(`Added ${template.name} \u2192 ${import_path51.default.relative(projectRoot, outFile)}`);
+  import_fs54.default.writeFileSync(outFile, code, "utf8");
+  logInfo(`Added ${template.name} \u2192 ${import_path57.default.relative(projectRoot, outFile)}`);
 }
 
 // src/cli/commands/push.ts
 init_cjs_shims();
-var import_fs53 = __toESM(require("fs"), 1);
-var import_path55 = __toESM(require("path"), 1);
+var import_fs58 = __toESM(require("fs"), 1);
+var import_path61 = __toESM(require("path"), 1);
 init_config();
 init_env();
 init_cloud_auth();
@@ -35712,11 +38908,11 @@ init_cloud_auth();
 // src/cli/utils/cloud-binding.ts
 init_cjs_shims();
 var import_child_process2 = __toESM(require("child_process"), 1);
-var import_crypto15 = __toESM(require("crypto"), 1);
-var import_fs51 = __toESM(require("fs"), 1);
-var import_os8 = __toESM(require("os"), 1);
-var import_path53 = __toESM(require("path"), 1);
-var BINDINGS_FILE = import_path53.default.join(import_os8.default.homedir(), ".ionify", "bindings.json");
+var import_crypto17 = __toESM(require("crypto"), 1);
+var import_fs56 = __toESM(require("fs"), 1);
+var import_os9 = __toESM(require("os"), 1);
+var import_path59 = __toESM(require("path"), 1);
+var BINDINGS_FILE = import_path59.default.join(import_os9.default.homedir(), ".ionify", "bindings.json");
 function normalizeProjectSlug(input) {
   const cleaned = input.trim().replace(/^@/, "").replace(/\//g, "-").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-");
   return cleaned || "ionify-project";
@@ -35751,13 +38947,13 @@ remote=${parts.normalizedRemote}
 workspace=${parts.workspaceRelPath}
 slug=${normalizeProjectSlug(parts.projectSlug)}
 `;
-  return import_crypto15.default.createHash("sha256").update(canonical).digest("hex");
+  return import_crypto17.default.createHash("sha256").update(canonical).digest("hex");
 }
 function resolveBindingContext(workspace, opts = {}) {
   const git = readGitRepositoryInfo(workspace.projectRoot);
   const projectSlug = normalizeProjectSlug(opts.projectSlug ?? inferProjectSlug(workspace.projectRoot));
   const workspaceRelPath = normalizeWorkspaceRelPath(
-    git?.repositoryRoot ? import_path53.default.relative(git.repositoryRoot, workspace.projectRoot) : workspace.projectRelPath
+    git?.repositoryRoot ? import_path59.default.relative(git.repositoryRoot, workspace.projectRoot) : workspace.projectRelPath
   );
   const normalizedRemote = git?.normalizedRemote ?? null;
   const fingerprint = normalizedRemote ? computeFingerprintV1({ normalizedRemote, workspaceRelPath, projectSlug }) : null;
@@ -35851,8 +39047,8 @@ function bindingWarning(resolved) {
   return null;
 }
 function writeProjectBinding(binding) {
-  const dir = import_path53.default.dirname(BINDINGS_FILE);
-  import_fs51.default.mkdirSync(dir, { recursive: true });
+  const dir = import_path59.default.dirname(BINDINGS_FILE);
+  import_fs56.default.mkdirSync(dir, { recursive: true });
   const existing = readBindingsFile()?.bindings ?? [];
   const next = existing.filter((entry) => {
     if (binding.bindingType === "git_verified" && entry.fingerprint === binding.fingerprint) return false;
@@ -35860,16 +39056,16 @@ function writeProjectBinding(binding) {
     return true;
   });
   next.push(binding);
-  import_fs51.default.writeFileSync(
+  import_fs56.default.writeFileSync(
     BINDINGS_FILE,
     JSON.stringify({ bindings: next }, null, 2) + "\n",
     { encoding: "utf8", mode: 384 }
   );
 }
 function readBindingsFile() {
-  if (!import_fs51.default.existsSync(BINDINGS_FILE)) return null;
+  if (!import_fs56.default.existsSync(BINDINGS_FILE)) return null;
   try {
-    const raw = import_fs51.default.readFileSync(BINDINGS_FILE, "utf8");
+    const raw = import_fs56.default.readFileSync(BINDINGS_FILE, "utf8");
     return JSON.parse(raw);
   } catch {
     return null;
@@ -35880,7 +39076,7 @@ function readGitRepositoryInfo(startDir) {
   if (!repositoryRoot) return null;
   const remote = execGit(repositoryRoot, ["config", "--get", "remote.origin.url"]);
   return {
-    repositoryRoot: import_path53.default.resolve(repositoryRoot),
+    repositoryRoot: import_path59.default.resolve(repositoryRoot),
     normalizedRemote: remote ? normalizeGitRemoteUrl(remote) : null
   };
 }
@@ -35896,20 +39092,20 @@ function execGit(cwd, args) {
   }
 }
 function inferProjectSlug(projectRoot) {
-  const pkgPath = import_path53.default.join(projectRoot, "package.json");
+  const pkgPath = import_path59.default.join(projectRoot, "package.json");
   try {
-    const pkg = JSON.parse(import_fs51.default.readFileSync(pkgPath, "utf8"));
+    const pkg = JSON.parse(import_fs56.default.readFileSync(pkgPath, "utf8"));
     if (typeof pkg.name === "string" && pkg.name.trim()) return pkg.name;
   } catch {
   }
-  return import_path53.default.basename(projectRoot);
+  return import_path59.default.basename(projectRoot);
 }
 function normalizeWorkspaceRelPath(input) {
-  const normalized = input.split(import_path53.default.sep).join("/").replace(/^\.\/?$/, "");
+  const normalized = input.split(import_path59.default.sep).join("/").replace(/^\.\/?$/, "");
   return normalized && normalized !== "." ? normalized : "root";
 }
 function computeLocalPathHash(projectRoot) {
-  return import_crypto15.default.createHash("sha256").update(`ionify:local-binding:v1:${import_path53.default.resolve(projectRoot)}`).digest("hex");
+  return import_crypto17.default.createHash("sha256").update(`ionify:local-binding:v1:${import_path59.default.resolve(projectRoot)}`).digest("hex");
 }
 function stacklessError(message) {
   const error = new Error(message);
@@ -35919,10 +39115,9 @@ function stacklessError(message) {
 
 // src/cli/utils/cloud-client.ts
 init_cjs_shims();
-var import_https2 = __toESM(require("https"), 1);
-var import_http2 = __toESM(require("http"), 1);
+var import_module12 = require("module");
 var import_url10 = require("url");
-var import_crypto16 = __toESM(require("crypto"), 1);
+var import_crypto18 = __toESM(require("crypto"), 1);
 var CloudApiError = class extends Error {
   constructor(statusCode, body, message, parsedBody = parseCloudApiErrorBody(body)) {
     super(message);
@@ -36172,7 +39367,8 @@ var CloudClient = class {
       const chunks = [];
       let statusCode = 0;
       await new Promise((resolve, reject) => {
-        const transport = fullUrl.protocol === "https:" ? import_https2.default : import_http2.default;
+        const builtinRequire = (0, import_module12.createRequire)(importMetaUrl);
+        const transport = fullUrl.protocol === "https:" ? builtinRequire("https") : builtinRequire("http");
         const req = transport.request(
           {
             hostname: fullUrl.hostname,
@@ -36223,7 +39419,7 @@ var CloudClient = class {
   }
 };
 function computeContentHash(bytes) {
-  return import_crypto16.default.createHash("sha256").update(bytes).digest("hex");
+  return import_crypto18.default.createHash("sha256").update(bytes).digest("hex");
 }
 function shouldRetryCloudRateLimit(statusCode, body, attempt, maxAttempts) {
   return statusCode === 429 && body.retryable === true && typeof body.retry_after_secs === "number" && body.retry_after_secs > 0 && body.retry_after_secs <= 30 && attempt < maxAttempts;
@@ -36316,8 +39512,8 @@ function readNodeEnv() {
 
 // src/cli/utils/deps-identity.ts
 init_cjs_shims();
-var import_fs52 = __toESM(require("fs"), 1);
-var import_path54 = __toESM(require("path"), 1);
+var import_fs57 = __toESM(require("fs"), 1);
+var import_path60 = __toESM(require("path"), 1);
 init_native();
 init_production_build_identity();
 init_parser();
@@ -36355,12 +39551,12 @@ async function computeStandaloneDepsIdentity(config, workspace, rootDir, nodeEnv
 }
 function readCanonicalLockfile(workspace, rootDir) {
   const lockfileOrder = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb"];
-  const roots = [...new Set([workspace.workspaceRoot, rootDir].map((root) => import_path54.default.resolve(root)))];
+  const roots = [...new Set([workspace.workspaceRoot, rootDir].map((root) => import_path60.default.resolve(root)))];
   for (const root of roots) {
     for (const name of lockfileOrder) {
-      const filePath = import_path54.default.join(root, name);
-      if (import_fs52.default.existsSync(filePath)) {
-        return { contents: import_fs52.default.readFileSync(filePath) };
+      const filePath = import_path60.default.join(root, name);
+      if (import_fs57.default.existsSync(filePath)) {
+        return { contents: import_fs57.default.readFileSync(filePath) };
       }
     }
   }
@@ -36370,7 +39566,7 @@ function resolveConfiguredEntries(config, rootDir) {
   if (!config?.entry) return void 0;
   const entries = Array.isArray(config.entry) ? config.entry : [config.entry];
   return entries.map(
-    (entry) => entry.startsWith("/") ? import_path54.default.join(rootDir, entry) : import_path54.default.resolve(rootDir, entry)
+    (entry) => entry.startsWith("/") ? import_path60.default.join(rootDir, entry) : import_path60.default.resolve(rootDir, entry)
   );
 }
 function normalizeSharedChunksMode(sharedChunks) {
@@ -36474,6 +39670,7 @@ function enumerateTier1ModulesFromGraph(options) {
 init_cache();
 init_module_id();
 init_define();
+init_deployment_base();
 init_logger();
 init_workspace();
 init_prompt();
@@ -36526,7 +39723,7 @@ async function runPushCommand(options = {}) {
   const cloud = config?.cloud;
   const profile = resolveCloudProfile();
   const cwd = process.cwd();
-  const rootDir = config?.root ? import_path55.default.resolve(cwd, config.root) : cwd;
+  const rootDir = config?.root ? import_path61.default.resolve(cwd, config.root) : cwd;
   const workspace = resolveWorkspace(rootDir, { projectRootOverride: rootDir });
   const stateBoundTo = workspaceStateBoundElsewhere(workspace);
   if (stateBoundTo !== null) {
@@ -36605,7 +39802,7 @@ async function runPushCommand(options = {}) {
   const tier1Only = doTier1 && !doTier2;
   if (targets.length === 0 && !tier1Only) {
     const requested = options.env ? ` for env=${options.env}` : "";
-    const depsDir = import_path55.default.join(ionifyDir, "deps");
+    const depsDir = import_path61.default.join(ionifyDir, "deps");
     const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true && !process.env.CI;
     const partialCandidates = extractPartialTargets(targetProbes);
     const localSnapshotEvidence = hasLocalSnapshotEvidence(targetProbes);
@@ -36787,8 +39984,8 @@ async function resolvePushTargetProbes(config, workspace, rootDir, envFilter, cl
   const envConfigHash = process.env.IONIFY_CONFIG_HASH;
   const envNodeEnv = process.env.IONIFY_NODE_ENV;
   if (envDepsHash && envConfigHash && (envNodeEnv === "development" || envNodeEnv === "production")) {
-    const depsRoot = process.env.IONIFY_DEPS_ROOT ?? import_path55.default.join(workspace.ionifyDir, "deps", envDepsHash);
-    if (!import_fs53.default.existsSync(import_path55.default.join(depsRoot, ".verified"))) {
+    const depsRoot = process.env.IONIFY_DEPS_ROOT ?? import_path61.default.join(workspace.ionifyDir, "deps", envDepsHash);
+    if (!import_fs58.default.existsSync(import_path61.default.join(depsRoot, ".verified"))) {
       logError(
         `push: deps at ${depsRoot} are not verified (env=${envNodeEnv}).
   The build that invoked --push did not complete the deps optimizer.`
@@ -36820,9 +40017,9 @@ async function resolvePushTargetProbes(config, workspace, rootDir, envFilter, cl
       rootDir,
       nodeEnv
     );
-    const depsRoot = import_path55.default.join(workspace.ionifyDir, "deps", depsHash);
-    const hasVerified = import_fs53.default.existsSync(import_path55.default.join(depsRoot, ".verified"));
-    const hasDevStable = import_fs53.default.existsSync(import_path55.default.join(depsRoot, ".dev-stable"));
+    const depsRoot = import_path61.default.join(workspace.ionifyDir, "deps", depsHash);
+    const hasVerified = import_fs58.default.existsSync(import_path61.default.join(depsRoot, ".verified"));
+    const hasDevStable = import_fs58.default.existsSync(import_path61.default.join(depsRoot, ".dev-stable"));
     let hasCommittedCloudSession = false;
     let committedCloudSessionId = null;
     let committedCloudArtifactCount = null;
@@ -36883,10 +40080,10 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
   logInfo(`[push:tier2] Creating snapshot session (env=${nodeEnv})\u2026`);
   const session = await client.createSession(depsHash, optimizerVersion, nodeEnv).catch((err) => throwPushCloudError(err, "create CDC session"));
   logInfo(`[push:tier2] Session ${session.session_id} (${session.status})`);
-  const manifestPath = import_path55.default.join(depsRoot, "manifest.json");
+  const manifestPath = import_path61.default.join(depsRoot, "manifest.json");
   let manifestRaw;
   try {
-    manifestRaw = JSON.parse(import_fs53.default.readFileSync(manifestPath, "utf8"));
+    manifestRaw = JSON.parse(import_fs58.default.readFileSync(manifestPath, "utf8"));
   } catch {
     logError(`[push:tier2] Failed to parse manifest.json at ${manifestPath}`);
     process.exit(1);
@@ -36896,35 +40093,35 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
   authorizedFiles.add("manifest.json");
   for (const entry of Object.values(manifestEntries)) {
     const outFile = entry?.outFile ?? entry?.out_file;
-    if (typeof outFile === "string" && outFile.endsWith(".js") && import_fs53.default.existsSync(import_path55.default.join(depsRoot, outFile))) {
+    if (typeof outFile === "string" && outFile.endsWith(".js") && import_fs58.default.existsSync(import_path61.default.join(depsRoot, outFile))) {
       authorizedFiles.add(outFile);
     }
     const sharedImports = Array.isArray(entry?.sharedImports) ? entry.sharedImports : [];
     for (const shared of sharedImports) {
-      if (typeof shared === "string" && shared.endsWith(".js") && import_fs53.default.existsSync(import_path55.default.join(depsRoot, shared))) {
+      if (typeof shared === "string" && shared.endsWith(".js") && import_fs58.default.existsSync(import_path61.default.join(depsRoot, shared))) {
         authorizedFiles.add(shared);
       }
     }
   }
-  const packIndexPath = import_path55.default.join(depsRoot, "vendor-pack.v2.index.json");
-  if (import_fs53.default.existsSync(packIndexPath)) {
+  const packIndexPath = import_path61.default.join(depsRoot, "vendor-pack.v2.index.json");
+  if (import_fs58.default.existsSync(packIndexPath)) {
     authorizedFiles.add("vendor-pack.v2.index.json");
     try {
-      const packIndex = JSON.parse(import_fs53.default.readFileSync(packIndexPath, "utf8"));
+      const packIndex = JSON.parse(import_fs58.default.readFileSync(packIndexPath, "utf8"));
       const packToShared = packIndex?.packFileToSharedFile ?? {};
       const packToChunks = packIndex?.packFileToChunkFiles ?? {};
       for (const [packFile, sharedFile] of Object.entries(packToShared)) {
-        if (typeof packFile === "string" && packFile.endsWith(".js") && import_fs53.default.existsSync(import_path55.default.join(depsRoot, packFile))) {
+        if (typeof packFile === "string" && packFile.endsWith(".js") && import_fs58.default.existsSync(import_path61.default.join(depsRoot, packFile))) {
           authorizedFiles.add(packFile);
         }
-        if (typeof sharedFile === "string" && sharedFile.endsWith(".js") && import_fs53.default.existsSync(import_path55.default.join(depsRoot, sharedFile))) {
+        if (typeof sharedFile === "string" && sharedFile.endsWith(".js") && import_fs58.default.existsSync(import_path61.default.join(depsRoot, sharedFile))) {
           authorizedFiles.add(sharedFile);
         }
       }
       for (const chunkFiles of Object.values(packToChunks)) {
         if (!Array.isArray(chunkFiles)) continue;
         for (const chunkFile of chunkFiles) {
-          if (typeof chunkFile === "string" && chunkFile.endsWith(".js") && import_fs53.default.existsSync(import_path55.default.join(depsRoot, chunkFile))) {
+          if (typeof chunkFile === "string" && chunkFile.endsWith(".js") && import_fs58.default.existsSync(import_path61.default.join(depsRoot, chunkFile))) {
             authorizedFiles.add(chunkFile);
           }
         }
@@ -36947,14 +40144,14 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
   let failed = 0;
   const uploadFile = (filename) => limit(async () => {
     const artifactType = classifyArtifact(filename);
-    const filePath = import_path55.default.join(depsRoot, filename);
+    const filePath = import_path61.default.join(depsRoot, filename);
     if (artifactType === "vendor_pack") {
       if (!validatePackHeader(filePath)) {
         logWarn(`[push:tier2] Skipping ${filename}: missing or invalid vendor-pack-v2 header (corrupt or partial file)`);
         return;
       }
     }
-    const bytes = import_fs53.default.readFileSync(filePath);
+    const bytes = import_fs58.default.readFileSync(filePath);
     const contentHash = computeContentHash(bytes);
     try {
       const linkedArtifact = await client.attachArtifact(session.session_id, artifactType, filename, contentHash);
@@ -37037,12 +40234,12 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
 }
 function validatePackHeader(filePath) {
   try {
-    const fd = import_fs53.default.openSync(filePath, "r");
+    const fd = import_fs58.default.openSync(filePath, "r");
     const buf = Buffer.alloc(256);
-    const n = import_fs53.default.readSync(fd, buf, 0, 256, 0);
-    import_fs53.default.closeSync(fd);
-    const firstLine = buf.subarray(0, n).toString("utf8").split("\n")[0];
-    return /^\/\/ ionify:vendor-pack-v2 [0-9a-fA-F]{32,}$/.test(firstLine);
+    const n = import_fs58.default.readSync(fd, buf, 0, 256, 0);
+    import_fs58.default.closeSync(fd);
+    const firstLine2 = buf.subarray(0, n).toString("utf8").split("\n")[0];
+    return /^\/\/ ionify:vendor-pack-v2 [0-9a-fA-F]{32,}$/.test(firstLine2);
   } catch {
     return false;
   }
@@ -37061,14 +40258,14 @@ async function pushTier1(options) {
     config,
     nodeEnv
   } = options;
-  const casRoot = import_path55.default.join(ionifyDir, "cas");
-  const casVersionDir = import_path55.default.join(casRoot, configHash);
+  const casRoot = import_path61.default.join(ionifyDir, "cas");
+  const casVersionDir = import_path61.default.join(casRoot, configHash);
   const envSignature = "shared";
   const limiter = createConcurrencyLimiter(concurrency);
   let graphModules = [];
   try {
     graphModules = enumerateTier1ModulesFromGraph({
-      graphDbPath: import_path55.default.join(ionifyDir, "graph.db"),
+      graphDbPath: import_path61.default.join(ionifyDir, "graph.db"),
       configHash
     });
   } catch (err) {
@@ -37088,7 +40285,7 @@ async function pushTier1(options) {
     });
   }
   if (modules.length === 0) {
-    if (!import_fs53.default.existsSync(casVersionDir)) {
+    if (!import_fs58.default.existsSync(casVersionDir)) {
       logWarn(
         `[push:tier1] No CAS found at ${casVersionDir}.
   Run \`ionify dev\` or \`ionify build\` to populate the CAS first.`
@@ -37101,7 +40298,7 @@ async function pushTier1(options) {
         manifestHash: null
       };
     }
-    const artifactDirs = import_fs53.default.readdirSync(casVersionDir).filter((d) => import_fs53.default.statSync(import_path55.default.join(casVersionDir, d)).isDirectory());
+    const artifactDirs = import_fs58.default.readdirSync(casVersionDir).filter((d) => import_fs58.default.statSync(import_path61.default.join(casVersionDir, d)).isDirectory());
     if (artifactDirs.length === 0) {
       logWarn("[push:tier1] CAS directory is empty. Nothing to push.");
       return {
@@ -37121,14 +40318,14 @@ async function pushTier1(options) {
     await Promise.all(
       artifactDirs.map(
         (artifactHash) => limiter(async () => {
-          const jsPath = import_path55.default.join(casVersionDir, artifactHash, "transformed.js");
-          const cssPath = import_path55.default.join(casVersionDir, artifactHash, "transformed.css");
-          const blobPath = import_fs53.default.existsSync(jsPath) ? jsPath : import_fs53.default.existsSync(cssPath) ? cssPath : null;
+          const jsPath = import_path61.default.join(casVersionDir, artifactHash, "transformed.js");
+          const cssPath = import_path61.default.join(casVersionDir, artifactHash, "transformed.css");
+          const blobPath = import_fs58.default.existsSync(jsPath) ? jsPath : import_fs58.default.existsSync(cssPath) ? cssPath : null;
           if (!blobPath) {
             skipped++;
             return;
           }
-          await client.putBlob(import_fs53.default.readFileSync(blobPath)).catch((err) => throwPushCloudError(err, "upload source blob"));
+          await client.putBlob(import_fs58.default.readFileSync(blobPath)).catch((err) => throwPushCloudError(err, "upload source blob"));
           uploaded++;
         })
       )
@@ -37147,10 +40344,10 @@ async function pushTier1(options) {
   await Promise.all(
     modules.map(
       (mod) => limiter(async () => {
-        const casDir = import_path55.default.join(casVersionDir, mod.artifactHash);
-        const jsPath = import_path55.default.join(casDir, "transformed.js");
-        const cssPath = import_path55.default.join(casDir, "transformed.css");
-        const blobPath = import_fs53.default.existsSync(jsPath) ? jsPath : import_fs53.default.existsSync(cssPath) ? cssPath : null;
+        const casDir = import_path61.default.join(casVersionDir, mod.artifactHash);
+        const jsPath = import_path61.default.join(casDir, "transformed.js");
+        const cssPath = import_path61.default.join(casDir, "transformed.css");
+        const blobPath = import_fs58.default.existsSync(jsPath) ? jsPath : import_fs58.default.existsSync(cssPath) ? cssPath : null;
         if (!blobPath) {
           logWarn(
             `[push:tier1] CAS miss: ${mod.moduleId} (${mod.artifactHash.slice(0, 8)}) \u2014 skipped.`
@@ -37158,7 +40355,7 @@ async function pushTier1(options) {
           cassMisses++;
           return;
         }
-        const { blob_hash } = await client.putBlob(import_fs53.default.readFileSync(blobPath)).catch((err) => throwPushCloudError(err, "upload source blob"));
+        const { blob_hash } = await client.putBlob(import_fs58.default.readFileSync(blobPath)).catch((err) => throwPushCloudError(err, "upload source blob"));
         results.push({ moduleId: mod.moduleId, artifactHash: mod.artifactHash, kind: mod.kind, blobHash: blob_hash });
       })
     )
@@ -37248,10 +40445,10 @@ async function pushTier1(options) {
 async function refreshTier1SourceTransforms(options) {
   const planModules = options.modules.map((mod) => {
     const fsPath = resolveTier1ModuleFsPath(mod.moduleId, options.workspaceRoot);
-    if (!fsPath || !import_fs53.default.existsSync(fsPath)) return null;
+    if (!fsPath || !import_fs58.default.existsSync(fsPath)) return null;
     const kind = normalizeTier1ModuleKind(mod.kind);
     if (kind !== "js" && kind !== "css") return null;
-    const sourceHash = getCacheKey(import_fs53.default.readFileSync(fsPath, "utf8"));
+    const sourceHash = getCacheKey(import_fs58.default.readFileSync(fsPath, "utf8"));
     return {
       id: mod.moduleId,
       fsPath,
@@ -37315,8 +40512,8 @@ function normalizeTier1ModuleKind(kind) {
   return "asset";
 }
 function configurePushTransformEnvironment(options) {
-  const ionifyDir = import_path55.default.dirname(options.casRoot);
-  import_fs53.default.mkdirSync(ionifyDir, { recursive: true });
+  const ionifyDir = import_path61.default.dirname(options.casRoot);
+  import_fs58.default.mkdirSync(ionifyDir, { recursive: true });
   process.env.IONIFY_PROJECT_ROOT = options.rootDir;
   process.env.IONIFY_WORKSPACE_ROOT = options.workspaceRoot;
   process.env.IONIFY_STATE_DIR = ionifyDir;
@@ -37338,7 +40535,9 @@ function buildPushDefineConfig(config, rootDir, nodeEnv) {
     MODE: nodeEnv
   };
   const envPrefix = config?.envPrefix || ["VITE_", "IONIFY_"];
-  return buildDefineConfig(config?.define, envValues, envPrefix);
+  return buildDefineConfig(config?.define, envValues, envPrefix, {
+    baseUrl: baseUrlValue(normalizeDeploymentBase(config?.base))
+  });
 }
 async function computeStandaloneDepsHash(config, workspace, rootDir, nodeEnv) {
   return computeStandaloneDepsIdentity(config, workspace, rootDir, nodeEnv);
@@ -37357,7 +40556,7 @@ async function resolveTier1Namespace(args) {
   if (args.fixedConfigNamespace) return args.fixedConfigNamespace;
   const gitBranch = await resolveGitBranch();
   if (gitBranch) return gitBranch;
-  const fallback = sanitizeNamespace(import_path55.default.basename(args.rootDir));
+  const fallback = sanitizeNamespace(import_path61.default.basename(args.rootDir));
   if (fallback) {
     logInfo(
       `[push:tier1] No named git branch found. Using workspace namespace "${fallback}".`
@@ -37537,14 +40736,14 @@ function logPartialPushBanner() {
   );
 }
 function detectPackageManager(cwd) {
-  if (import_fs53.default.existsSync(import_path55.default.join(cwd, "pnpm-lock.yaml"))) return "pnpm";
-  if (import_fs53.default.existsSync(import_path55.default.join(cwd, "yarn.lock"))) return "yarn";
-  if (import_fs53.default.existsSync(import_path55.default.join(cwd, "bun.lockb"))) return "bun";
+  if (import_fs58.default.existsSync(import_path61.default.join(cwd, "pnpm-lock.yaml"))) return "pnpm";
+  if (import_fs58.default.existsSync(import_path61.default.join(cwd, "yarn.lock"))) return "yarn";
+  if (import_fs58.default.existsSync(import_path61.default.join(cwd, "bun.lockb"))) return "bun";
   return "npm";
 }
 function readPackageScripts(rootDir) {
   try {
-    const raw = import_fs53.default.readFileSync(import_path55.default.join(rootDir, "package.json"), "utf8");
+    const raw = import_fs58.default.readFileSync(import_path61.default.join(rootDir, "package.json"), "utf8");
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" && parsed.scripts && typeof parsed.scripts === "object" ? parsed.scripts : {};
   } catch {
@@ -37602,8 +40801,8 @@ async function runDevInteractiveAndWait(rootDir) {
 
 // src/cli/commands/hydrate.ts
 init_cjs_shims();
-var import_fs54 = __toESM(require("fs"), 1);
-var import_path56 = __toESM(require("path"), 1);
+var import_fs59 = __toESM(require("fs"), 1);
+var import_path62 = __toESM(require("path"), 1);
 init_config();
 init_cloud_auth();
 init_workspace();
@@ -37646,7 +40845,7 @@ async function runHydrateCommand(options = {}) {
   const cloud = config?.cloud;
   const profile = resolveCloudProfile();
   const cwd = process.cwd();
-  const rootDir = config?.root ? import_path56.default.resolve(cwd, config.root) : cwd;
+  const rootDir = config?.root ? import_path62.default.resolve(cwd, config.root) : cwd;
   loadEnv(process.env.MODE, rootDir);
   const workspace = resolveWorkspace(rootDir, { projectRootOverride: rootDir });
   const resolvedBinding = resolveProjectBinding(workspace);
@@ -37687,7 +40886,7 @@ async function runHydrateCommand(options = {}) {
   if (envHandoff) {
     const depsHash = process.env.IONIFY_DEPS_HASH;
     const configHash = process.env.IONIFY_CONFIG_HASH;
-    const depsRoot = process.env.IONIFY_DEPS_ROOT ?? import_path56.default.join(ionifyDir, "deps", depsHash);
+    const depsRoot = process.env.IONIFY_DEPS_ROOT ?? import_path62.default.join(ionifyDir, "deps", depsHash);
     targets.push({ nodeEnv: envHandoff, depsHash, configHash, depsRoot });
     configHashForTier1 = configHash;
     logInfo(`[hydrate] Using handoff from build: env=${envHandoff} depsHash=${depsHash}`);
@@ -37708,7 +40907,7 @@ async function runHydrateCommand(options = {}) {
         nodeEnv
       );
       configHashForTier1 = configHash;
-      const depsRoot = import_path56.default.join(ionifyDir, "deps", depsHash);
+      const depsRoot = import_path62.default.join(ionifyDir, "deps", depsHash);
       targets.push({ nodeEnv, depsHash, configHash, depsRoot });
       logInfo(`[hydrate] env=${nodeEnv} depsHash=${depsHash}`);
     }
@@ -37719,8 +40918,8 @@ async function runHydrateCommand(options = {}) {
     let missingSessions = 0;
     for (const target of targets) {
       if (cloudHydrationBlocked) break;
-      const verifiedSentinel = import_path56.default.join(target.depsRoot, ".verified");
-      if (import_fs54.default.existsSync(verifiedSentinel)) {
+      const verifiedSentinel = import_path62.default.join(target.depsRoot, ".verified");
+      if (import_fs59.default.existsSync(verifiedSentinel)) {
         logInfo(
           `[hydrate] env=${target.nodeEnv}: deps already verified locally (depsHash=${target.depsHash}). Skipping Tier-2.`
         );
@@ -37785,7 +40984,7 @@ async function runHydrateCommand(options = {}) {
     logInfo(
       `[hydrate] env=${target.nodeEnv}: found session ${session.session_id} with ${session.artifact_count} artifact(s). Downloading\u2026`
     );
-    import_fs54.default.mkdirSync(target.depsRoot, { recursive: true });
+    import_fs59.default.mkdirSync(target.depsRoot, { recursive: true });
     const limit = createConcurrencyLimiter2(concurrency2);
     let downloaded = 0;
     let failed = 0;
@@ -37794,8 +40993,8 @@ async function runHydrateCommand(options = {}) {
         (artifact) => limit(async () => {
           const { cache_key } = artifact;
           const localFilename = cache_key.split(":").slice(3).join(":");
-          const destPath = import_path56.default.join(target.depsRoot, localFilename);
-          if (import_fs54.default.existsSync(destPath)) {
+          const destPath = import_path62.default.join(target.depsRoot, localFilename);
+          if (import_fs59.default.existsSync(destPath)) {
             downloaded++;
             return;
           }
@@ -37806,8 +41005,8 @@ async function runHydrateCommand(options = {}) {
               cache_key
             );
             const tmpPath = destPath + ".tmp";
-            import_fs54.default.writeFileSync(tmpPath, bytes);
-            import_fs54.default.renameSync(tmpPath, destPath);
+            import_fs59.default.writeFileSync(tmpPath, bytes);
+            import_fs59.default.renameSync(tmpPath, destPath);
             downloaded++;
             if (downloaded % 50 === 0) {
               logInfo(
@@ -37835,8 +41034,8 @@ async function runHydrateCommand(options = {}) {
       logWarn(`[hydrate] env=${target.nodeEnv}: will run deps optimizer locally.`);
       return "failed";
     }
-    import_fs54.default.writeFileSync(
-      import_path56.default.join(target.depsRoot, ".verified"),
+    import_fs59.default.writeFileSync(
+      import_path62.default.join(target.depsRoot, ".verified"),
       (/* @__PURE__ */ new Date()).toISOString() + "\n",
       "utf8"
     );
@@ -37892,7 +41091,7 @@ async function hydrateTier1(client, ionifyDir, configHash, namespace, concurrenc
     }
     throw err;
   }
-  const casRoot = import_path56.default.join(ionifyDir, "cas");
+  const casRoot = import_path62.default.join(ionifyDir, "cas");
   const entries = manifest.entries.filter((e) => e.artifact_type === "source_transform");
   logInfo(`[hydrate:tier1] ${entries.length} source transform(s) to hydrate.`);
   if (entries.length === 0) return;
@@ -37904,18 +41103,18 @@ async function hydrateTier1(client, ionifyDir, configHash, namespace, concurrenc
   await Promise.all(
     entries.map(
       (entry) => limit(async () => {
-        const casDir = import_path56.default.join(casRoot, entry.config_hash, entry.artifact_hash);
-        const destPath = import_path56.default.join(casDir, "transformed.js");
-        if (import_fs54.default.existsSync(destPath)) {
+        const casDir = import_path62.default.join(casRoot, entry.config_hash, entry.artifact_hash);
+        const destPath = import_path62.default.join(casDir, "transformed.js");
+        if (import_fs59.default.existsSync(destPath)) {
           skipped++;
           return;
         }
         try {
           const bytes = await client.getBlobBytes(entry.blob_hash);
-          import_fs54.default.mkdirSync(casDir, { recursive: true });
+          import_fs59.default.mkdirSync(casDir, { recursive: true });
           const tmpPath = destPath + ".tmp";
-          import_fs54.default.writeFileSync(tmpPath, bytes);
-          import_fs54.default.renameSync(tmpPath, destPath);
+          import_fs59.default.writeFileSync(tmpPath, bytes);
+          import_fs59.default.renameSync(tmpPath, destPath);
           hydrated++;
         } catch (err) {
           failed++;
@@ -37970,9 +41169,9 @@ function logHydrateQuotaSkip(action, err) {
 }
 function cleanupPartialHydration(depsRoot) {
   try {
-    const files = import_fs54.default.readdirSync(depsRoot);
+    const files = import_fs59.default.readdirSync(depsRoot);
     for (const file of files) {
-      import_fs54.default.rmSync(import_path56.default.join(depsRoot, file), { force: true });
+      import_fs59.default.rmSync(import_path62.default.join(depsRoot, file), { force: true });
     }
   } catch {
   }
@@ -37983,7 +41182,7 @@ init_login();
 
 // src/cli/commands/bind.ts
 init_cjs_shims();
-var import_path57 = __toESM(require("path"), 1);
+var import_path63 = __toESM(require("path"), 1);
 init_config();
 init_cloud_auth();
 init_logger();
@@ -38007,7 +41206,7 @@ async function runBindCommand(options = {}) {
   }
   await verifyProjectAccess(apiUrl, token, projectId);
   const cwd = process.cwd();
-  const rootDir = config?.root ? import_path57.default.resolve(cwd, config.root) : cwd;
+  const rootDir = config?.root ? import_path63.default.resolve(cwd, config.root) : cwd;
   const workspace = resolveWorkspace(rootDir, { projectRootOverride: rootDir });
   let binding;
   try {
@@ -38049,7 +41248,7 @@ async function verifyProjectAccess(apiUrl, token, projectId) {
 
 // src/cli/commands/status.ts
 init_cjs_shims();
-var import_path58 = __toESM(require("path"), 1);
+var import_path64 = __toESM(require("path"), 1);
 init_config();
 init_cloud_auth();
 init_logger();
@@ -38061,7 +41260,7 @@ async function runStatusCommand(options = {}) {
   const profile = resolveCloudProfile();
   const token = resolveCloudToken();
   const cwd = process.cwd();
-  const rootDir = config?.root ? import_path58.default.resolve(cwd, config.root) : cwd;
+  const rootDir = config?.root ? import_path64.default.resolve(cwd, config.root) : cwd;
   const workspace = resolveWorkspace(rootDir, { projectRootOverride: rootDir });
   const resolvedBinding = resolveProjectBinding(workspace);
   const binding = resolvedBinding?.binding ?? null;
@@ -38159,10 +41358,48 @@ async function runStatusCommand(options = {}) {
 
 // src/cli/commands/migrate.ts
 init_cjs_shims();
-var import_fs55 = __toESM(require("fs"), 1);
-var import_path59 = __toESM(require("path"), 1);
+var import_fs61 = __toESM(require("fs"), 1);
+var import_path66 = __toESM(require("path"), 1);
 init_logger();
 init_native_config_loader();
+
+// src/core/distribution-identity.ts
+init_cjs_shims();
+var import_fs60 = __toESM(require("fs"), 1);
+var import_path65 = __toESM(require("path"), 1);
+var import_url11 = require("url");
+var IONIFY_ENGINE_PACKAGE = "@ionify/ionify";
+var RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+function readRunningDistribution(fromUrl = importMetaUrl) {
+  try {
+    let dir = import_path65.default.dirname((0, import_url11.fileURLToPath)(fromUrl));
+    for (let depth = 0; depth < 6; depth += 1) {
+      const candidate = import_path65.default.join(dir, "package.json");
+      if (import_fs60.default.existsSync(candidate)) {
+        const pkg = JSON.parse(import_fs60.default.readFileSync(candidate, "utf8"));
+        return {
+          name: typeof pkg?.name === "string" ? pkg.name : null,
+          version: typeof pkg?.version === "string" ? pkg.version : null
+        };
+      }
+      const parent = import_path65.default.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+  }
+  return { name: null, version: null };
+}
+function engineDependencyRange(options = {}) {
+  if (options.upgrade) return "latest";
+  const running = options.running ?? readRunningDistribution();
+  if (running.name === IONIFY_ENGINE_PACKAGE && typeof running.version === "string" && RELEASE_VERSION.test(running.version)) {
+    return `^${running.version}`;
+  }
+  return "latest";
+}
+
+// src/cli/commands/migrate.ts
 var VITE_CONFIG_NAMES = [
   "vite.config.ts",
   "vite.config.mts",
@@ -38172,10 +41409,10 @@ var VITE_CONFIG_NAMES = [
   "vite.config.cjs"
 ];
 async function runMigrateCommand(options = {}) {
-  const cwd = options.cwd ? import_path59.default.resolve(options.cwd) : process.cwd();
+  const cwd = options.cwd ? import_path66.default.resolve(options.cwd) : process.cwd();
   const report = [];
-  const viteConfigPath = VITE_CONFIG_NAMES.map((name) => import_path59.default.join(cwd, name)).find((p) => import_fs55.default.existsSync(p)) ?? null;
-  const pkgPath = import_path59.default.join(cwd, "package.json");
+  const viteConfigPath = VITE_CONFIG_NAMES.map((name) => import_path66.default.join(cwd, name)).find((p) => import_fs61.default.existsSync(p)) ?? null;
+  const pkgPath = import_path66.default.join(cwd, "package.json");
   const pkg = readJson4(pkgPath);
   const hasViteDep = !!(pkg && (pkg.dependencies && pkg.dependencies.vite || pkg.devDependencies && pkg.devDependencies.vite));
   if (!viteConfigPath && !hasViteDep) {
@@ -38184,8 +41421,8 @@ async function runMigrateCommand(options = {}) {
     );
     process.exit(1);
   }
-  const ionifyConfigOut = import_path59.default.join(cwd, "ionify.config.ts");
-  if (import_fs55.default.existsSync(ionifyConfigOut) && !options.force) {
+  const ionifyConfigOut = import_path66.default.join(cwd, "ionify.config.ts");
+  if (import_fs61.default.existsSync(ionifyConfigOut) && !options.force) {
     logError(
       "ionify.config.ts already exists. Re-run with --force to overwrite (a .bak copy is kept)."
     );
@@ -38196,34 +41433,35 @@ async function runMigrateCommand(options = {}) {
   if (viteConfigPath) {
     try {
       viteConfig = await loadViteConfig(viteConfigPath);
-      logInfo(`Resolved ${import_path59.default.basename(viteConfigPath)}`);
+      logInfo(`Resolved ${import_path66.default.basename(viteConfigPath)}`);
     } catch (err) {
       logWarn(
-        `Could not execute ${import_path59.default.basename(viteConfigPath)} (${String(
+        `Could not execute ${import_path66.default.basename(viteConfigPath)} (${String(
           err?.message ?? err
         )}); using best-effort static parse.`
       );
       report.push(
-        `\u26A0 The Vite config could not be executed; values were extracted by static parse. Review the generated ionify.config.ts against ${import_path59.default.basename(viteConfigPath)}.`
+        `\u26A0 The Vite config could not be executed; values were extracted by static parse. Review the generated ionify.config.ts against ${import_path66.default.basename(viteConfigPath)}.`
       );
-      viteConfig = staticParseViteConfig(import_fs55.default.readFileSync(viteConfigPath, "utf8"));
+      viteConfig = staticParseViteConfig(import_fs61.default.readFileSync(viteConfigPath, "utf8"));
     }
   } else {
     report.push("\u26A0 No vite.config.* found \u2014 generated a minimal ionify.config.ts from package.json.");
   }
   const { ionifyConfig, notes } = mapViteToIonify(viteConfig, cwd);
   report.push(...notes);
-  if (import_fs55.default.existsSync(ionifyConfigOut)) backupFile(ionifyConfigOut);
-  import_fs55.default.writeFileSync(ionifyConfigOut, serializeIonifyConfig(ionifyConfig), "utf8");
+  if (import_fs61.default.existsSync(ionifyConfigOut)) backupFile(ionifyConfigOut);
+  import_fs61.default.writeFileSync(ionifyConfigOut, serializeIonifyConfig(ionifyConfig), "utf8");
   logInfo("Wrote ionify.config.ts");
   if (viteConfigPath) {
     backupFile(viteConfigPath);
-    report.push(`\u2022 Backed up ${import_path59.default.basename(viteConfigPath)} \u2192 ${import_path59.default.basename(viteConfigPath)}.bak`);
+    report.push(`\u2022 Backed up ${import_path66.default.basename(viteConfigPath)} \u2192 ${import_path66.default.basename(viteConfigPath)}.bak`);
   }
   if (pkg) {
     backupFile(pkgPath);
-    report.push(...updatePackageJson(pkg, pkgPath));
-    logInfo("Updated package.json scripts + added `ionify` devDependency (vite left installed)");
+    const engineRange = engineDependencyRange({ upgrade: options.upgrade, running: options.running });
+    report.push(...updatePackageJson(pkg, pkgPath, engineRange));
+    logInfo(`Updated package.json scripts + ensured the \`${IONIFY_ENGINE_PACKAGE}\` devDependency (vite left installed)`);
   }
   writeReport(cwd, viteConfigPath, ionifyConfig, report);
   logInfo("");
@@ -38342,14 +41580,14 @@ function pluginName(plugin) {
   return null;
 }
 function toRootRelative(p, cwd) {
-  if (!import_path59.default.isAbsolute(p)) {
+  if (!import_path66.default.isAbsolute(p)) {
     return "/" + p.replace(/^\.\//, "").replace(/^\/+/, "");
   }
-  const rel = import_path59.default.relative(cwd, p);
+  const rel = import_path66.default.relative(cwd, p);
   if (rel.startsWith("..")) return p;
-  return "/" + rel.split(import_path59.default.sep).join("/");
+  return "/" + rel.split(import_path66.default.sep).join("/");
 }
-function updatePackageJson(pkg, pkgPath) {
+function updatePackageJson(pkg, pkgPath, engineRange) {
   const notes = [];
   pkg.scripts = pkg.scripts || {};
   for (const [name, raw] of Object.entries(pkg.scripts)) {
@@ -38363,19 +41601,36 @@ function updatePackageJson(pkg, pkgPath) {
     const next = raw.replace(/\bvite\s+build\b/g, "ionify build").replace(/\bvite\s+optimize\b/g, "ionify build").replace(/(^|\s)vite(\s|$)/g, "$1ionify dev$2").trimEnd();
     if (next !== raw) pkg.scripts[name] = next;
   }
-  pkg.devDependencies = pkg.devDependencies || {};
-  const hasIonify = pkg.dependencies && pkg.dependencies.ionify || pkg.devDependencies.ionify;
-  if (!hasIonify) {
-    pkg.devDependencies.ionify = "latest";
-    notes.push("\u2022 Added `ionify@latest` to devDependencies \u2014 run your package manager's install.");
+  const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+  const declaredIn = sections.find(
+    (section) => pkg[section] && typeof pkg[section] === "object" && IONIFY_ENGINE_PACKAGE in pkg[section]
+  );
+  if (declaredIn) {
+    notes.push(
+      `\u2022 Kept the existing \`${IONIFY_ENGINE_PACKAGE}\` declaration in ${declaredIn} (${String(pkg[declaredIn][IONIFY_ENGINE_PACKAGE])}).`
+    );
+  } else {
+    pkg.devDependencies = pkg.devDependencies || {};
+    pkg.devDependencies[IONIFY_ENGINE_PACKAGE] = engineRange;
+    notes.push(
+      `\u2022 Added \`${IONIFY_ENGINE_PACKAGE}@${engineRange}\` to devDependencies \u2014 run your package manager's install.`
+    );
   }
-  import_fs55.default.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+  const unscopedIn = sections.find(
+    (section) => pkg[section] && typeof pkg[section] === "object" && "ionify" in pkg[section]
+  );
+  if (unscopedIn) {
+    notes.push(
+      `\u2022 ${unscopedIn} declares the unscoped package \`ionify\`. That is not the Ionify engine (the engine is \`${IONIFY_ENGINE_PACKAGE}\`). If an earlier \`ionify migrate\` added it, remove it and reinstall; it was left untouched here.`
+    );
+  }
+  import_fs61.default.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
   notes.push("\u2022 package.json scripts rewritten (vite \u2192 ionify); original saved as package.json.bak.");
   return notes;
 }
 function serializeIonifyConfig(config) {
   const body = Object.keys(config).length ? JSON.stringify(config, null, 2) : "{}";
-  return `import { defineConfig } from "ionify";
+  return `import { defineConfig } from "${IONIFY_ENGINE_PACKAGE}";
 
 // Generated by \`ionify migrate\`. Review against your previous vite.config.
 export default defineConfig(${body});
@@ -38384,7 +41639,7 @@ export default defineConfig(${body});
 function writeReport(cwd, viteConfigPath, ionifyConfig, notes) {
   const lines = [];
   lines.push("# Ionify Migration Report", "");
-  lines.push(`Migrated from: \`${viteConfigPath ? import_path59.default.basename(viteConfigPath) : "(no vite.config)"}\``);
+  lines.push(`Migrated from: \`${viteConfigPath ? import_path66.default.basename(viteConfigPath) : "(no vite.config)"}\``);
   lines.push("Generated: `ionify.config.ts` + updated `package.json` scripts", "");
   lines.push("## Mapped configuration", "");
   lines.push("```ts");
@@ -38400,17 +41655,17 @@ function writeReport(cwd, viteConfigPath, ionifyConfig, notes) {
   lines.push("- `.env` files load in Vite order; `%VITE_*%` placeholders in `index.html` are substituted.");
   lines.push("- `index.html` is the entry document as in Vite \u2014 no change needed.");
   lines.push("- `vite` is left installed so you can revert via the `.bak` files if needed.");
-  import_fs55.default.writeFileSync(import_path59.default.join(cwd, "MIGRATION_REPORT.md"), lines.join("\n") + "\n", "utf8");
+  import_fs61.default.writeFileSync(import_path66.default.join(cwd, "MIGRATION_REPORT.md"), lines.join("\n") + "\n", "utf8");
 }
 function backupFile(filePath) {
   try {
-    import_fs55.default.copyFileSync(filePath, `${filePath}.bak`);
+    import_fs61.default.copyFileSync(filePath, `${filePath}.bak`);
   } catch {
   }
 }
 function readJson4(filePath) {
   try {
-    return JSON.parse(import_fs55.default.readFileSync(filePath, "utf8"));
+    return JSON.parse(import_fs61.default.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
@@ -38418,7 +41673,7 @@ function readJson4(filePath) {
 
 // src/cli/commands/purge-outputs.ts
 init_cjs_shims();
-var import_path61 = __toESM(require("path"), 1);
+var import_path68 = __toESM(require("path"), 1);
 init_config();
 init_logger();
 init_workspace();
@@ -38426,9 +41681,9 @@ init_production_readiness_authority();
 
 // src/core/output-purge.ts
 init_cjs_shims();
-var import_fs56 = __toESM(require("fs"), 1);
-var import_path60 = __toESM(require("path"), 1);
-var import_crypto17 = __toESM(require("crypto"), 1);
+var import_fs62 = __toESM(require("fs"), 1);
+var import_path67 = __toESM(require("path"), 1);
+var import_crypto19 = __toESM(require("crypto"), 1);
 var import_zlib4 = __toESM(require("zlib"), 1);
 init_cache();
 init_output_retention();
@@ -38442,7 +41697,7 @@ var PurgeOutputsError = class extends Error {
 };
 function decodeSidecar(file, suffix) {
   try {
-    const raw = import_fs56.default.readFileSync(file);
+    const raw = import_fs62.default.readFileSync(file);
     return suffix === ".br" ? import_zlib4.default.brotliDecompressSync(raw) : import_zlib4.default.gunzipSync(raw);
   } catch {
     return null;
@@ -38456,31 +41711,34 @@ function ownedSidecars(abs, hash) {
   }
   return out;
 }
+var posixRel = (outDirAbs, abs) => import_path67.default.relative(outDirAbs, abs).split(import_path67.default.sep).join("/");
+var byKey2 = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 function purgeCandidateLines(plan) {
   return plan.candidates.map(
-    (c) => `${c.class}	${c.rel}	${c.bytes}	${c.hash}	${c.generations.join(",") || "-"}	${c.sidecars.length}`
+    (c) => `${c.class}	${c.rel}	${c.present ? "present" : "absent"}	${c.bytes}	${c.hash}	${c.generations.join(",") || "-"}	${c.sidecars.length}`
   );
 }
-function listHashOf(statsHash, candidates) {
-  return import_crypto17.default.createHash("sha256").update(`ionify.purge-outputs.v1
+function listHashOf(statsHash, anchor, candidates) {
+  return import_crypto19.default.createHash("sha256").update(`ionify.purge-outputs.v2
 ${statsHash}
+${anchor}
 ${purgeCandidateLines({ candidates }).join("\n")}`, "utf8").digest("hex");
 }
-function planOutputPurge(input) {
-  const outDirAbs = import_path60.default.resolve(input.outDirAbs);
+function proveActiveStats(input) {
+  const outDirAbs = import_path67.default.resolve(input.outDirAbs);
   const evidence = input.evidence;
   if (!evidence || typeof evidence.buildStatsHash !== "string" || !evidence.buildStatsHash) {
     throw new PurgeOutputsError("IONIFY_PURGE_UNPROVEN", "no production readiness record proves this output directory; nothing is owned, nothing is purged");
   }
-  if (evidence.outDir && import_path60.default.resolve(evidence.outDir) !== outDirAbs) {
+  if (evidence.outDir && import_path67.default.resolve(evidence.outDir) !== outDirAbs) {
     throw new PurgeOutputsError("IONIFY_PURGE_OTHER_OUTDIR", `the readiness record proves ${evidence.outDir}, not ${outDirAbs}`);
   }
-  if (isInside(outDirAbs, input.ionifyDir) || isInside(input.ionifyDir, outDirAbs)) {
+  if (isInside2(outDirAbs, input.ionifyDir) || isInside2(input.ionifyDir, outDirAbs)) {
     throw new PurgeOutputsError("IONIFY_PURGE_STATE_OVERLAP", "the output directory overlaps the .ionify state directory; refusing to purge");
   }
   let statsBytes;
   try {
-    statsBytes = import_fs56.default.readFileSync(import_path60.default.join(outDirAbs, "build.stats.json"));
+    statsBytes = import_fs62.default.readFileSync(import_path67.default.join(outDirAbs, "build.stats.json"));
   } catch {
     throw new PurgeOutputsError("IONIFY_PURGE_UNPROVEN", "build.stats.json is missing; nothing is owned, nothing is purged");
   }
@@ -38491,15 +41749,18 @@ function planOutputPurge(input) {
       "build.stats.json is not the committed one the readiness record proves (an interrupted or foreign build); run `ionify build` first"
     );
   }
-  const stats = JSON.parse(statsBytes.toString("utf8"));
+  return { outDirAbs, statsHash, stats: JSON.parse(statsBytes.toString("utf8")) };
+}
+function currentPaths(outDirAbs, stats) {
   const current = /* @__PURE__ */ new Set([
     ...listedOutputs(stats).keys(),
     ...statsRoots(stats).keys(),
+    ...Object.keys(readRetentionHead(stats)?.roots ?? {}),
     ...publicOutputs(stats).keys(),
     "build.stats.json"
   ]);
   try {
-    const routing = JSON.parse(import_fs56.default.readFileSync(import_path60.default.join(outDirAbs, "ionify.manifest.json"), "utf8"));
+    const routing = JSON.parse(import_fs62.default.readFileSync(import_path67.default.join(outDirAbs, "ionify.manifest.json"), "utf8"));
     for (const chunk of Array.isArray(routing?.chunks) ? routing.chunks : []) {
       for (const kind of ["js", "css", "assets"]) {
         for (const file of chunk?.files?.[kind] ?? []) current.add(String(file).replace(/^\//, ""));
@@ -38507,48 +41768,94 @@ function planOutputPurge(input) {
     }
   } catch {
   }
-  const record = readRetainedRecord(stats);
+  return current;
+}
+var unproven = (reason) => new PurgeOutputsError(
+  "IONIFY_PURGE_RETENTION_UNPROVEN",
+  `the retention history cannot be proven (${reason}); the files it retained are left in place and are not purgeable \u2014 run \`ionify purge-outputs --check\` to inspect it, or \`ionify build\` to start a new retention history`
+);
+function openRetentionState(input, proven, lease, at) {
+  const stats = proven.stats;
+  if (!carriesRetentionHead(stats)) {
+    const v2 = readRetainedRecord(stats);
+    if (v2.generations.length || Object.keys(v2.unreachable ?? {}).length) {
+      throw new PurgeOutputsError(
+        "IONIFY_PURGE_UNMIGRATED",
+        "the retained outputs are recorded in the earlier (v2) format; run `ionify build` once to migrate them, then purge"
+      );
+    }
+    return null;
+  }
+  const common = { ionifyDir: input.ionifyDir, projectRoot: input.projectRoot, outDirAbs: proven.outDirAbs, stats, at };
+  const probe = openRetentionChain({ ...common, lease: null });
+  if (probe.mode !== "proven") throw unproven(probe.brokenAnchor?.reason ?? "no retention head");
+  const chain = lease ? openRetentionChain({ ...common, lease }) : probe;
+  if (chain.mode !== "proven") throw unproven(chain.brokenAnchor?.reason ?? "no retention head");
+  const walked = readRetentionHistory(chain);
+  if (!walked.ok) throw unproven(walked.reason);
+  const records = /* @__PURE__ */ new Map();
+  for (const [genId, digest] of listGenerationMarkers(chain.epochDir)) {
+    const record = walked.history.records.has(digest) ? readGenerationRecord(chain.epochDir, digest) : null;
+    if (!record || record.gen !== genId) {
+      throw unproven(`the record of retained generation ${genId.slice(0, 12)} is unreadable or not named by the journal`);
+    }
+    records.set(genId, record);
+  }
+  return { chain, history: walked.history, records };
+}
+function planFromState(input, proven, state) {
+  const { outDirAbs, statsHash, stats } = proven;
+  const current = currentPaths(outDirAbs, stats);
+  const currentGen = generationId(listedOutputs(stats));
+  const retained = state ? [...state.records].filter(([genId]) => genId !== currentGen) : [];
   const prefixes = input.generations ?? [];
   const selected = /* @__PURE__ */ new Set();
   if (prefixes.length === 0) {
-    for (const g of record.generations) selected.add(g.gen);
+    for (const [genId] of retained) selected.add(genId);
   } else {
     for (const prefix of prefixes) {
-      const matches = record.generations.filter((g) => g.gen.startsWith(prefix));
+      const matches = retained.filter(([genId]) => genId.startsWith(prefix));
       if (matches.length !== 1) {
         throw new PurgeOutputsError(
           "IONIFY_PURGE_GENERATION",
           `generation prefix "${prefix}" matches ${matches.length} retained generation(s); give a longer prefix`
         );
       }
-      selected.add(matches[0].gen);
+      selected.add(matches[0][0]);
     }
   }
   const owners = /* @__PURE__ */ new Map();
   const keptByOther = /* @__PURE__ */ new Set();
-  for (const g of record.generations) {
-    for (const [rel, proof] of Object.entries(g.files)) {
-      if (!selected.has(g.gen)) {
+  const inSomeRecord = /* @__PURE__ */ new Set();
+  for (const [genId, record] of retained) {
+    for (const [rel, proof] of Object.entries(record.files)) {
+      inSomeRecord.add(rel);
+      if (!selected.has(genId)) {
         keptByOther.add(rel);
         continue;
       }
       const entry = owners.get(rel);
-      if (entry) entry.generations.push(g.gen);
-      else owners.set(rel, { proof, generations: [g.gen] });
+      if (entry) entry.generations.push(genId);
+      else owners.set(rel, { proof, generations: [genId] });
     }
   }
   const raw = [];
-  for (const [rel, proof] of Object.entries(record.unreachable ?? {})) {
-    if (owners.has(rel) || keptByOther.has(rel)) continue;
-    raw.push({ class: "safe", rel, proof, generations: [] });
+  const unreachable = state?.chain.unreachable ?? /* @__PURE__ */ new Map();
+  for (const [rel, proof] of unreachable) {
+    if (inSomeRecord.has(rel)) continue;
+    raw.push({ class: "safe", rel, proof, recordedBytes: proof.bytes, generations: [] });
+  }
+  for (const [rel, marker] of state?.history.obligations ?? []) {
+    if (inSomeRecord.has(rel) || unreachable.has(rel) || current.has(rel)) continue;
+    raw.push({ class: "safe", rel, proof: null, recordedBytes: marker.b, generations: [] });
   }
   if (!input.safeOnly) {
     for (const [rel, entry] of owners) {
       if (keptByOther.has(rel)) continue;
-      raw.push({ class: "force", rel, proof: entry.proof, generations: entry.generations.sort() });
+      raw.push({ class: "force", rel, proof: entry.proof, recordedBytes: entry.proof.bytes, generations: entry.generations.sort(byKey2) });
     }
   }
-  const publicDirAbs = input.publicDirAbs ? import_path60.default.resolve(input.publicDirAbs) : null;
+  const publicDirAbs = input.publicDirAbs ? import_path67.default.resolve(input.publicDirAbs) : null;
   const candidates = [];
   const skipped = [];
   for (const item of raw) {
@@ -38561,32 +41868,55 @@ function planOutputPurge(input) {
       skip("current output");
       continue;
     }
-    const abs = import_path60.default.join(outDirAbs, ...item.rel.split("/"));
-    if (!isInside(outDirAbs, abs) || abs === outDirAbs) {
+    const abs = import_path67.default.join(outDirAbs, ...item.rel.split("/"));
+    if (!isInside2(outDirAbs, abs) || abs === outDirAbs) {
       skip("outside the output directory");
       continue;
     }
-    if (isInside(input.ionifyDir, abs)) {
+    if (isInside2(input.ionifyDir, abs)) {
       skip("inside .ionify");
       continue;
     }
-    if (publicDirAbs && isInside(publicDirAbs, abs)) {
+    if (publicDirAbs && isInside2(publicDirAbs, abs)) {
       skip("inside publicDir (a source)");
+      continue;
+    }
+    let st;
+    try {
+      st = import_fs62.default.lstatSync(abs);
+    } catch (err) {
+      if (err.code !== "ENOENT") {
+        skip("not readable");
+        continue;
+      }
+      st = null;
+    }
+    if (!st) {
+      const hash2 = item.proof?.hash ?? "-";
+      candidates.push({
+        class: item.class,
+        rel: item.rel,
+        bytes: item.recordedBytes,
+        hash: hash2,
+        generations: item.generations,
+        sidecars: item.proof ? ownedSidecars(abs, hash2).map((s) => posixRel(outDirAbs, s)) : [],
+        present: false
+      });
+      continue;
+    }
+    if (!st.isFile()) {
+      skip("not a regular file");
       continue;
     }
     let bytes;
     try {
-      const st = import_fs56.default.lstatSync(abs);
-      if (!st.isFile()) {
-        skip("not a regular file");
-        continue;
-      }
-      bytes = import_fs56.default.readFileSync(abs);
+      bytes = import_fs62.default.readFileSync(abs);
     } catch {
-      skip("already absent");
+      skip("not readable");
       continue;
     }
-    if (getCacheKey(bytes) !== item.proof.hash) {
+    const hash = getCacheKey(bytes);
+    if (item.proof ? hash !== item.proof.hash : bytes.length !== item.recordedBytes) {
       skip("bytes changed since they were recorded (not owned)");
       continue;
     }
@@ -38594,97 +41924,342 @@ function planOutputPurge(input) {
       class: item.class,
       rel: item.rel,
       bytes: bytes.length,
-      hash: item.proof.hash,
+      hash,
       generations: item.generations,
-      sidecars: ownedSidecars(abs, item.proof.hash).map((s) => import_path60.default.relative(outDirAbs, s).split(import_path60.default.sep).join("/"))
+      sidecars: ownedSidecars(abs, hash).map((s) => posixRel(outDirAbs, s)),
+      present: true
     });
   }
-  candidates.sort((a, b) => a.class !== b.class ? a.class === "safe" ? -1 : 1 : a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
-  skipped.sort((a, b) => a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
+  candidates.sort((a, b) => a.class !== b.class ? a.class === "safe" ? -1 : 1 : byKey2(a.rel, b.rel));
+  skipped.sort((a, b) => byKey2(a.rel, b.rel));
+  const anchor = state?.chain.tip?.entry ?? "-";
+  const releaseGenerations = input.safeOnly ? [] : [...selected].sort(byKey2).map((genId) => ({
+    genId,
+    rels: candidates.filter((c) => c.class === "force" && c.generations.includes(genId)).map((c) => c.rel)
+  }));
+  const notes = state ? state.chain.notes.slice() : [];
+  if (state?.chain.pendingPurge) notes.push("an interrupted purge awaits its receipt; executing records it first, so run the dry run again after it");
   return {
     outDir: outDirAbs,
     statsHash,
-    generations: record.generations.map((g) => ({
-      gen: g.gen,
-      kind: g.kind,
-      unclosable: g.unclosable,
-      supersededAt: g.supersededAt,
-      selected: selected.has(g.gen)
-    })),
+    anchor,
+    generations: retained.map(([genId, record]) => {
+      let bytes = 0;
+      for (const proof of Object.values(record.files)) bytes += proof.bytes;
+      return {
+        gen: genId,
+        kind: record.kind,
+        unclosable: record.unclosable,
+        supersededAt: state?.history.supersededAt.get(genId) ?? "",
+        selected: selected.has(genId),
+        files: Object.keys(record.files).length,
+        bytes
+      };
+    }),
     candidates,
     skipped,
-    listHash: listHashOf(statsHash, candidates)
+    listHash: listHashOf(statsHash, anchor, candidates),
+    notes,
+    releaseGenerations
   };
 }
-function executeOutputPurge(plan, options) {
-  if (options.confirm !== plan.listHash) {
-    throw new PurgeOutputsError(
-      "IONIFY_PURGE_CONFIRM_MISMATCH",
-      "--confirm does not match the current candidate list (it changed, or it was never listed); run the dry run again"
-    );
-  }
-  if (plan.candidates.some((c) => c.class === "force") && !options.forceReachable) {
-    throw new PurgeOutputsError(
-      "IONIFY_PURGE_FORCE_REQUIRED",
-      "the list removes reachable files of retained generations, which may break older deployed clients; pass --force-reachable to proceed, or list --safe-only"
-    );
-  }
-  const result = { removed: [], sidecars: [], left: [] };
-  const touched = /* @__PURE__ */ new Set();
-  const publicDirAbs = options.publicDirAbs ? import_path60.default.resolve(options.publicDirAbs) : null;
-  for (const candidate of plan.candidates) {
-    const abs = import_path60.default.join(plan.outDir, ...candidate.rel.split("/"));
-    if (!isSafeOutputRel(candidate.rel) || !isInside(plan.outDir, abs) || isInside(options.ionifyDir, abs) || publicDirAbs && isInside(publicDirAbs, abs)) {
-      result.left.push({ rel: candidate.rel, reason: "path guard" });
-      continue;
+function planOutputPurge(input) {
+  const proven = proveActiveStats(input);
+  return planFromState(input, proven, openRetentionState(input, proven, null, (/* @__PURE__ */ new Date()).toISOString()));
+}
+async function executeOutputPurge(input) {
+  const lease = await acquireOutputLease({
+    ionifyDir: input.ionifyDir,
+    projectRoot: input.projectRoot,
+    outDirAbs: import_path67.default.resolve(input.outDirAbs),
+    op: "purge",
+    ...input.leaseWaitMs !== void 0 ? { waitMs: input.leaseWaitMs } : {}
+  });
+  try {
+    const at = (/* @__PURE__ */ new Date()).toISOString();
+    const leased = input.readEvidence ? { ...input, evidence: input.readEvidence() } : input;
+    const proven = proveActiveStats(leased);
+    const state = openRetentionState(leased, proven, lease, at);
+    const plan = planFromState(leased, proven, state);
+    if (input.confirm !== plan.listHash) {
+      throw new PurgeOutputsError(
+        "IONIFY_PURGE_CONFIRM_MISMATCH",
+        "--confirm does not match the current candidate list (it changed, or it was never listed); run the dry run again"
+      );
     }
-    let bytes;
+    const force = plan.candidates.some((c) => c.class === "force");
+    if (force && !input.forceReachable) {
+      throw new PurgeOutputsError(
+        "IONIFY_PURGE_FORCE_REQUIRED",
+        "the list removes reachable files of retained generations, which may break older deployed clients; pass --force-reachable to proceed, or list --safe-only"
+      );
+    }
+    const result = { removed: [], released: [], sidecars: [], left: [], receipt: null };
+    if (!state || !plan.candidates.length && !plan.releaseGenerations.length) return { plan, result };
+    const start = beginRetentionPurge(state.chain, {
+      candidates: plan.candidates.map((c) => ({ rel: c.rel, hash: c.hash, bytes: c.bytes })),
+      releaseGenerations: plan.releaseGenerations,
+      listHash: plan.listHash,
+      force,
+      at
+    });
+    const outcomes = /* @__PURE__ */ new Map();
+    const touched = /* @__PURE__ */ new Set();
+    const publicDirAbs = input.publicDirAbs ? import_path67.default.resolve(input.publicDirAbs) : null;
+    const keep = (rel, kept, reason) => {
+      outcomes.set(rel, { kept });
+      result.left.push({ rel, reason });
+    };
+    const removeSidecars = (abs, hash) => {
+      if (hash === "-") return;
+      for (const sidecar of ownedSidecars(abs, hash)) {
+        try {
+          import_fs62.default.unlinkSync(sidecar);
+          result.sidecars.push(posixRel(plan.outDir, sidecar));
+        } catch {
+        }
+      }
+    };
+    for (const candidate of plan.candidates) {
+      const abs = import_path67.default.join(plan.outDir, ...candidate.rel.split("/"));
+      if (!isSafeOutputRel(candidate.rel) || !isInside2(plan.outDir, abs) || isInside2(input.ionifyDir, abs) || publicDirAbs && isInside2(publicDirAbs, abs)) {
+        keep(candidate.rel, "not-owned", "path guard");
+        continue;
+      }
+      let st;
+      try {
+        st = import_fs62.default.lstatSync(abs);
+      } catch (err) {
+        if (err.code !== "ENOENT") {
+          keep(candidate.rel, "failed", "not readable at removal time");
+          continue;
+        }
+        st = null;
+      }
+      if (!st) {
+        removeSidecars(abs, candidate.hash);
+        outcomes.set(candidate.rel, "absent");
+        result.released.push(candidate.rel);
+        continue;
+      }
+      if (!st.isFile() || !candidate.present) {
+        keep(candidate.rel, "changed", candidate.present ? "not a regular file at removal time" : "present again since the dry run");
+        continue;
+      }
+      let bytes;
+      try {
+        bytes = import_fs62.default.readFileSync(abs);
+      } catch {
+        keep(candidate.rel, "failed", "not readable at removal time");
+        continue;
+      }
+      if (getCacheKey(bytes) !== candidate.hash) {
+        keep(candidate.rel, "changed", "bytes changed since the dry run");
+        continue;
+      }
+      removeSidecars(abs, candidate.hash);
+      try {
+        import_fs62.default.unlinkSync(abs);
+        outcomes.set(candidate.rel, "removed");
+        result.removed.push(candidate.rel);
+        touched.add(import_path67.default.dirname(abs));
+      } catch (err) {
+        keep(candidate.rel, "failed", `remove failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const receipt = finishRetentionPurge(state.chain, start, outcomes, (/* @__PURE__ */ new Date()).toISOString());
+    result.receipt = receipt.entry.seq;
+    for (const dir of [...touched].sort((a, b) => b.length - a.length)) {
+      let cursor = dir;
+      while (cursor !== plan.outDir && isInside2(plan.outDir, cursor)) {
+        try {
+          import_fs62.default.rmdirSync(cursor);
+        } catch {
+          break;
+        }
+        cursor = import_path67.default.dirname(cursor);
+      }
+    }
+    return { plan, result };
+  } finally {
+    lease.release();
+  }
+}
+function checkFromState(proven, state, hash) {
+  const { outDirAbs, statsHash, stats } = proven;
+  const current = currentPaths(outDirAbs, stats);
+  const currentGen = generationId(listedOutputs(stats));
+  const sizeOf = (rel) => {
     try {
-      if (!import_fs56.default.lstatSync(abs).isFile()) throw new Error("not a file");
-      bytes = import_fs56.default.readFileSync(abs);
+      const st = import_fs62.default.lstatSync(import_path67.default.join(outDirAbs, ...rel.split("/")));
+      return st.isFile() ? st.size : null;
     } catch {
-      result.left.push({ rel: candidate.rel, reason: "absent at removal time" });
-      continue;
+      return null;
     }
-    if (getCacheKey(bytes) !== candidate.hash) {
-      result.left.push({ rel: candidate.rel, reason: "bytes changed since the dry run" });
-      continue;
-    }
-    for (const sidecar of ownedSidecars(abs, candidate.hash)) {
-      try {
-        import_fs56.default.unlinkSync(sidecar);
-        result.sidecars.push(import_path60.default.relative(plan.outDir, sidecar).split(import_path60.default.sep).join("/"));
-      } catch {
+  };
+  const report = {
+    outDir: outDirAbs,
+    statsHash,
+    anchor: state?.chain.tip?.entry ?? "-",
+    entries: state?.history.entries ?? 0,
+    generations: [],
+    missingMarkers: [],
+    uncorroboratedMarkers: state?.history.uncorroborated.slice() ?? [],
+    obligations: { files: 0, recordedBytes: 0, presentFiles: 0, onDiskBytes: 0, missing: [] },
+    recordedTotals: state ? { ...state.chain.totals } : null,
+    computedTotals: { generations: 0, files: 0, bytes: 0, sidecarBytes: 0 },
+    accounting: "unverified",
+    unreconciled: state?.chain.unreconciled ? { ...state.chain.unreconciled } : null,
+    otherEpochs: state ? otherRetentionEpochs(state.chain) : [],
+    notes: state?.chain.notes.slice() ?? []
+  };
+  if (!state) return report;
+  const missingMarkers = /* @__PURE__ */ new Set();
+  for (const [genId, record] of state.records) {
+    if (genId === currentGen) continue;
+    report.computedTotals.generations += 1;
+    const row = {
+      gen: genId,
+      kind: record.kind,
+      unclosable: record.unclosable,
+      supersededAt: state.history.supersededAt.get(genId) ?? "",
+      files: 0,
+      bytes: 0,
+      present: 0,
+      missing: [],
+      changed: []
+    };
+    for (const [rel, proof] of Object.entries(record.files)) {
+      row.files += 1;
+      row.bytes += proof.bytes;
+      if (!state.history.obligations.has(rel) && !state.history.released.has(rel)) missingMarkers.add(rel);
+      const size = sizeOf(rel);
+      if (size === null) {
+        row.missing.push(rel);
+        continue;
+      }
+      row.present += 1;
+      if (size !== proof.bytes) row.changed.push(rel);
+      else if (hash) {
+        try {
+          if (getCacheKey(import_fs62.default.readFileSync(import_path67.default.join(outDirAbs, ...rel.split("/")))) !== proof.hash) row.changed.push(rel);
+        } catch {
+          row.changed.push(rel);
+        }
       }
     }
-    try {
-      import_fs56.default.unlinkSync(abs);
-      result.removed.push(candidate.rel);
-      touched.add(import_path60.default.dirname(abs));
-    } catch (err) {
-      result.left.push({ rel: candidate.rel, reason: `remove failed: ${err instanceof Error ? err.message : String(err)}` });
+    report.generations.push(row);
+  }
+  report.missingMarkers = [...missingMarkers].sort(byKey2);
+  for (const [rel, marker] of state.history.obligations) {
+    if (current.has(rel)) continue;
+    report.obligations.files += 1;
+    report.obligations.recordedBytes += marker.b;
+    report.computedTotals.files += 1;
+    report.computedTotals.bytes += marker.b;
+    report.computedTotals.sidecarBytes += marker.s;
+    const size = sizeOf(rel);
+    if (size === null) report.obligations.missing.push(rel);
+    else {
+      report.obligations.presentFiles += 1;
+      report.obligations.onDiskBytes += size;
     }
   }
-  for (const dir of [...touched].sort((a, b) => b.length - a.length)) {
-    let cursor = dir;
-    while (cursor !== plan.outDir && isInside(plan.outDir, cursor)) {
-      try {
-        import_fs56.default.rmdirSync(cursor);
-      } catch {
-        break;
-      }
-      cursor = import_path60.default.dirname(cursor);
-    }
+  report.obligations.missing.sort(byKey2);
+  const t = report.recordedTotals;
+  const c = report.computedTotals;
+  const equal = t.generations === c.generations && t.files === c.files && t.bytes === c.bytes && t.sidecarBytes === c.sidecarBytes;
+  report.accounting = equal && !report.missingMarkers.length && !report.uncorroboratedMarkers.length && !report.unreconciled ? "reconciled" : "unreconciled";
+  if (state.chain.pendingPurge) report.notes.push("an interrupted purge awaits its receipt (the next build or purge records it)");
+  return report;
+}
+function checkRetainedOutputs(input) {
+  const proven = proveActiveStats(input);
+  return checkFromState(proven, openRetentionState(input, proven, null, (/* @__PURE__ */ new Date()).toISOString()), !!input.hash);
+}
+async function repairRetainedOutputsIndex(input) {
+  const lease = await acquireOutputLease({
+    ionifyDir: input.ionifyDir,
+    projectRoot: input.projectRoot,
+    outDirAbs: import_path67.default.resolve(input.outDirAbs),
+    op: "index-repair",
+    ...input.leaseWaitMs !== void 0 ? { waitMs: input.leaseWaitMs } : {}
+  });
+  try {
+    const at = (/* @__PURE__ */ new Date()).toISOString();
+    const proven = proveActiveStats(input);
+    const state = openRetentionState(input, proven, lease, at);
+    if (!state) return checkFromState(proven, null, !!input.hash);
+    const repaired = repairRetentionIndex(state.chain, {
+      history: state.history,
+      records: state.records,
+      current: currentPaths(proven.outDirAbs, proven.stats),
+      currentGenId: generationId(listedOutputs(proven.stats)),
+      at
+    });
+    const walked = readRetentionHistory(state.chain);
+    if (!walked.ok) throw unproven(walked.reason);
+    const report = checkFromState(proven, { ...state, history: walked.history }, !!input.hash);
+    report.repaired = repaired.repaired;
+    return report;
+  } finally {
+    lease.release();
   }
-  return result;
 }
 
 // src/cli/commands/purge-outputs.ts
+init_output_retention();
 init_build();
 init_output_dir();
+function printCheck(report) {
+  logInfo(`[purge-outputs] --check ${report.outDir} (proven build.stats.json ${report.statsHash.slice(0, 16)}\u2026, ${report.entries} journal entr${report.entries === 1 ? "y" : "ies"})`);
+  for (const note of report.notes) logInfo(`[purge-outputs] ${note}`);
+  for (const g of report.generations) {
+    logInfo(
+      `[purge-outputs] generation ${g.gen}${g.kind === "legacy" ? " (legacy)" : ""}${g.unclosable ? " (retained whole)" : ""} superseded ${g.supersededAt || "?"}: ${g.files} file(s), ${g.bytes} bytes; present ${g.present}, missing ${g.missing.length}, changed ${g.changed.length}`
+    );
+    for (const rel of g.missing) logInfo(`  missing  ${rel}`);
+    for (const rel of g.changed) logInfo(`  changed  ${rel}`);
+  }
+  const o = report.obligations;
+  logInfo(
+    `[purge-outputs] retained obligations (not current): ${o.files} file(s), ${o.recordedBytes} bytes recorded; ${o.presentFiles} on disk, ${o.onDiskBytes} bytes on disk; ${o.missing.length} missing`
+  );
+  const r = report.recordedTotals;
+  const c = report.computedTotals;
+  if (r) {
+    const same = r.generations === c.generations && r.files === c.files && r.bytes === c.bytes && r.sidecarBytes === c.sidecarBytes;
+    logInfo(
+      `[purge-outputs] totals recorded ${r.generations} gen / ${r.files} files / ${r.bytes} bytes / ${r.sidecarBytes} sidecar bytes; recomputed ${c.generations} / ${c.files} / ${c.bytes} / ${c.sidecarBytes}${same ? " (equal)" : " (differ)"}`
+    );
+  }
+  if (report.unreconciled) {
+    logWarn(`[purge-outputs] a build recorded at ${report.unreconciled.at} that the totals may not be exact: ${report.unreconciled.reason}`);
+  }
+  if (report.accounting === "reconciled") {
+    logInfo("[purge-outputs] accounting: reconciled (recorded totals equal the journal-corroborated obligations; every retained file has its marker)");
+  } else if (report.accounting === "unreconciled") {
+    logWarn(
+      "[purge-outputs] accounting: unreconciled \u2014 the recorded totals are not established as exact; nothing is removed on their word. `ionify purge-outputs --check --repair-index` reconciles them"
+    );
+  } else {
+    logInfo("[purge-outputs] accounting: unverified (no proven retention state)");
+  }
+  if (report.missingMarkers.length) {
+    logWarn(`[purge-outputs] ${report.missingMarkers.length} retained file(s) have no membership marker; \`--check --repair-index\` restores them`);
+    for (const rel of report.missingMarkers) logInfo(`  marker   ${rel}`);
+  }
+  if (report.uncorroboratedMarkers.length) {
+    logWarn(`[purge-outputs] ${report.uncorroboratedMarkers.length} membership marker(s) are not corroborated by the journal (ignored by purge)`);
+  }
+  if (report.otherEpochs.length) {
+    logInfo(`[purge-outputs] other retention histories left in place (not purgeable): ${report.otherEpochs.join(", ")}`);
+  }
+  if (report.repaired) logInfo(`[purge-outputs] repaired ${report.repaired.length} membership marker(s) (index-repair entry recorded)`);
+}
 async function runPurgeOutputsCommand(options = {}) {
   const config = await loadIonifyConfig(process.cwd(), options.mode ?? "production");
-  const projectRootOverride = config?.root ? import_path61.default.resolve(config.root) : null;
+  const projectRootOverride = config?.root ? import_path68.default.resolve(config.root) : null;
   const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), { projectRootOverride });
   const outDirAbs = resolveBuildOutDir({
     cliOutDir: options.outDir,
@@ -38693,41 +42268,66 @@ async function runPurgeOutputsCommand(options = {}) {
     projectRoot: workspace.projectRoot
   }).outDirAbs;
   const publicDirAbs = resolvePublicDir2(workspace.projectRoot, config?.publicDir);
-  const record = readProductionReadinessRecord(workspace.ionifyDir);
-  const evidence = record && record.proofs.workspace.workspaceRoot === workspace.workspaceRoot && record.proofs.workspace.projectRoot === workspace.projectRoot ? record.proofs.dist : null;
+  const readEvidence = () => {
+    const record = readProductionReadinessRecord(workspace.ionifyDir);
+    return record && record.proofs.workspace.workspaceRoot === workspace.workspaceRoot && record.proofs.workspace.projectRoot === workspace.projectRoot ? record.proofs.dist : null;
+  };
+  const input = {
+    outDirAbs,
+    ionifyDir: workspace.ionifyDir,
+    projectRoot: workspace.projectRoot,
+    publicDirAbs,
+    evidence: readEvidence(),
+    generations: options.generation,
+    safeOnly: !!options.safeOnly
+  };
+  const fail = (err) => {
+    if (err instanceof PurgeOutputsError) logError(`[purge-outputs] ${err.code}: ${err.message}`);
+    else if (err instanceof OutputBusyError || err instanceof OutputLeaseUnsafeError) logError(`[purge-outputs] ${err.message}`);
+    throw err;
+  };
+  if (options.check || options.repairIndex) {
+    let report;
+    try {
+      report = options.repairIndex ? await repairRetainedOutputsIndex({ ...input, hash: !!options.hash }) : checkRetainedOutputs({ ...input, hash: !!options.hash });
+    } catch (err) {
+      return fail(err);
+    }
+    if (options.json) console.log(JSON.stringify(report, null, 2));
+    else printCheck(report);
+    return { plan: null, executed: false, result: null, check: report };
+  }
   let plan;
   try {
-    plan = planOutputPurge({
-      outDirAbs,
-      ionifyDir: workspace.ionifyDir,
-      publicDirAbs,
-      evidence,
-      generations: options.generation,
-      safeOnly: !!options.safeOnly
-    });
+    plan = planOutputPurge(input);
   } catch (err) {
-    if (err instanceof PurgeOutputsError) logError(`[purge-outputs] ${err.message}`);
-    throw err;
+    return fail(err);
   }
   const safe = plan.candidates.filter((c) => c.class === "safe");
   const force = plan.candidates.filter((c) => c.class === "force");
-  const sum = (list) => list.reduce((n, c) => n + c.bytes, 0);
+  const sum = (list) => list.reduce((n, c) => n + (c.present ? c.bytes : 0), 0);
+  const state = (c) => c.present ? "" : "  (absent: release of a missing obligation)";
   if (options.json) {
     console.log(JSON.stringify({ ...plan, executed: false }, null, 2));
   } else {
-    logInfo(`[purge-outputs] ${plan.outDir} (proven build.stats.json ${plan.statsHash.slice(0, 16)}\u2026)`);
+    logInfo(`[purge-outputs] ${plan.outDir} (proven build.stats.json ${plan.statsHash.slice(0, 16)}\u2026, retention ${plan.anchor.slice(0, 16)})`);
+    for (const note of plan.notes) logInfo(`[purge-outputs] ${note}`);
     for (const g of plan.generations) {
       logInfo(
-        `[purge-outputs] generation ${g.gen}${g.kind === "legacy" ? " (legacy)" : ""}${g.unclosable ? " (retained whole)" : ""} superseded ${g.supersededAt || "?"}${g.selected ? "" : " \u2014 not selected"}`
+        `[purge-outputs] generation ${g.gen}${g.kind === "legacy" ? " (legacy)" : ""}${g.unclosable ? " (retained whole)" : ""} superseded ${g.supersededAt || "?"}, ${g.files} file(s), ${g.bytes} bytes${g.selected ? "" : " \u2014 not selected"}`
       );
     }
-    logInfo(`[purge-outputs] safe: ${safe.length} file(s), ${sum(safe)} bytes \u2014 proven unreachable from the current generation and every retained root`);
-    for (const c of safe) logInfo(`  safe   ${c.rel}  ${c.bytes} bytes  ${c.hash}  sidecars=${c.sidecars.length}`);
     logInfo(
-      `[purge-outputs] force: ${force.length} file(s), ${sum(force)} bytes \u2014 reachable files of retained generations; removing them may break older deployed clients`
+      `[purge-outputs] safe: ${safe.length} file(s), ${sum(safe)} bytes on disk \u2014 unreachable from the current generation and every retained root, or recorded outside every retained generation`
+    );
+    for (const c of safe) logInfo(`  safe   ${c.rel}  ${c.bytes} bytes  ${c.hash}  sidecars=${c.sidecars.length}${state(c)}`);
+    logInfo(
+      `[purge-outputs] force: ${force.length} file(s), ${sum(force)} bytes on disk \u2014 reachable files of retained generations; removing them may break older deployed clients`
     );
     for (const c of force) {
-      logInfo(`  force  ${c.rel}  ${c.bytes} bytes  ${c.hash}  gen=${c.generations.map((g) => g.slice(0, 12)).join(",")}  sidecars=${c.sidecars.length}`);
+      logInfo(
+        `  force  ${c.rel}  ${c.bytes} bytes  ${c.hash}  gen=${c.generations.map((g) => g.slice(0, 12)).join(",")}  sidecars=${c.sidecars.length}${state(c)}`
+      );
     }
     for (const s of plan.skipped) logInfo(`  skip   ${s.rel}  (${s.reason})`);
     logInfo(`[purge-outputs] candidate list hash: ${plan.listHash}`);
@@ -38740,23 +42340,20 @@ async function runPurgeOutputsCommand(options = {}) {
     }
     return { plan, executed: false, result: null };
   }
-  let result;
+  let executed;
   try {
-    result = executeOutputPurge(plan, {
-      confirm: options.confirm,
-      forceReachable: !!options.forceReachable,
-      ionifyDir: workspace.ionifyDir,
-      publicDirAbs
-    });
+    executed = await executeOutputPurge({ ...input, readEvidence, confirm: options.confirm, forceReachable: !!options.forceReachable });
   } catch (err) {
-    if (err instanceof PurgeOutputsError) logError(`[purge-outputs] ${err.message}`);
-    throw err;
+    return fail(err);
   }
-  logInfo(`[purge-outputs] Removed ${result.removed.length} file(s) and ${result.sidecars.length} sidecar(s). .ionify and build.stats.json were not modified.`);
+  const result = executed.result;
+  logInfo(
+    `[purge-outputs] Removed ${result.removed.length} file(s) and ${result.sidecars.length} sidecar(s); released ${result.released.length} missing obligation(s)` + (result.receipt !== null ? `; receipt recorded (journal entry ${result.receipt})` : "") + ". build.stats.json and the readiness record were not modified."
+  );
   if (result.left.length) {
     logWarn(`[purge-outputs] Left ${result.left.length} file(s): ${result.left.map((l) => `${l.rel} (${l.reason})`).join(", ")}`);
   }
-  return { plan, executed: true, result };
+  return { plan: executed.plan, executed: true, result };
 }
 
 // src/cli/main.ts
@@ -38942,7 +42539,7 @@ program.command("whoami").description("Show current Ionify Cloud identity").acti
     process.exit(1);
   }
 });
-program.command("purge-outputs").description("List (dry run) or remove retained earlier published outputs in the build output directory; never touches .ionify").option("-o, --out-dir <dir>", "Output directory (default: config build.outDir, then config outDir, then dist)").option("-m, --mode <mode>", "Config mode used to resolve root/publicDir", "production").option("-g, --generation <id>", "Purge only this retained generation (id prefix; repeatable)", (value, prev = []) => [...prev, value]).option("--safe-only", "List only files proven unreachable from every current and retained root").option("--confirm <hash>", "Remove exactly the candidate list whose hash the dry run printed").option("--force-reachable", "Also remove reachable files of retained generations (may break older deployed clients)").option("--json", "Print the candidate list as JSON").action(async (options) => {
+program.command("purge-outputs").description("List (dry run) or remove retained earlier published outputs in the build output directory; never touches .ionify").option("-o, --out-dir <dir>", "Output directory (default: config build.outDir, then config outDir, then dist)").option("-m, --mode <mode>", "Config mode used to resolve root/publicDir", "production").option("-g, --generation <id>", "Purge only this retained generation (id prefix; repeatable)", (value, prev = []) => [...prev, value]).option("--safe-only", "List only files proven unreachable from every current and retained root").option("--confirm <hash>", "Remove exactly the candidate list whose hash the dry run printed").option("--force-reachable", "Also remove reachable files of retained generations (may break older deployed clients)").option("--check", "Report every retained generation's present, missing and changed files and the on-disk bytes (writes nothing)").option("--hash", "With --check: also compare the content hash of each present retained file").option("--repair-index", "With --check: re-create missing membership markers from the generation records").option("--json", "Print the candidate list (or the check report) as JSON").action(async (options) => {
   try {
     await runPurgeOutputsCommand({
       outDir: options.outDir,
@@ -38951,15 +42548,18 @@ program.command("purge-outputs").description("List (dry run) or remove retained 
       safeOnly: !!options.safeOnly,
       confirm: options.confirm,
       forceReachable: !!options.forceReachable,
+      check: !!options.check,
+      hash: !!options.hash,
+      repairIndex: !!options.repairIndex,
       json: !!options.json
     });
   } catch {
     process.exit(1);
   }
 });
-program.command("migrate").description("Convert a Vite project to Ionify (config + scripts), with backups + a report").option("-f, --force", "Overwrite an existing ionify.config.ts (a .bak is kept)").option("-C, --cwd <dir>", "Project directory to migrate (defaults to current directory)").action(async (options) => {
+program.command("migrate").description("Convert a Vite project to Ionify (config + scripts), with backups + a report").option("-f, --force", "Overwrite an existing ionify.config.ts (a .bak is kept)").option("-C, --cwd <dir>", "Project directory to migrate (defaults to current directory)").option("--upgrade", "Depend on the latest Ionify release instead of this CLI's own release").action(async (options) => {
   try {
-    await runMigrateCommand({ cwd: options.cwd, force: !!options.force });
+    await runMigrateCommand({ cwd: options.cwd, force: !!options.force, upgrade: !!options.upgrade });
   } catch (err) {
     logError("Migration failed", err);
     process.exit(1);
