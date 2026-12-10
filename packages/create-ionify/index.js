@@ -7,6 +7,14 @@ import readline from "readline";
 import readlinePromises from "readline/promises";
 
 const IONIFY_ENGINE_PACKAGE = "@ionify/ionify";
+// Generated-project compatibility policy (B40, Ruling 08 §7). A generated project depends on the engine
+// release this creator ships with, exactly: a later engine release has not been qualified with this
+// template, and moving to it is an explicit upgrade (`npm install -D @ionify/ionify@<version>`).
+// `scripts/build-create-ionify.mjs` refuses to package a creator whose pin is not the engine release of
+// the tree it builds from. React is bounded to the major qualified with that release; every other
+// dependency is bounded to its major (a 0.x range to its minor). No dependency is a dist-tag such as `latest`.
+const IONIFY_ENGINE_VERSION = "0.1.40";
+const REACT_RANGE = "^19.2.0";
 
 function log(line = "") {
   process.stdout.write(String(line) + "\n");
@@ -60,6 +68,7 @@ function parseArgs(argv) {
     name: null,
     typescript: null,
     template: null,
+    tailwind: null,
     monorepo: null,
     testing: null,
     componentLibrary: null,
@@ -81,6 +90,7 @@ function parseArgs(argv) {
     else if (a === "--ts") out.typescript = true;
     else if (a === "--js") out.typescript = false;
     else if (a === "--template") out.template = args[++i] ?? null;
+    else if (a === "--tailwind") out.tailwind = args[++i] ?? "";
     else if (a === "--monorepo") out.monorepo = true;
     else if (a === "--no-monorepo") out.monorepo = false;
     else if (a === "--testing") out.testing = args[++i] ?? null;
@@ -109,6 +119,7 @@ Options:
   --name <dir>            Project directory name
   --ts | --js             App code language
   --template <name>       basic | dashboard
+  --tailwind <major>      3 | 4  Tailwind CSS major of the dashboard template (default 3)
   --monorepo              Generate a turborepo-style workspace
   --no-monorepo
   --testing <preset>      vitest | playwright | both
@@ -411,7 +422,7 @@ function basicAppFiles({ ts }) {
   };
 }
 
-function dashboardAppFiles({ ts }) {
+function dashboardAppFiles({ ts, tailwind }) {
   // Keep this template compatible with Ionify's current CSS pipeline:
   // Tailwind is optional, but included to match the roadmap "Dashboard" pitch.
   const base = basicAppFiles({ ts });
@@ -420,6 +431,15 @@ function dashboardAppFiles({ ts }) {
   base[`src/pages/Home.${ext}`] = ts
     ? `import { useMemo } from \"react\";\n\nfunction range(n: number): number[] {\n  return Array.from({ length: n }, (_, i) => i);\n}\n\nexport default function Home() {\n  const data = useMemo(() => range(12).map((i) => ({ label: String(i + 1), value: (i * 7) % 13 })), []);\n  return (\n    <section className=\"p-6\">\n      <h1 className=\"text-2xl font-bold\">Dashboard</h1>\n      <p className=\"text-sm text-slate-600\">A template optimized for large apps (UI + data + charts).</p>\n\n      <div className=\"mt-6 grid grid-cols-1 gap-4 md:grid-cols-3\">\n        {data.slice(0, 3).map((d) => (\n          <div key={d.label} className=\"rounded-xl border border-slate-200 bg-white p-4 shadow-sm\">\n            <div className=\"text-xs uppercase text-slate-500\">Metric {d.label}</div>\n            <div className=\"mt-2 text-2xl font-semibold\">{d.value}</div>\n          </div>\n        ))}\n      </div>\n\n      <div className=\"mt-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm\">\n        <div className=\"text-sm font-medium\">Placeholder chart</div>\n        <div className=\"mt-3 grid grid-cols-12 gap-2\">\n          {data.map((d) => (\n            <div key={d.label} className=\"col-span-1 flex flex-col justify-end\">\n              <div className=\"rounded bg-indigo-500\" style={{ height: 8 + d.value * 6 }} />\n            </div>\n          ))}\n        </div>\n      </div>\n    </section>\n  );\n}\n`
     : `import { useMemo } from \"react\";\n\nfunction range(n) {\n  return Array.from({ length: n }, (_, i) => i);\n}\n\nexport default function Home() {\n  const data = useMemo(() => range(12).map((i) => ({ label: String(i + 1), value: (i * 7) % 13 })), []);\n  return (\n    <section className=\"p-6\">\n      <h1 className=\"text-2xl font-bold\">Dashboard</h1>\n      <p className=\"text-sm text-slate-600\">A template optimized for large apps (UI + data + charts).</p>\n\n      <div className=\"mt-6 grid grid-cols-1 gap-4 md:grid-cols-3\">\n        {data.slice(0, 3).map((d) => (\n          <div key={d.label} className=\"rounded-xl border border-slate-200 bg-white p-4 shadow-sm\">\n            <div className=\"text-xs uppercase text-slate-500\">Metric {d.label}</div>\n            <div className=\"mt-2 text-2xl font-semibold\">{d.value}</div>\n          </div>\n        ))}\n      </div>\n\n      <div className=\"mt-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm\">\n        <div className=\"text-sm font-medium\">Placeholder chart</div>\n        <div className=\"mt-3 grid grid-cols-12 gap-2\">\n          {data.map((d) => (\n            <div key={d.label} className=\"col-span-1 flex flex-col justify-end\">\n              <div className=\"rounded bg-indigo-500\" style={{ height: 8 + d.value * 6 }} />\n            </div>\n          ))}\n        </div>\n      </div>\n    </section>\n  );\n}\n`;
+
+  if (tailwind === "4") {
+    // Tailwind 4 through its PostCSS plugin: the stylesheet imports the framework, the plugin is
+    // declared in the PostCSS config and installed as a devDependency. Sources are detected by
+    // Tailwind itself, so there is no tailwind.config file.
+    base["src/styles.css"] = `@import "tailwindcss";\n\n:root {\n  color-scheme: light;\n}\n\nbody {\n  margin: 0;\n}\n`;
+    base["postcss.config.mjs"] = `export default {\n  plugins: {\n    "@tailwindcss/postcss": {},\n  },\n};\n`;
+    return base;
+  }
 
   base["tailwind.config.cjs"] = `/** @type {import('tailwindcss').Config} */\nmodule.exports = {\n  content: [\"./index.html\", \"./src/**/*.{js,jsx,ts,tsx}\"],\n  theme: {\n    extend: {},\n  },\n  plugins: [],\n};\n`;
   base["postcss.config.cjs"] = `module.exports = {\n  plugins: {\n    tailwindcss: {},\n    autoprefixer: {},\n  },\n};\n`;
@@ -489,14 +509,19 @@ function writeComponentLibrary({ targetDir, ts }) {
   );
 }
 
-function basePackageJson({ name, ts, template, testing, tooling, git, packageManager }) {
+// npm runs a package script only through `run`; the other package managers accept the script name.
+function runScriptCommand(pm, script) {
+  return pm === "npm" ? `npm run ${script}` : `${pm} ${script}`;
+}
+
+function basePackageJson({ name, ts, template, tailwind, testing, tooling, git, packageManager }) {
   const deps = {
-    react: "latest",
-    "react-dom": "latest",
+    react: REACT_RANGE,
+    "react-dom": REACT_RANGE,
     "react-router-dom": "^6.26.2",
   };
   const devDeps = {
-    [IONIFY_ENGINE_PACKAGE]: "latest",
+    [IONIFY_ENGINE_PACKAGE]: IONIFY_ENGINE_VERSION,
     "react-refresh": "^0.18.0",
   };
   if (ts) {
@@ -505,7 +530,11 @@ function basePackageJson({ name, ts, template, testing, tooling, git, packageMan
     devDeps["@types/react-dom"] = "^19.2.3";
   }
 
-  if (template === "dashboard") {
+  if (template === "dashboard" && tailwind === "4") {
+    devDeps.tailwindcss = "^4.1.0";
+    devDeps["@tailwindcss/postcss"] = "^4.1.0";
+    devDeps.postcss = "^8.4.47";
+  } else if (template === "dashboard") {
     devDeps.tailwindcss = "^3.4.17";
     devDeps.autoprefixer = "^10.4.20";
     devDeps.postcss = "^8.4.47";
@@ -565,9 +594,29 @@ function basePackageJson({ name, ts, template, testing, tooling, git, packageMan
   return pkg;
 }
 
-function writeAppScaffold({ targetDir, name, ts, template, testing, componentLibrary, tooling, git, packageManager }) {
+// The Playwright test folder. With `--testing both` it is also Vitest's discovery boundary: Vitest's
+// default include matches `*.spec.*`, so without this exclude it would collect the Playwright specs.
+const E2E_TEST_DIR = "tests";
+
+function vitestConfigSource(testing) {
+  if (testing !== "both") {
+    return `import { defineConfig } from "vitest/config";\n\nexport default defineConfig({\n  test: {\n    environment: "node",\n  },\n});\n`;
+  }
+  return (
+    `import { configDefaults, defineConfig } from "vitest/config";\n\n` +
+    `export default defineConfig({\n` +
+    `  test: {\n` +
+    `    environment: "node",\n` +
+    `    // Playwright specs live in ./${E2E_TEST_DIR} and run with \`playwright test\` (npm run test:e2e).\n` +
+    `    exclude: [...configDefaults.exclude, "${E2E_TEST_DIR}/**"],\n` +
+    `  },\n` +
+    `});\n`
+  );
+}
+
+function writeAppScaffold({ targetDir, name, ts, template, tailwind, testing, componentLibrary, tooling, git, packageManager }) {
   const files =
-    template === "dashboard" ? dashboardAppFiles({ ts }) : basicAppFiles({ ts });
+    template === "dashboard" ? dashboardAppFiles({ ts, tailwind }) : basicAppFiles({ ts });
 
   for (const [rel, content] of Object.entries(files)) {
     writeFileAbs(path.join(targetDir, rel), content);
@@ -630,17 +679,14 @@ function writeAppScaffold({ targetDir, name, ts, template, testing, componentLib
     writeComponentLibrary({ targetDir, ts });
   }
 
-  const pkg = basePackageJson({ name, ts, template, testing, tooling, git, packageManager });
+  const pkg = basePackageJson({ name, ts, template, tailwind, testing, tooling, git, packageManager });
   writeJsonAbs(path.join(targetDir, "package.json"), pkg);
 
   // Testing templates (minimal, deterministic)
   if (testing === "vitest" || testing === "both") {
     const testExt = ts ? "ts" : "js";
     const cfgName = ts ? "vitest.config.ts" : "vitest.config.js";
-    writeFileAbs(
-      path.join(targetDir, cfgName),
-      `import { defineConfig } from "vitest/config";\n\nexport default defineConfig({\n  test: {\n    environment: "node",\n  },\n});\n`,
-    );
+    writeFileAbs(path.join(targetDir, cfgName), vitestConfigSource(testing));
     writeFileAbs(
       path.join(targetDir, `src/smoke.test.${testExt}`),
       `import { describe, it, expect } from "vitest";\n\ndescribe("smoke", () => {\n  it("runs", () => {\n    expect(1 + 1).toBe(2);\n  });\n});\n`,
@@ -652,10 +698,10 @@ function writeAppScaffold({ targetDir, name, ts, template, testing, componentLib
     const specExt = ts ? "ts" : "js";
     writeFileAbs(
       path.join(targetDir, cfgName),
-      `import { defineConfig } from "@playwright/test";\n\nexport default defineConfig({\n  testDir: "./tests",\n});\n`,
+      `import { defineConfig } from "@playwright/test";\n\nexport default defineConfig({\n  testDir: "./${E2E_TEST_DIR}",\n});\n`,
     );
     writeFileAbs(
-      path.join(targetDir, `tests/home.spec.${specExt}`),
+      path.join(targetDir, `${E2E_TEST_DIR}/home.spec.${specExt}`),
       `import { test, expect } from "@playwright/test";\n\ntest("home page has a root", async ({ page }) => {\n  await page.goto("http://localhost:5173/");\n  await expect(page.locator("#root")).toBeVisible();\n});\n`,
     );
   }
@@ -666,7 +712,7 @@ function writeAppScaffold({ targetDir, name, ts, template, testing, componentLib
   );
 }
 
-function writeMonorepoScaffold({ targetDir, name, ts, template, testing, componentLibrary, git, packageManager }) {
+function writeMonorepoScaffold({ targetDir, name, ts, template, tailwind, testing, componentLibrary, git, packageManager }) {
   // Root workspace
   writeFileAbs(
     path.join(targetDir, "pnpm-workspace.yaml"),
@@ -768,6 +814,7 @@ function writeMonorepoScaffold({ targetDir, name, ts, template, testing, compone
     name: "web",
     ts,
     template,
+    tailwind,
     testing,
     componentLibrary,
     tooling: false,
@@ -823,6 +870,27 @@ function writeMonorepoScaffold({ targetDir, name, ts, template, testing, compone
 function tryRun(cmd, args, cwd) {
   const res = spawnSync(cmd, args, { cwd, stdio: "inherit" });
   return res.status === 0;
+}
+
+// Step results and process exit semantics.
+//   0  every requested step succeeded
+//   1  the project was not created (invalid input, refusal, unexpected error)
+//   2  the project files were created, but a requested step (install, git) failed
+const STEP = Object.freeze({ OK: "ok", FAILED: "failed", SKIPPED: "skipped" });
+const EXIT_PARTIAL = 2;
+
+function installCommand(pm) {
+  if (pm === "pnpm") return ["pnpm", ["install"]];
+  if (pm === "npm") return ["npm", ["install"]];
+  if (pm === "yarn") return ["yarn", []];
+  return ["bun", ["install"]];
+}
+
+function summarizeOutcome(outcome) {
+  const failed = Object.entries(outcome)
+    .filter(([, state]) => state === STEP.FAILED)
+    .map(([step]) => step);
+  return { complete: failed.length === 0, failed, exitCode: failed.length === 0 ? 0 : EXIT_PARTIAL };
 }
 
 async function main() {
@@ -925,6 +993,14 @@ async function main() {
 
   if (!name) fail("Missing project name");
   if (template !== "basic" && template !== "dashboard") template = defaults.template;
+  // --tailwind is a requested setting: a value that cannot be delivered is refused, not dropped.
+  const tailwind = args.tailwind === null ? "3" : String(args.tailwind).trim().replace(/^v/i, "");
+  if (tailwind !== "3" && tailwind !== "4") {
+    fail(`--tailwind must be 3 or 4 (received ${JSON.stringify(args.tailwind)})`);
+  }
+  if (args.tailwind !== null && template !== "dashboard") {
+    fail(`--tailwind applies to the dashboard template; the ${template} template has no Tailwind CSS (use --template dashboard)`);
+  }
   if (testing !== "vitest" && testing !== "playwright" && testing !== "both") testing = defaults.testing;
   if (pm !== "pnpm" && pm !== "npm" && pm !== "yarn" && pm !== "bun") pm = defaults.pm;
   if (componentLibrary !== "none" && componentLibrary !== "copy") componentLibrary = defaults.componentLibrary;
@@ -941,6 +1017,7 @@ async function main() {
       name,
       ts: !!typescript,
       template,
+      tailwind,
       testing,
       componentLibrary,
       git: !!git,
@@ -952,6 +1029,7 @@ async function main() {
       name,
       ts: !!typescript,
       template,
+      tailwind,
       testing,
       componentLibrary,
       tooling: true,
@@ -970,10 +1048,17 @@ async function main() {
     log(`  ${UI.bold("ionify add button")}`);
   }
 
+  // Typed outcome of the requested steps. The files exist once this point is
+  // reached; git and install are separate requested steps, each of which ran,
+  // failed, or was not requested. The process result is derived from them and
+  // never from the fact that the last line was reached.
+  const outcome = { files: STEP.OK, git: STEP.SKIPPED, install: STEP.SKIPPED };
+
   if (git) {
     log("");
     log(UI.bold("Git:"));
-    if (!tryRun("git", ["init"], targetDir)) {
+    outcome.git = tryRun("git", ["init"], targetDir) ? STEP.OK : STEP.FAILED;
+    if (outcome.git === STEP.FAILED) {
       warn("  git init failed (is git installed?)");
     }
   }
@@ -981,27 +1066,48 @@ async function main() {
   if (install) {
     log("");
     log(UI.bold("Installing dependencies..."));
-    const ok =
-      pm === "pnpm"
-        ? tryRun("pnpm", ["install"], targetDir)
-        : pm === "npm"
-          ? tryRun("npm", ["install"], targetDir)
-          : pm === "yarn"
-            ? tryRun("yarn", [], targetDir)
-            : tryRun("bun", ["install"], targetDir);
-    if (!ok) {
-      warn("Dependency install failed. You can install later.");
-    }
+    const [cmd, cmdArgs] = installCommand(pm);
+    outcome.install = tryRun(cmd, cmdArgs, targetDir) ? STEP.OK : STEP.FAILED;
   }
 
+  const result = summarizeOutcome(outcome);
   log("");
-  log(UI.bold("Next steps:"));
-  log(`  ${UI.bold(`cd ${name}`)}`);
-  if (!install) {
-    log(`  ${UI.bold(`${pm} install`)}`);
+  if (result.complete) {
+    log(UI.bold("Next steps:"));
+    log(`  ${UI.bold(`cd ${name}`)}`);
+    if (outcome.install === STEP.SKIPPED) {
+      log(`  ${UI.bold(`${pm} install`)}`);
+    }
+    log(`  ${UI.bold(runScriptCommand(pm, "dev"))}`);
+    log("");
+    return;
   }
-  log(`  ${UI.bold(`${pm} dev`)}`);
-  log("");
+
+  // Partial outcome: the project files are kept, the failed steps are named,
+  // and the recovery commands are exact. Nothing here retries, approves
+  // dependency build scripts or changes package-manager policy.
+  warn(UI.bold("Project files were created, but setup did not complete:"));
+  if (outcome.install === STEP.FAILED) {
+    warn(`  - dependency installation failed (${installCommand(pm).flat().join(" ")})`);
+  }
+  if (outcome.git === STEP.FAILED) {
+    warn("  - git init failed");
+  }
+  warn("");
+  warn(UI.bold("To finish:"));
+  warn(`  cd ${name}`);
+  if (outcome.git === STEP.FAILED) {
+    warn("  git init");
+  }
+  if (outcome.install === STEP.FAILED) {
+    warn(`  ${installCommand(pm).flat().join(" ")}`);
+    warn("    Read the package manager's error above first. If it refused to run");
+    warn("    dependency build scripts, review and approve them with your package");
+    warn("    manager's own command; create-ionify does not approve them for you.");
+  }
+  warn(`  ${runScriptCommand(pm, "dev")}`);
+  warn("");
+  process.exitCode = result.exitCode;
 }
 
 main().catch((err) => {

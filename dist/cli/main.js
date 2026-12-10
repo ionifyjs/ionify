@@ -1,18 +1,24 @@
 #!/usr/bin/env node
 import {
+  CSS_COMPILER_REQUIRED,
   FEDERATION_GRAPH_PREFIX,
   Graph,
   JSON_MODULE_MARKER,
   LOCKFILE_ORDER,
   MODULE_PREFIX,
+  OutputBusyError,
+  OutputLeaseUnsafeError,
+  POSTCSS_CONFIG_UNLOADABLE,
   PRODUCTION_PLAN_OUTPUT_VERSION,
   REACT_REFRESH_HMR_CONTRACT_VERSION,
   REACT_REFRESH_RUNTIME_MODULE,
   ROUTING_MANIFEST_FILE,
+  SourceCompilerRequiredError,
   TRANSFORM_SOURCE_TYPE_MARKER,
   TransformWorkerPool,
   VendorPackV2IndexManager,
   VendorRequestError,
+  acquireOutputLease,
   admitTransformArtifact,
   admitWorkspaceStateDir,
   analyzeFeaturePackSharedClosurePressure,
@@ -21,6 +27,8 @@ import {
   applyParserEnv,
   assetAsModule,
   auditProductionSourceFreshness,
+  baseUrlValue,
+  beginRetentionPurge,
   buildCanonicalDepFileNameIndex,
   buildDefineConfig,
   buildDefineRecipe,
@@ -30,6 +38,7 @@ import {
   canonicalDepEntryPath,
   canonicalizeDepFileName,
   canonicalizeDepUsageIndex,
+  carriesRetentionHead,
   classifyImportSpecifiersForGraph,
   clearProductionPublicationProgress,
   collectConfiguredExternalSpecifiers,
@@ -37,6 +46,7 @@ import {
   collectFederationRemoteImportBindings,
   collectNativeExternalModules,
   compileCss,
+  compiledSourceClass,
   computeChunkGroupIdFromStableIds,
   computeDefineSignature,
   computeDepsHash,
@@ -48,19 +58,24 @@ import {
   createProductionGraphVersionInputs,
   createProductionPublicationState,
   createVendorResolver,
+  declareSourceCompilerProvider,
   decodePublicPath,
   depsFileNameFromRuntimeUrl,
   deriveFeaturePackRoutingMap,
   detectVendorSpecifiersFor,
   dplCasSlotHoldsContentHash,
   dplGenerationAdmissionAuthority,
+  dplRefusalGuidance,
   executeCssJobs,
   extractImports,
   findEngineRoot,
+  finishRetentionPurge,
   formatDepsRuntimeUrl,
   generateBuildPlan,
+  generationId,
   getCasArtifactPath,
   getDepEntry,
+  getResolutionContext,
   hasReactRootRenderSideEffect,
   importNativeConfigModule,
   instrumentReactRefresh,
@@ -74,19 +89,27 @@ import {
   isSafeOutputRel,
   isTypeDeclarationPath,
   jsonModuleSource,
+  listGenerationMarkers,
   listedOutputs,
   loadDepStopsFromManifest,
   loadEnv,
   loadIonifyConfig,
+  loaderAcceptsFile,
+  localRuntimeGlobalsProvidedBy,
   localSourceExtensions,
   moduleDefineArtifactHash,
   moduleDefineHash,
+  normalizeDeploymentBase,
   normalizeUrlFromFs,
+  openRetentionChain,
+  otherRetentionEpochs,
   planAutoFeaturePackGroups,
   prepareCanonicalProductionDependencyPlan,
   publicOutputs,
   publicPathForFile,
   publicationPlannedUnderDefine,
+  publishDependencyDefine,
+  readGenerationRecord,
   readLockfile,
   readPlannerChunkPolicyIdentity,
   readProductionPublicationPlan,
@@ -94,6 +117,8 @@ import {
   readProductionReadinessRecord,
   readRecordedCssPublication,
   readRetainedRecord,
+  readRetentionHead,
+  readRetentionHistory,
   reconcilePackEntries,
   registerDepEntry,
   renderCssModule,
@@ -101,8 +126,11 @@ import {
   renderCssTokensModule,
   renderCssUrlModule,
   repairDplGenerationForPublication,
+  repairRetentionIndex,
+  requiredSourceCompiler,
   resolveChunkedPackEntries,
   resolveDplTopologyIdentity,
+  resolveEffectiveNodeEnv,
   resolveImport,
   resolveMinifier,
   resolveParser,
@@ -117,14 +145,20 @@ import {
   rewriteCssUrls,
   rewriteFederationGraphEdgeIds,
   runBuildCommand,
+  runtimeGlobalProviderImportedMessage,
   scanDepUsage,
   setDeferredCssDemandBusyGate,
+  sourceCompilerProvided,
+  sourceCompilerRequiredMessage,
   sourceTypeFoldedHashes,
   stampDistContentProofRequired,
   statsRoots,
+  storedCssFileHoldsCompilerDirective,
+  storedCssHoldsCompilerDirective,
   substituteEnvPlaceholders,
   summarizePlanForPublication,
   transformLocationSourceHash,
+  tsconfigPathsIdentity,
   vendorPackV2MemberKey,
   withoutInjectedEnv,
   workspaceStateBoundElsewhere,
@@ -133,7 +167,7 @@ import {
   writeProductionPublicationReadinessRecord,
   writeProductionPublicationState,
   writeTransformArtifact
-} from "../chunk-7EZWKJHZ.js";
+} from "../chunk-EKBMSMYV.js";
 import {
   WS_MODULE_PREFIX,
   buildCssCasDepProof,
@@ -146,6 +180,7 @@ import {
   cssDemandBearingFiles,
   cssDepProofIsCurrent,
   cssImportMode,
+  cssMetaConcealsUnloadedPostcssConfig,
   cssMetaTailwindCompiled,
   extractCssDemandSourceFactsParallel,
   fromWsModuleId,
@@ -154,6 +189,8 @@ import {
   isCssModuleLikePath,
   loadSelfsigned,
   loadSwc,
+  postcssConfigDiscovery,
+  postcssConfigRecordId,
   publishBuildOutDirForCss,
   registerCssDemandContentSet,
   registerCssDemandGraphSourceFiles,
@@ -162,7 +199,7 @@ import {
   resolveBuildOutDir,
   resolveWorkspaceRoot,
   toWsModuleId
-} from "../chunk-LWOYD5RV.js";
+} from "../chunk-SJSYIXC5.js";
 import {
   computeGraphVersion,
   ensureNativeGraph,
@@ -171,7 +208,7 @@ import {
   native,
   tryBundleNodeModule,
   tryNativeTransform
-} from "../chunk-DB7Q6ZUM.js";
+} from "../chunk-3PO4MCWG.js";
 import {
   resolveCloudProfile,
   resolveCloudToken,
@@ -189,13 +226,11 @@ import "../chunk-FHXXO743.js";
 
 // src/cli/main.ts
 import { readFileSync } from "fs";
-import { fileURLToPath as fileURLToPath2 } from "url";
+import { fileURLToPath as fileURLToPath3 } from "url";
 import { dirname, join } from "path";
 import { Command, Option } from "commander";
 
 // src/cli/commands/dev.ts
-import http from "http";
-import https from "https";
 import url from "url";
 import { spawn } from "child_process";
 import fs8 from "fs";
@@ -1492,6 +1527,61 @@ var IonifyWatcher = class extends EventEmitter {
   }
 };
 
+// src/core/refresh/refreshEligibility.ts
+function containsJSX(code) {
+  const sample = code.slice(0, 8 * 1024);
+  if (sample.includes("React.createElement")) return true;
+  if (/\bjsx(?:s)?\s*\(/.test(sample)) return true;
+  if (sample.includes("<>") || sample.includes("</>")) return true;
+  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*\/>/.test(sample)) return true;
+  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*>/.test(sample) && /<\/[A-Za-z]/.test(sample)) {
+    return true;
+  }
+  return false;
+}
+var REACT_REFRESH_SESSION_ENV = "IONIFY_REACT_REFRESH";
+var REACT_REFRESH_OFF_MARKER = "react-refresh-off:v1";
+var REACT_REFRESH_REFUSED = "IONIFY_REACT_REFRESH_REFUSED";
+var ReactRefreshRefusedError = class extends Error {
+  code = REACT_REFRESH_REFUSED;
+  constructor(message) {
+    super(message);
+    this.name = "ReactRefreshRefusedError";
+  }
+};
+function resolveReactRefreshSession(input) {
+  const production = input.effectiveNodeEnv === "production";
+  const source = input.fromDefine ? 'the define "process.env.NODE_ENV": "production"' : "NODE_ENV=production";
+  if (production && input.fastRefresh === true) {
+    throw new ReactRefreshRefusedError(
+      `${REACT_REFRESH_REFUSED}: fastRefresh is requested, but ${source} selects React's production build, which has no Refresh runtime. Remove fastRefresh or the production NODE_ENV.`
+    );
+  }
+  if (input.fastRefresh === false) return { active: false, reason: "fastRefresh: false" };
+  if (production) return { active: false, reason: source };
+  return { active: true, reason: null };
+}
+function setReactRefreshSession(session) {
+  if (session.active) delete process.env[REACT_REFRESH_SESSION_ENV];
+  else process.env[REACT_REFRESH_SESSION_ENV] = "off";
+}
+function reactRefreshSessionOff() {
+  return process.env[REACT_REFRESH_SESSION_ENV] === "off";
+}
+function isReactRefreshBoundaryChange(ext, status) {
+  if (status === "deleted" || reactRefreshSessionOff()) return false;
+  return ext === ".tsx" || ext === ".jsx";
+}
+function shouldUseReactRefresh(options) {
+  const { ext, code, isDev, config } = options;
+  if (!isDev) return false;
+  if (config?.fastRefresh === false) return false;
+  if (reactRefreshSessionOff()) return false;
+  if (ext === ".jsx" || ext === ".tsx") return containsJSX(code);
+  if (ext === ".js" || ext === ".ts" || ext === ".mjs" || ext === ".mts") return containsJSX(code);
+  return false;
+}
+
 // src/core/transform.ts
 var TransformCache = class {
   store = /* @__PURE__ */ new Map();
@@ -1560,24 +1650,25 @@ var TransformEngine = class {
     this.loaders.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
   async run(ctx) {
-    const { getCacheKey: getCacheKey2 } = await import("../cache-225H6SKP.js");
-    const path21 = await import("path");
-    const fs19 = await import("fs");
+    const { getCacheKey: getCacheKey2 } = await import("../cache-VUJB46GQ.js");
+    const path22 = await import("path");
+    const fs20 = await import("fs");
     const moduleHash = ctx.moduleHash || getCacheKey2(ctx.code);
     const workspaceRoot = resolveWorkspaceRoot(ctx.config?.root);
-    const importerPath = fs19.existsSync(ctx.path) ? fs19.realpathSync(ctx.path) : path21.resolve(ctx.path);
+    const importerPath = fs20.existsSync(ctx.path) ? fs20.realpathSync(ctx.path) : path22.resolve(ctx.path);
     const importerId = toWsModuleId(importerPath, workspaceRoot) ?? importerPath;
     const keyParts = [moduleHash, importerId, ctx.ext];
     if (isOxcDeclarationMisread(importerPath)) keyParts.push(TRANSFORM_SOURCE_TYPE_MARKER);
     if (ctx.code.includes(".json")) keyParts.push(JSON_MODULE_MARKER);
+    if (reactRefreshSessionOff()) keyParts.push(REACT_REFRESH_OFF_MARKER);
     const transformHash = getCacheKey2(JSON.stringify(keyParts));
     const loaderSig = `${this.cacheVersion}|${this.loaders.map((l) => l.name || "loader").join("|")}`;
     const loaderHash = getCacheKey2(loaderSig);
     const memKey = `${workspaceRoot}-${this.versionHash ?? ""}-${transformHash}-${loaderHash}`;
-    const casDir = this.casRoot && this.versionHash ? path21.join(this.casRoot, this.versionHash, this.cacheVersion, loaderHash, transformHash) : null;
-    const casFile = casDir ? path21.join(casDir, "transformed.js") : null;
-    const casMapFile = casDir ? path21.join(casDir, "transformed.js.map") : null;
-    const casMetaFile = casDir ? path21.join(casDir, "transform.meta.json") : null;
+    const casDir = this.casRoot && this.versionHash ? path22.join(this.casRoot, this.versionHash, this.cacheVersion, loaderHash, transformHash) : null;
+    const casFile = casDir ? path22.join(casDir, "transformed.js") : null;
+    const casMapFile = casDir ? path22.join(casDir, "transformed.js.map") : null;
+    const casMetaFile = casDir ? path22.join(casDir, "transform.meta.json") : null;
     const debug = process.env.IONIFY_DEV_TRANSFORM_CACHE_DEBUG === "1";
     if (this.cacheEnabled) {
       const memHit = transformCache.get(memKey);
@@ -1592,16 +1683,16 @@ var TransformEngine = class {
           runtimeDependencies: memHit.runtimeDependencies
         };
       }
-      if (casFile && casMetaFile && fs19.existsSync(casFile) && fs19.existsSync(casMetaFile)) {
+      if (casFile && casMetaFile && fs20.existsSync(casFile) && fs20.existsSync(casMetaFile)) {
         try {
-          const code = fs19.readFileSync(casFile, "utf8");
-          const meta = JSON.parse(fs19.readFileSync(casMetaFile, "utf8"));
+          const code = fs20.readFileSync(casFile, "utf8");
+          const meta = JSON.parse(fs20.readFileSync(casMetaFile, "utf8"));
           if (meta.version !== 3 || meta.importerId !== importerId || meta.codeHash !== getCacheKey2(code) || typeof meta.hasMap !== "boolean" || !Array.isArray(meta.dependencyEntries) || !Array.isArray(meta.runtimeDependencies) || !meta.runtimeDependencies.every(
             (dependency) => dependency !== null && typeof dependency === "object" && typeof dependency.specifier === "string" && dependency.specifier.length > 0 && (dependency.kind === "static" || dependency.kind === "dynamic")
           )) {
             throw new Error("incomplete transform metadata");
           }
-          const map = meta.hasMap ? casMapFile && fs19.existsSync(casMapFile) ? fs19.readFileSync(casMapFile, "utf8") : (() => {
+          const map = meta.hasMap ? casMapFile && fs20.existsSync(casMapFile) ? fs20.readFileSync(casMapFile, "utf8") : (() => {
             throw new Error("missing transform source map");
           })() : void 0;
           const dependencyEntries = meta.dependencyEntries;
@@ -1680,19 +1771,19 @@ var TransformEngine = class {
       if (casFile && casMetaFile) {
         const tempFiles = [];
         try {
-          fs19.mkdirSync(path21.dirname(casFile), { recursive: true });
+          fs20.mkdirSync(path22.dirname(casFile), { recursive: true });
           const suffix = `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
           const codeTmp = `${casFile}${suffix}`;
           const metaTmp = `${casMetaFile}${suffix}`;
           tempFiles.push(codeTmp, metaTmp);
-          fs19.writeFileSync(codeTmp, result.code, "utf8");
+          fs20.writeFileSync(codeTmp, result.code, "utf8");
           let mapTmp = null;
           if (result.map && casMapFile) {
             mapTmp = `${casMapFile}${suffix}`;
             tempFiles.push(mapTmp);
-            fs19.writeFileSync(mapTmp, typeof result.map === "string" ? result.map : JSON.stringify(result.map), "utf8");
+            fs20.writeFileSync(mapTmp, typeof result.map === "string" ? result.map : JSON.stringify(result.map), "utf8");
           }
-          fs19.writeFileSync(
+          fs20.writeFileSync(
             metaTmp,
             JSON.stringify({
               version: 3,
@@ -1704,14 +1795,14 @@ var TransformEngine = class {
             }),
             "utf8"
           );
-          fs19.renameSync(codeTmp, casFile);
-          if (mapTmp && casMapFile) fs19.renameSync(mapTmp, casMapFile);
-          fs19.renameSync(metaTmp, casMetaFile);
+          fs20.renameSync(codeTmp, casFile);
+          if (mapTmp && casMapFile) fs20.renameSync(mapTmp, casMapFile);
+          fs20.renameSync(metaTmp, casMetaFile);
         } catch {
         } finally {
           for (const tempFile of tempFiles) {
             try {
-              if (fs19.existsSync(tempFile)) fs19.unlinkSync(tempFile);
+              if (fs20.existsSync(tempFile)) fs20.unlinkSync(tempFile);
             } catch {
             }
           }
@@ -1846,6 +1937,28 @@ function injectHMRClient(html) {
 </body>`) : html + "\n" + tag;
 }
 
+// src/core/dev-refusal-module.ts
+import { init, parse } from "es-module-lexer";
+var IDENTIFIER_NAME = /^[A-Za-z_$][\w$]*$/;
+var BINDING = "__ionify_refused";
+function devRefusalModule(message, exportNames = []) {
+  const names = [.../* @__PURE__ */ new Set(["default", ...exportNames])];
+  const specifiers = names.map((name) => `${BINDING} as ${IDENTIFIER_NAME.test(name) ? name : JSON.stringify(name)}`);
+  return `throw new Error(${JSON.stringify(message)});
+const ${BINDING} = undefined;
+export { ${specifiers.join(", ")} };
+`;
+}
+async function declaredExportNames(code) {
+  await init;
+  try {
+    const [, exports] = parse(code);
+    return exports.map((entry) => entry.n);
+  } catch {
+    return [];
+  }
+}
+
 // src/core/refresh/entryDetection.ts
 import path4 from "path";
 var ENTRY_PATTERNS = [
@@ -1871,30 +1984,7 @@ function isEntryModule(filePath, config) {
 }
 
 // src/core/loaders/js.ts
-import { init, parse } from "es-module-lexer";
-
-// src/core/refresh/refreshEligibility.ts
-function containsJSX(code) {
-  const sample = code.slice(0, 8 * 1024);
-  if (sample.includes("React.createElement")) return true;
-  if (/\bjsx(?:s)?\s*\(/.test(sample)) return true;
-  if (sample.includes("<>") || sample.includes("</>")) return true;
-  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*\/>/.test(sample)) return true;
-  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*>/.test(sample) && /<\/[A-Za-z]/.test(sample)) {
-    return true;
-  }
-  return false;
-}
-function shouldUseReactRefresh(options) {
-  const { ext, code, isDev, config } = options;
-  if (!isDev) return false;
-  if (config?.fastRefresh === false) return false;
-  if (ext === ".jsx" || ext === ".tsx") return containsJSX(code);
-  if (ext === ".js" || ext === ".ts" || ext === ".mjs" || ext === ".mts") return containsJSX(code);
-  return false;
-}
-
-// src/core/loaders/js.ts
+import { init as init2, parse as parse2 } from "es-module-lexer";
 import fs6 from "fs";
 import path5 from "path";
 var JS_EXTENSIONS = /* @__PURE__ */ new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
@@ -2453,8 +2543,8 @@ if (import.meta.hot) {
 `;
       }
     }
-    await init;
-    const [imports] = parse(output);
+    await init2;
+    const [imports] = parse2(output);
     const runtimeDependencies = Array.from(
       new Map(
         imports.filter((record) => typeof record.n === "string" && record.n.length > 0).map((record) => {
@@ -2606,6 +2696,17 @@ if (import.meta.hot) {
         }
         const resolvedExt = resolved.slice(resolved.lastIndexOf("."));
         let augmentedSuffix = suffix;
+        const requiredCompiler = requiredSourceCompiler(`${resolved}${suffix}`);
+        if (requiredCompiler && !sourceCompilerProvided(resolved)) {
+          throw new SourceCompilerRequiredError(
+            sourceCompilerRequiredMessage({
+              sourceClass: requiredCompiler,
+              source: path5.relative(rootDir, resolved) || resolved,
+              specifier: spec,
+              importer: path5.relative(rootDir, filePath) || filePath
+            })
+          );
+        }
         if (isCssLikeExt(resolvedExt) && !suffix) {
           augmentedSuffix = "?inline";
         }
@@ -2678,6 +2779,9 @@ if (import.meta.hot) {
 };
 
 // src/core/loaders/registry.ts
+function declareLoaderCapability(loader) {
+  declareSourceCompilerProvider((filePath) => loaderAcceptsFile(loader, filePath));
+}
 var registry = /* @__PURE__ */ new Set();
 function registerLoader(registration) {
   registry.add(registration);
@@ -2691,12 +2795,16 @@ async function applyRegisteredLoaders(engine, config) {
       if (plugin.loaders) {
         for (const loader of plugin.loaders) {
           engine.useLoader(loader);
+          declareLoaderCapability(loader);
         }
       }
       if (plugin.setup) {
         const context = {
           config: config ?? null,
-          registerLoader: (loader) => engine.useLoader(loader)
+          registerLoader: (loader) => {
+            engine.useLoader(loader);
+            declareLoaderCapability(loader);
+          }
         };
         await plugin.setup(context);
       }
@@ -2705,6 +2813,7 @@ async function applyRegisteredLoaders(engine, config) {
   if (config?.loaders) {
     for (const loader of config.loaders) {
       engine.useLoader(loader);
+      declareLoaderCapability(loader);
     }
   }
 }
@@ -3507,9 +3616,12 @@ function compileTailwindStampForRecipe(tailwindGraphContent) {
 function devCssConfigEffect(rootDir) {
   return cssConfigEffect(rootDir, process.env.IONIFY_STATE_DIR || path7.join(rootDir, ".ionify"));
 }
-function devCssMetaIsCurrent(meta, contentHash, modules, rootDir) {
+function devCssMetaIsCurrent(meta, contentHash, modules, rootDir, filePath, modulesOptions) {
   if (!meta || typeof meta !== "object") return false;
   if (meta.version !== DEV_CSS_META_VERSION || meta.baseHash !== contentHash || meta.modules !== modules) return false;
+  if (cssMetaConcealsUnloadedPostcssConfig(meta, filePath, modulesOptions, () => postcssConfigDiscovery(rootDir).selected)) {
+    return false;
+  }
   if (typeof meta.depsStampHash !== "string" || meta.depsStampHash.length === 0) return false;
   if (meta.configEffect !== cssConfigEffectIdentity(devCssConfigEffect(rootDir), cssMetaTailwindCompiled(meta.tailwindGraphContent))) {
     return false;
@@ -3536,6 +3648,7 @@ function buildDevCssMeta(options) {
     version: DEV_CSS_META_VERSION,
     baseHash: options.contentHash,
     pipelineHash: options.pipelineHash,
+    ...options.postcssConfigFile !== void 0 ? { postcssConfig: postcssConfigRecordId(options.rootDir, options.postcssConfigFile) } : {},
     depsStampHash: computeDepsStampHash([...deps, ...urlDeps]),
     deps,
     urlDeps,
@@ -3721,6 +3834,7 @@ async function startDevServer({
     entry: resolvedEntries ?? null,
     resolveOptions: {
       alias: userConfig?.resolve?.alias,
+      tsconfigPaths: tsconfigPathsIdentity(getResolutionContext()),
       builtinFallback: userConfig?.resolve?.builtinFallback,
       runtimeGlobals: userConfig?.resolve?.runtimeGlobals,
       extensions: userConfig?.resolve?.extensions,
@@ -6145,6 +6259,8 @@ ${imports}
   const buildHmrClientAssetCode = () => {
     try {
       const hmrAsset = readClientAsset("hmr.js");
+      if (reactRefreshSessionOff()) return `${hmrAsset}
+`;
       const refreshAsset = readClientAsset("react-refresh-runtime.js");
       const refreshImport = resolveReactRefreshRuntimeImportStatement();
       if (!refreshImport) return null;
@@ -6496,7 +6612,23 @@ ${refreshCode}
   };
   const envPrefix = userConfig?.envPrefix || ["VITE_", "IONIFY_"];
   const defineConfig = buildDefineConfig(userConfig?.define, envValues, envPrefix);
+  const effectiveNodeEnv = resolveEffectiveNodeEnv(userConfig?.define, process.env.NODE_ENV);
+  const requestedFastRefresh = userConfig?.fastRefresh;
+  const reactRefreshSession = resolveReactRefreshSession({
+    effectiveNodeEnv: effectiveNodeEnv.value,
+    fromDefine: effectiveNodeEnv.fromDefine,
+    fastRefresh: requestedFastRefresh
+  });
+  setReactRefreshSession(reactRefreshSession);
+  if (!reactRefreshSession.active && requestedFastRefresh !== false) {
+    logInfo(`[dev] React Refresh is off: ${reactRefreshSession.reason}; changed modules are hot-replaced or reloaded`);
+  }
+  publishDependencyDefine(defineConfig, ionifyDir);
   logInfo(`[define] ${Object.keys(defineConfig).length} replacements configured`);
+  const devDeploymentBase = normalizeDeploymentBase(userConfig?.base);
+  if (devDeploymentBase.kind !== "root") {
+    logInfo(`[dev] base ${devDeploymentBase.value} applies to the production build; Dev serves at "/" (BASE_URL "/")`);
+  }
   const envEnabledExts = /* @__PURE__ */ new Set([
     ".html",
     ".js",
@@ -7188,6 +7320,20 @@ ${refreshCode}
           const optimizedSize = stat.size;
           const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
           observeRouteHintDepRequest();
+          {
+            const elapsed = Date.now() - start;
+            const rawKb = (rawSize / 1024).toFixed(1);
+            const optKb = (optimizedSize / 1024).toFixed(1);
+            const mapSuffix = mapPath ? ` map=${path7.basename(mapPath)}` : "";
+            logInfo(`[deps] OPTIMIZE ${packageLabel}: MISS \u2192 BUILD (${elapsed}ms, ${rawKb}KB \u2192 ${optKb}KB)${mapSuffix}`);
+            refreshDepsManifestIndex();
+            noteServedDepRoute(
+              depsManifestIndex.get(path7.basename(resolvedOutPath))?.entryPath ?? entryPath,
+              path7.basename(resolvedOutPath)
+            );
+            reconcileServedDepRoutes();
+            observeDepForPackPlanning(fileName);
+          }
           const variant = selectPrecompressedVariant(req, resolvedOutPath);
           if (variant) {
             if (routeKeyRequest && answerRoute()) return;
@@ -7203,25 +7349,20 @@ ${refreshCode}
               cacheControl: "no-cache"
             });
           }
-          const elapsed = Date.now() - start;
-          const rawKb = (rawSize / 1024).toFixed(1);
-          const optKb = (optimizedSize / 1024).toFixed(1);
-          const mapSuffix = mapPath ? ` map=${path7.basename(mapPath)}` : "";
-          logInfo(`[deps] OPTIMIZE ${packageLabel}: MISS \u2192 BUILD (${elapsed}ms, ${rawKb}KB \u2192 ${optKb}KB)${mapSuffix}`);
-          refreshDepsManifestIndex();
-          noteServedDepRoute(
-            depsManifestIndex.get(path7.basename(resolvedOutPath))?.entryPath ?? entryPath,
-            path7.basename(resolvedOutPath)
-          );
-          reconcileServedDepRoutes();
-          observeDepForPackPlanning(fileName);
           return;
         } catch (err) {
           logWarn(
             `[deps] WARN: Optimization failed for ${packageLabel}; refusing raw fallback to preserve /@deps contract: ${String(err)}`
           );
+          const refusal = String(err?.message ?? err).split("\n")[0];
+          const guidance = dplRefusalGuidance(refusal);
+          if (guidance) logWarn(`[deps] ${guidance}`);
           res.statusCode = 500;
-          res.end("Dependency optimization failed");
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.end(
+            `Dependency optimization failed for ${packageLabel}: ${refusal}${guidance ? `
+${guidance}` : ""}`
+          );
           return;
         }
       }
@@ -7356,6 +7497,30 @@ ${refreshCode}
         );
         return;
       }
+      const compiledClass = isPublicFile ? null : compiledSourceClass(effectiveFsPath);
+      if (compiledClass && "url" in q) {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(assetAsModule(normalizeUrlFromFs(rootDir, effectiveFsPath)));
+        return;
+      }
+      if (compiledClass && req.headers["sec-fetch-dest"] === "script" && !sourceCompilerProvided(effectiveFsPath)) {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(devRefusalModule(`[Ionify] ${sourceCompilerRequiredMessage({ sourceClass: compiledClass, source: reqPath })}`));
+        return;
+      }
+      const providedGlobals = isPublicFile || "raw" in q || "url" in q || req.headers["sec-fetch-dest"] !== "script" ? null : localRuntimeGlobalsProvidedBy(effectiveFsPath);
+      if (providedGlobals) {
+        const refusal = runtimeGlobalProviderImportedMessage({ rootDir, file: effectiveFsPath, globals: providedGlobals });
+        logError(`[resolve.runtimeGlobals] ${refusal}`);
+        let providerExports = [];
+        try {
+          providerExports = await declaredExportNames(fs8.readFileSync(effectiveFsPath, "utf8"));
+        } catch {
+        }
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(devRefusalModule(`[Ionify] [resolve.runtimeGlobals] ${refusal}`, providerExports));
+        return;
+      }
       if (isPublicFile && !isAssetExt(ext)) {
         try {
           watcher.watchFile(effectiveFsPath);
@@ -7402,7 +7567,14 @@ ${refreshCode}
           const kind = "css";
           registerDevCssGraphSources();
           const baseCssMeta = readJsonFile3(baseCssMetaFile);
-          const baseCssMetaCurrent = devCssMetaIsCurrent(baseCssMeta, contentHash, isModule, rootDir);
+          const baseCssMetaCurrent = devCssMetaIsCurrent(
+            baseCssMeta,
+            contentHash,
+            isModule,
+            rootDir,
+            effectiveFsPath,
+            userConfig?.css?.modules
+          );
           const prevDeps = graph.getNode(effectiveFsPath)?.deps ?? [];
           graph.recordStructuralFiles(prevDeps);
           scheduleDependencyWatches(prevDeps);
@@ -7418,7 +7590,21 @@ ${refreshCode}
             try {
               finalBuffer = fs8.readFileSync(casFile);
               const ok = jsMode ? looksLikeIonifyCssJsModule(finalBuffer) : !looksLikeIonifyCssJsModule(finalBuffer);
-              if (ok) {
+              const uncompiled = ok && storedCssHoldsCompilerDirective(
+                finalBuffer.toString("latin1"),
+                effectiveFsPath,
+                jsMode ? () => {
+                  try {
+                    return fs8.readFileSync(baseCssFile, "utf8");
+                  } catch {
+                    return null;
+                  }
+                } : () => finalBuffer.toString("utf8")
+              );
+              if (uncompiled) {
+                finalBuffer = null;
+                res.setHeader("X-Ionify-Cache", "STALE");
+              } else if (ok) {
                 if (baseCssMetaCurrent) {
                   res.setHeader("X-Ionify-Cache", "HIT");
                 } else {
@@ -7436,7 +7622,7 @@ ${refreshCode}
           if (finalBuffer && !fs8.existsSync(baseCssFile)) {
             try {
               registerDevCssGraphSources();
-              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, tailwindGraphContent } = await compileCss({
+              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
                 code: cssSource,
                 filePath: effectiveFsPath,
                 rootDir,
@@ -7468,7 +7654,8 @@ ${refreshCode}
                 depsAbs,
                 urlDepsAbs,
                 modules: isModule,
-                tailwindGraphContent
+                tailwindGraphContent,
+                postcssConfigFile
               }));
               if (isModule && tokens) {
                 const tokPath = path7.join(baseCssDir, "tokens.json");
@@ -7485,7 +7672,7 @@ ${refreshCode}
               if (!fs8.existsSync(baseCssFile) || !baseCssMetaCurrent) {
                 try {
                   registerDevCssGraphSources();
-                  const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, tailwindGraphContent } = await compileCss({
+                  const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
                     code: cssSource,
                     filePath: effectiveFsPath,
                     rootDir,
@@ -7516,7 +7703,8 @@ ${refreshCode}
                     depsAbs,
                     urlDepsAbs,
                     modules: isModule,
-                    tailwindGraphContent
+                    tailwindGraphContent,
+                    postcssConfigFile
                   }));
                   if (isModule && tokens) {
                     const tokPath = path7.join(baseCssDir, "tokens.json");
@@ -7527,7 +7715,7 @@ ${refreshCode}
               }
             } else {
               registerDevCssGraphSources();
-              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, tailwindGraphContent } = await compileCss({
+              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
                 code: cssSource,
                 filePath: effectiveFsPath,
                 rootDir,
@@ -7584,7 +7772,8 @@ ${refreshCode}
                   depsAbs,
                   urlDepsAbs,
                   modules: isModule,
-                  tailwindGraphContent
+                  tailwindGraphContent,
+                  postcssConfigFile
                 }));
                 if (isModule && tokens) {
                   const tokPath = path7.join(baseCssDir, "tokens.json");
@@ -7632,6 +7821,12 @@ ${refreshCode}
             message: err instanceof Error ? `Failed to process CSS: ${err.stack || err.message}` : `Failed to process CSS: ${String(err)}`
           });
           res.statusCode = 500;
+          const refusalCode = err?.code;
+          if ((refusalCode === CSS_COMPILER_REQUIRED || refusalCode === POSTCSS_CONFIG_UNLOADABLE) && err instanceof Error) {
+            res.setHeader("Content-Type", "text/plain; charset=utf-8");
+            res.end(err.message);
+            return;
+          }
           res.end("Failed to process CSS");
           return;
         }
@@ -7825,7 +8020,8 @@ ${refreshCode}
       lastRequestEndedAt = Date.now();
     }
   };
-  const server = httpsOptions ? https.createServer(httpsOptions, requestHandler) : http.createServer(requestHandler);
+  const builtinRequire = createRequire(import.meta.url);
+  const server = httpsOptions ? builtinRequire("https").createServer(httpsOptions, requestHandler) : builtinRequire("http").createServer(requestHandler);
   const dependencyEnvironmentPaths = new Set(
     dependencyEnvironmentWatchPaths(workspace.workspaceRoot, rootDir)
   );
@@ -7972,7 +8168,7 @@ ${refreshCode}
     cancelProductionArtifactsPublication(`watch:${status}`);
     scheduleProductionArtifactPublication(`watch:${status}`, "contracts");
     const ext = path7.extname(file).toLowerCase();
-    const isReactFastRefreshBoundary = status !== "deleted" && (ext === ".tsx" || ext === ".jsx");
+    const isReactFastRefreshBoundary = isReactRefreshBoundaryChange(ext, status);
     const isCssBoundary = status !== "deleted" && isCssLikeExt(ext);
     const collected = graph.collectAffected([file]);
     const affected = isReactFastRefreshBoundary || isCssBoundary ? [
@@ -10281,6 +10477,8 @@ async function publishProductionTransformCas(options) {
   const admittedOutputHashById = /* @__PURE__ */ new Map();
   const dplUnproven = [];
   const metaRecipeHashById = /* @__PURE__ */ new Map();
+  let declaredPostcssConfigMemo;
+  const declaredPostcssConfig = () => declaredPostcssConfigMemo === void 0 ? declaredPostcssConfigMemo = postcssConfigDiscovery(projectRoot).selected : declaredPostcssConfigMemo;
   for (const [id, meta] of moduleMetaById.entries()) {
     const baseHashFromPlan = meta.hash;
     const cssNeedsJsWrapper = meta.kind === "css" && (isCssModuleLikePath(meta.fsPath) || cssImportMode(id) === "module");
@@ -10290,7 +10488,8 @@ async function publishProductionTransformCas(options) {
       const cssMeta = readJsonFile4(path9.join(baseDir, "meta.json"));
       const tailwindGraphMeta = cssMeta?.tailwindGraphContent?.enabled === true && Number(cssMeta.tailwindGraphContent.files ?? 0) > 0;
       const recipeStamp = tailwindGraphMeta ? cssDemand?.stamp ?? null : "none";
-      if (cssMeta && cssMeta.version === CSS_CAS_META_VERSION && cssMeta.baseHash === baseHashFromPlan && typeof cssMeta.pipelineHash === "string" && cssMeta.pipelineHash.length > 0 && cssDepProofIsCurrent(cssMeta.depsProof) && recipeStamp !== null) {
+      if (cssMeta && cssMeta.version === CSS_CAS_META_VERSION && cssMeta.baseHash === baseHashFromPlan && typeof cssMeta.pipelineHash === "string" && cssMeta.pipelineHash.length > 0 && cssDepProofIsCurrent(cssMeta.depsProof) && recipeStamp !== null && // R3: a stored compile that did not load the declared PostCSS config is not reused (Build's rule).
+      !cssMetaConcealsUnloadedPostcssConfig(cssMeta, meta.fsPath, options.cssOptions?.modules, declaredPostcssConfig)) {
         const depsAbs = Array.from(
           new Set(
             [...cssMeta.deps ?? [], ...cssMeta.urlDeps ?? []].filter(
@@ -10356,7 +10555,7 @@ async function publishProductionTransformCas(options) {
         continue;
       }
     }
-    if (meta.kind === "css" && casCssFile && fs10.existsSync(casCssFile)) {
+    if (meta.kind === "css" && casCssFile && fs10.existsSync(casCssFile) && !storedCssFileHoldsCompilerDirective(casCssFile, meta.fsPath)) {
       hits++;
       if (cssNeedsJsWrapper && casJsFile && !fs10.existsSync(casJsFile)) {
         const tokens = readJsonFile4(path9.join(casDir, "tokens.json"));
@@ -10497,6 +10696,7 @@ async function publishProductionTransformCas(options) {
         baseHash: job.baseHash,
         artifactHash,
         pipelineHash,
+        ...result.postcssConfigFile !== void 0 ? { postcssConfig: postcssConfigRecordId(projectRoot, result.postcssConfigFile) } : {},
         depsStampHash,
         deps: depsAbs.sort(),
         urlDeps: Array.from(new Set(urlDeps.map((p) => path9.resolve(p)))).sort(),
@@ -10752,7 +10952,10 @@ async function runPublishCommand(options = {}) {
       ...envFromFiles,
       NODE_ENV: "production",
       MODE: mode
-    }, envPrefix);
+    }, envPrefix, {
+      // B40-3: the same BASE_URL as `ionify build`, so both name one define identity.
+      baseUrl: baseUrlValue(normalizeDeploymentBase(config?.base))
+    });
     logInfo(`[publish] Production define contract: ${Object.keys(defineConfig).length} replacement(s)`);
     const defineSignature = computeDefineSignature(defineConfig);
     const plannedDefineHash = defineSignature ? getCacheKey(defineSignature) : "";
@@ -10860,6 +11063,7 @@ async function runPublishCommand(options = {}) {
     );
     let plan;
     let readinessPlanForIdentity;
+    let serializedPlanHash = null;
     const federationExposeEntries = collectFederationExposeEntryPaths(config, rootDir);
     if (reusableContractsPlan && priorPublishedPlan) {
       readinessPlanForIdentity = JSON.parse(JSON.stringify(priorPublishedPlan));
@@ -10936,6 +11140,7 @@ async function runPublishCommand(options = {}) {
         identity,
         readinessPlanForIdentity
       );
+      serializedPlanHash = state.planHash;
       const planSummary2 = summarizePlanForPublication(plan);
       state.tiers.graph = {
         state: "published",
@@ -10965,7 +11170,7 @@ async function runPublishCommand(options = {}) {
     });
     let transformResult = await publishTransforms();
     if (transformResult.dplUnproven && transformResult.dplUnproven.length > 0) {
-      const unproven = transformResult.dplUnproven;
+      const unproven2 = transformResult.dplUnproven;
       const repair = await repairDplGenerationForPublication(
         {
           ionifyDir,
@@ -10977,16 +11182,16 @@ async function runPublishCommand(options = {}) {
           config,
           casRoot,
           configHash,
-          modules: unproven
+          modules: unproven2
         },
         dplGenerationAdmissionAuthority
       );
       logInfo(
-        `[publish] DPL repair for Production Publishing: ${repair.status}` + (repair.status === "failed" ? ` (${repair.reason}: ${repair.detail})` : ` (modules=${unproven.length}, republished=${repair.republished}, groups=${repair.groups}, mirrors=${repair.mirrors}, admitted=${repair.admitted ? 1 : 0})`)
+        `[publish] DPL repair for Production Publishing: ${repair.status}` + (repair.status === "failed" ? ` (${repair.reason}: ${repair.detail})` : ` (modules=${unproven2.length}, republished=${repair.republished}, groups=${repair.groups}, mirrors=${repair.mirrors}, admitted=${repair.admitted ? 1 : 0})`)
       );
       if (repair.status === "failed") {
         throw new Error(
-          `[publish] dpl-repair-${repair.reason}: ${unproven.length} DPL module(s) of this publication could not be admitted (first: '${unproven[0].id}'), and DPL's bounded repair failed: ${repair.detail}. ` + (repair.reason === "identity-changed" || repair.reason === "generation-moved" ? "The dependency inputs moved: no retry; the next publication or build recomputes them." : repair.reason === "generation-busy" ? "Another process holds the dependency generation: nothing was inspected or written; no retry in this run." : "Production Publishing published nothing.")
+          `[publish] dpl-repair-${repair.reason}: ${unproven2.length} DPL module(s) of this publication could not be admitted (first: '${unproven2[0].id}'), and DPL's bounded repair failed: ${repair.detail}. ` + (repair.reason === "identity-changed" || repair.reason === "generation-moved" ? "The dependency inputs moved: no retry; the next publication or build recomputes them." : repair.reason === "generation-busy" ? "Another process holds the dependency generation: nothing was inspected or written; no retry in this run." : "Production Publishing published nothing.")
         );
       }
       if (repair.depsHash !== depsHash) {
@@ -11040,7 +11245,7 @@ async function runPublishCommand(options = {}) {
     state.state = "published";
     state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     state.plannedDefineHash = plannedDefineHash;
-    writeProductionPublicationState(ionifyDir, state);
+    const committedPublication = writeProductionPublicationState(ionifyDir, state);
     clearProductionPublicationProgress(ionifyDir);
     try {
       const readinessWrite = writeProductionPublicationReadinessRecord(
@@ -11053,7 +11258,10 @@ async function runPublishCommand(options = {}) {
           depsHash,
           plan: readinessPlanForIdentity,
           tier4ChunkManifestHash,
-          depsOptimizerOutputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION2
+          depsOptimizerOutputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION2,
+          // L2-1A: `readinessPlanForIdentity` is a private clone, referenced only by its serializer and this record.
+          committedPlanPublication: committedPublication && serializedPlanHash !== null && committedPublication.planHash === serializedPlanHash ? { plan: readinessPlanForIdentity, ...committedPublication } : null,
+          planPublicationEvidence: [recordOnDisk]
         }),
         {
           producedTransformArtifacts: transformResult.transformed,
@@ -11624,8 +11832,7 @@ function stacklessError(message) {
 }
 
 // src/cli/utils/cloud-client.ts
-import https2 from "https";
-import http2 from "http";
+import { createRequire as createRequire2 } from "module";
 import { URL as URL2 } from "url";
 import crypto4 from "crypto";
 var CloudApiError = class extends Error {
@@ -11877,7 +12084,8 @@ var CloudClient = class {
       const chunks = [];
       let statusCode = 0;
       await new Promise((resolve, reject) => {
-        const transport = fullUrl.protocol === "https:" ? https2 : http2;
+        const builtinRequire = createRequire2(import.meta.url);
+        const transport = fullUrl.protocol === "https:" ? builtinRequire("https") : builtinRequire("http");
         const req = transport.request(
           {
             hostname: fullUrl.hostname,
@@ -12323,7 +12531,7 @@ async function runPushCommand(options = {}) {
             return;
           }
           if (followup === "optimize-all") {
-            const { runOptimizeAllCommand } = await import("../optimize-all-DT767AZC.js");
+            const { runOptimizeAllCommand } = await import("../optimize-all-5IW7EFVB.js");
             await runOptimizeAllCommand({ env: options.env });
             targetProbes = await loadTargetProbes();
             targets = selectPreparedPushTargets(targetProbes);
@@ -12344,7 +12552,7 @@ async function runPushCommand(options = {}) {
           }
         }
       } else if (choice === "optimize-all") {
-        const { runOptimizeAllCommand } = await import("../optimize-all-DT767AZC.js");
+        const { runOptimizeAllCommand } = await import("../optimize-all-5IW7EFVB.js");
         await runOptimizeAllCommand({ env: options.env });
         targetProbes = await loadTargetProbes();
         targets = selectPreparedPushTargets(targetProbes);
@@ -12362,7 +12570,7 @@ async function runPushCommand(options = {}) {
         return;
       }
       if (choice === "optimize-all") {
-        const { runOptimizeAllCommand } = await import("../optimize-all-DT767AZC.js");
+        const { runOptimizeAllCommand } = await import("../optimize-all-5IW7EFVB.js");
         await runOptimizeAllCommand({ env: options.env });
         targetProbes = await loadTargetProbes();
         targets = selectPreparedPushTargets(targetProbes);
@@ -13016,7 +13224,9 @@ function buildPushDefineConfig(config, rootDir, nodeEnv) {
     MODE: nodeEnv
   };
   const envPrefix = config?.envPrefix || ["VITE_", "IONIFY_"];
-  return buildDefineConfig(config?.define, envValues, envPrefix);
+  return buildDefineConfig(config?.define, envValues, envPrefix, {
+    baseUrl: baseUrlValue(normalizeDeploymentBase(config?.base))
+  });
 }
 async function computeStandaloneDepsHash(config, workspace, rootDir, nodeEnv) {
   return computeStandaloneDepsIdentity(config, workspace, rootDir, nodeEnv);
@@ -13816,8 +14026,45 @@ async function runStatusCommand(options = {}) {
 }
 
 // src/cli/commands/migrate.ts
+import fs18 from "fs";
+import path19 from "path";
+
+// src/core/distribution-identity.ts
 import fs17 from "fs";
 import path18 from "path";
+import { fileURLToPath as fileURLToPath2 } from "url";
+var IONIFY_ENGINE_PACKAGE = "@ionify/ionify";
+var RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+function readRunningDistribution(fromUrl = import.meta.url) {
+  try {
+    let dir = path18.dirname(fileURLToPath2(fromUrl));
+    for (let depth = 0; depth < 6; depth += 1) {
+      const candidate = path18.join(dir, "package.json");
+      if (fs17.existsSync(candidate)) {
+        const pkg = JSON.parse(fs17.readFileSync(candidate, "utf8"));
+        return {
+          name: typeof pkg?.name === "string" ? pkg.name : null,
+          version: typeof pkg?.version === "string" ? pkg.version : null
+        };
+      }
+      const parent = path18.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+  }
+  return { name: null, version: null };
+}
+function engineDependencyRange(options = {}) {
+  if (options.upgrade) return "latest";
+  const running = options.running ?? readRunningDistribution();
+  if (running.name === IONIFY_ENGINE_PACKAGE && typeof running.version === "string" && RELEASE_VERSION.test(running.version)) {
+    return `^${running.version}`;
+  }
+  return "latest";
+}
+
+// src/cli/commands/migrate.ts
 var VITE_CONFIG_NAMES = [
   "vite.config.ts",
   "vite.config.mts",
@@ -13827,10 +14074,10 @@ var VITE_CONFIG_NAMES = [
   "vite.config.cjs"
 ];
 async function runMigrateCommand(options = {}) {
-  const cwd = options.cwd ? path18.resolve(options.cwd) : process.cwd();
+  const cwd = options.cwd ? path19.resolve(options.cwd) : process.cwd();
   const report = [];
-  const viteConfigPath = VITE_CONFIG_NAMES.map((name) => path18.join(cwd, name)).find((p) => fs17.existsSync(p)) ?? null;
-  const pkgPath = path18.join(cwd, "package.json");
+  const viteConfigPath = VITE_CONFIG_NAMES.map((name) => path19.join(cwd, name)).find((p) => fs18.existsSync(p)) ?? null;
+  const pkgPath = path19.join(cwd, "package.json");
   const pkg = readJson2(pkgPath);
   const hasViteDep = !!(pkg && (pkg.dependencies && pkg.dependencies.vite || pkg.devDependencies && pkg.devDependencies.vite));
   if (!viteConfigPath && !hasViteDep) {
@@ -13839,8 +14086,8 @@ async function runMigrateCommand(options = {}) {
     );
     process.exit(1);
   }
-  const ionifyConfigOut = path18.join(cwd, "ionify.config.ts");
-  if (fs17.existsSync(ionifyConfigOut) && !options.force) {
+  const ionifyConfigOut = path19.join(cwd, "ionify.config.ts");
+  if (fs18.existsSync(ionifyConfigOut) && !options.force) {
     logError(
       "ionify.config.ts already exists. Re-run with --force to overwrite (a .bak copy is kept)."
     );
@@ -13851,34 +14098,35 @@ async function runMigrateCommand(options = {}) {
   if (viteConfigPath) {
     try {
       viteConfig = await loadViteConfig(viteConfigPath);
-      logInfo(`Resolved ${path18.basename(viteConfigPath)}`);
+      logInfo(`Resolved ${path19.basename(viteConfigPath)}`);
     } catch (err) {
       logWarn(
-        `Could not execute ${path18.basename(viteConfigPath)} (${String(
+        `Could not execute ${path19.basename(viteConfigPath)} (${String(
           err?.message ?? err
         )}); using best-effort static parse.`
       );
       report.push(
-        `\u26A0 The Vite config could not be executed; values were extracted by static parse. Review the generated ionify.config.ts against ${path18.basename(viteConfigPath)}.`
+        `\u26A0 The Vite config could not be executed; values were extracted by static parse. Review the generated ionify.config.ts against ${path19.basename(viteConfigPath)}.`
       );
-      viteConfig = staticParseViteConfig(fs17.readFileSync(viteConfigPath, "utf8"));
+      viteConfig = staticParseViteConfig(fs18.readFileSync(viteConfigPath, "utf8"));
     }
   } else {
     report.push("\u26A0 No vite.config.* found \u2014 generated a minimal ionify.config.ts from package.json.");
   }
   const { ionifyConfig, notes } = mapViteToIonify(viteConfig, cwd);
   report.push(...notes);
-  if (fs17.existsSync(ionifyConfigOut)) backupFile(ionifyConfigOut);
-  fs17.writeFileSync(ionifyConfigOut, serializeIonifyConfig(ionifyConfig), "utf8");
+  if (fs18.existsSync(ionifyConfigOut)) backupFile(ionifyConfigOut);
+  fs18.writeFileSync(ionifyConfigOut, serializeIonifyConfig(ionifyConfig), "utf8");
   logInfo("Wrote ionify.config.ts");
   if (viteConfigPath) {
     backupFile(viteConfigPath);
-    report.push(`\u2022 Backed up ${path18.basename(viteConfigPath)} \u2192 ${path18.basename(viteConfigPath)}.bak`);
+    report.push(`\u2022 Backed up ${path19.basename(viteConfigPath)} \u2192 ${path19.basename(viteConfigPath)}.bak`);
   }
   if (pkg) {
     backupFile(pkgPath);
-    report.push(...updatePackageJson(pkg, pkgPath));
-    logInfo("Updated package.json scripts + added `ionify` devDependency (vite left installed)");
+    const engineRange = engineDependencyRange({ upgrade: options.upgrade, running: options.running });
+    report.push(...updatePackageJson(pkg, pkgPath, engineRange));
+    logInfo(`Updated package.json scripts + ensured the \`${IONIFY_ENGINE_PACKAGE}\` devDependency (vite left installed)`);
   }
   writeReport(cwd, viteConfigPath, ionifyConfig, report);
   logInfo("");
@@ -13997,14 +14245,14 @@ function pluginName(plugin) {
   return null;
 }
 function toRootRelative(p, cwd) {
-  if (!path18.isAbsolute(p)) {
+  if (!path19.isAbsolute(p)) {
     return "/" + p.replace(/^\.\//, "").replace(/^\/+/, "");
   }
-  const rel = path18.relative(cwd, p);
+  const rel = path19.relative(cwd, p);
   if (rel.startsWith("..")) return p;
-  return "/" + rel.split(path18.sep).join("/");
+  return "/" + rel.split(path19.sep).join("/");
 }
-function updatePackageJson(pkg, pkgPath) {
+function updatePackageJson(pkg, pkgPath, engineRange) {
   const notes = [];
   pkg.scripts = pkg.scripts || {};
   for (const [name, raw] of Object.entries(pkg.scripts)) {
@@ -14018,19 +14266,36 @@ function updatePackageJson(pkg, pkgPath) {
     const next = raw.replace(/\bvite\s+build\b/g, "ionify build").replace(/\bvite\s+optimize\b/g, "ionify build").replace(/(^|\s)vite(\s|$)/g, "$1ionify dev$2").trimEnd();
     if (next !== raw) pkg.scripts[name] = next;
   }
-  pkg.devDependencies = pkg.devDependencies || {};
-  const hasIonify = pkg.dependencies && pkg.dependencies.ionify || pkg.devDependencies.ionify;
-  if (!hasIonify) {
-    pkg.devDependencies.ionify = "latest";
-    notes.push("\u2022 Added `ionify@latest` to devDependencies \u2014 run your package manager's install.");
+  const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+  const declaredIn = sections.find(
+    (section) => pkg[section] && typeof pkg[section] === "object" && IONIFY_ENGINE_PACKAGE in pkg[section]
+  );
+  if (declaredIn) {
+    notes.push(
+      `\u2022 Kept the existing \`${IONIFY_ENGINE_PACKAGE}\` declaration in ${declaredIn} (${String(pkg[declaredIn][IONIFY_ENGINE_PACKAGE])}).`
+    );
+  } else {
+    pkg.devDependencies = pkg.devDependencies || {};
+    pkg.devDependencies[IONIFY_ENGINE_PACKAGE] = engineRange;
+    notes.push(
+      `\u2022 Added \`${IONIFY_ENGINE_PACKAGE}@${engineRange}\` to devDependencies \u2014 run your package manager's install.`
+    );
   }
-  fs17.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+  const unscopedIn = sections.find(
+    (section) => pkg[section] && typeof pkg[section] === "object" && "ionify" in pkg[section]
+  );
+  if (unscopedIn) {
+    notes.push(
+      `\u2022 ${unscopedIn} declares the unscoped package \`ionify\`. That is not the Ionify engine (the engine is \`${IONIFY_ENGINE_PACKAGE}\`). If an earlier \`ionify migrate\` added it, remove it and reinstall; it was left untouched here.`
+    );
+  }
+  fs18.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
   notes.push("\u2022 package.json scripts rewritten (vite \u2192 ionify); original saved as package.json.bak.");
   return notes;
 }
 function serializeIonifyConfig(config) {
   const body = Object.keys(config).length ? JSON.stringify(config, null, 2) : "{}";
-  return `import { defineConfig } from "ionify";
+  return `import { defineConfig } from "${IONIFY_ENGINE_PACKAGE}";
 
 // Generated by \`ionify migrate\`. Review against your previous vite.config.
 export default defineConfig(${body});
@@ -14039,7 +14304,7 @@ export default defineConfig(${body});
 function writeReport(cwd, viteConfigPath, ionifyConfig, notes) {
   const lines = [];
   lines.push("# Ionify Migration Report", "");
-  lines.push(`Migrated from: \`${viteConfigPath ? path18.basename(viteConfigPath) : "(no vite.config)"}\``);
+  lines.push(`Migrated from: \`${viteConfigPath ? path19.basename(viteConfigPath) : "(no vite.config)"}\``);
   lines.push("Generated: `ionify.config.ts` + updated `package.json` scripts", "");
   lines.push("## Mapped configuration", "");
   lines.push("```ts");
@@ -14055,28 +14320,28 @@ function writeReport(cwd, viteConfigPath, ionifyConfig, notes) {
   lines.push("- `.env` files load in Vite order; `%VITE_*%` placeholders in `index.html` are substituted.");
   lines.push("- `index.html` is the entry document as in Vite \u2014 no change needed.");
   lines.push("- `vite` is left installed so you can revert via the `.bak` files if needed.");
-  fs17.writeFileSync(path18.join(cwd, "MIGRATION_REPORT.md"), lines.join("\n") + "\n", "utf8");
+  fs18.writeFileSync(path19.join(cwd, "MIGRATION_REPORT.md"), lines.join("\n") + "\n", "utf8");
 }
 function backupFile(filePath) {
   try {
-    fs17.copyFileSync(filePath, `${filePath}.bak`);
+    fs18.copyFileSync(filePath, `${filePath}.bak`);
   } catch {
   }
 }
 function readJson2(filePath) {
   try {
-    return JSON.parse(fs17.readFileSync(filePath, "utf8"));
+    return JSON.parse(fs18.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 
 // src/cli/commands/purge-outputs.ts
-import path20 from "path";
+import path21 from "path";
 
 // src/core/output-purge.ts
-import fs18 from "fs";
-import path19 from "path";
+import fs19 from "fs";
+import path20 from "path";
 import crypto5 from "crypto";
 import zlib2 from "zlib";
 var PurgeOutputsError = class extends Error {
@@ -14089,7 +14354,7 @@ var PurgeOutputsError = class extends Error {
 };
 function decodeSidecar(file, suffix) {
   try {
-    const raw = fs18.readFileSync(file);
+    const raw = fs19.readFileSync(file);
     return suffix === ".br" ? zlib2.brotliDecompressSync(raw) : zlib2.gunzipSync(raw);
   } catch {
     return null;
@@ -14103,23 +14368,26 @@ function ownedSidecars(abs, hash) {
   }
   return out;
 }
+var posixRel = (outDirAbs, abs) => path20.relative(outDirAbs, abs).split(path20.sep).join("/");
+var byKey = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 function purgeCandidateLines(plan) {
   return plan.candidates.map(
-    (c) => `${c.class}	${c.rel}	${c.bytes}	${c.hash}	${c.generations.join(",") || "-"}	${c.sidecars.length}`
+    (c) => `${c.class}	${c.rel}	${c.present ? "present" : "absent"}	${c.bytes}	${c.hash}	${c.generations.join(",") || "-"}	${c.sidecars.length}`
   );
 }
-function listHashOf(statsHash, candidates) {
-  return crypto5.createHash("sha256").update(`ionify.purge-outputs.v1
+function listHashOf(statsHash, anchor, candidates) {
+  return crypto5.createHash("sha256").update(`ionify.purge-outputs.v2
 ${statsHash}
+${anchor}
 ${purgeCandidateLines({ candidates }).join("\n")}`, "utf8").digest("hex");
 }
-function planOutputPurge(input) {
-  const outDirAbs = path19.resolve(input.outDirAbs);
+function proveActiveStats(input) {
+  const outDirAbs = path20.resolve(input.outDirAbs);
   const evidence = input.evidence;
   if (!evidence || typeof evidence.buildStatsHash !== "string" || !evidence.buildStatsHash) {
     throw new PurgeOutputsError("IONIFY_PURGE_UNPROVEN", "no production readiness record proves this output directory; nothing is owned, nothing is purged");
   }
-  if (evidence.outDir && path19.resolve(evidence.outDir) !== outDirAbs) {
+  if (evidence.outDir && path20.resolve(evidence.outDir) !== outDirAbs) {
     throw new PurgeOutputsError("IONIFY_PURGE_OTHER_OUTDIR", `the readiness record proves ${evidence.outDir}, not ${outDirAbs}`);
   }
   if (isInside(outDirAbs, input.ionifyDir) || isInside(input.ionifyDir, outDirAbs)) {
@@ -14127,7 +14395,7 @@ function planOutputPurge(input) {
   }
   let statsBytes;
   try {
-    statsBytes = fs18.readFileSync(path19.join(outDirAbs, "build.stats.json"));
+    statsBytes = fs19.readFileSync(path20.join(outDirAbs, "build.stats.json"));
   } catch {
     throw new PurgeOutputsError("IONIFY_PURGE_UNPROVEN", "build.stats.json is missing; nothing is owned, nothing is purged");
   }
@@ -14138,15 +14406,18 @@ function planOutputPurge(input) {
       "build.stats.json is not the committed one the readiness record proves (an interrupted or foreign build); run `ionify build` first"
     );
   }
-  const stats = JSON.parse(statsBytes.toString("utf8"));
+  return { outDirAbs, statsHash, stats: JSON.parse(statsBytes.toString("utf8")) };
+}
+function currentPaths(outDirAbs, stats) {
   const current = /* @__PURE__ */ new Set([
     ...listedOutputs(stats).keys(),
     ...statsRoots(stats).keys(),
+    ...Object.keys(readRetentionHead(stats)?.roots ?? {}),
     ...publicOutputs(stats).keys(),
     "build.stats.json"
   ]);
   try {
-    const routing = JSON.parse(fs18.readFileSync(path19.join(outDirAbs, "ionify.manifest.json"), "utf8"));
+    const routing = JSON.parse(fs19.readFileSync(path20.join(outDirAbs, "ionify.manifest.json"), "utf8"));
     for (const chunk of Array.isArray(routing?.chunks) ? routing.chunks : []) {
       for (const kind of ["js", "css", "assets"]) {
         for (const file of chunk?.files?.[kind] ?? []) current.add(String(file).replace(/^\//, ""));
@@ -14154,48 +14425,94 @@ function planOutputPurge(input) {
     }
   } catch {
   }
-  const record = readRetainedRecord(stats);
+  return current;
+}
+var unproven = (reason) => new PurgeOutputsError(
+  "IONIFY_PURGE_RETENTION_UNPROVEN",
+  `the retention history cannot be proven (${reason}); the files it retained are left in place and are not purgeable \u2014 run \`ionify purge-outputs --check\` to inspect it, or \`ionify build\` to start a new retention history`
+);
+function openRetentionState(input, proven, lease, at) {
+  const stats = proven.stats;
+  if (!carriesRetentionHead(stats)) {
+    const v2 = readRetainedRecord(stats);
+    if (v2.generations.length || Object.keys(v2.unreachable ?? {}).length) {
+      throw new PurgeOutputsError(
+        "IONIFY_PURGE_UNMIGRATED",
+        "the retained outputs are recorded in the earlier (v2) format; run `ionify build` once to migrate them, then purge"
+      );
+    }
+    return null;
+  }
+  const common = { ionifyDir: input.ionifyDir, projectRoot: input.projectRoot, outDirAbs: proven.outDirAbs, stats, at };
+  const probe = openRetentionChain({ ...common, lease: null });
+  if (probe.mode !== "proven") throw unproven(probe.brokenAnchor?.reason ?? "no retention head");
+  const chain = lease ? openRetentionChain({ ...common, lease }) : probe;
+  if (chain.mode !== "proven") throw unproven(chain.brokenAnchor?.reason ?? "no retention head");
+  const walked = readRetentionHistory(chain);
+  if (!walked.ok) throw unproven(walked.reason);
+  const records = /* @__PURE__ */ new Map();
+  for (const [genId, digest] of listGenerationMarkers(chain.epochDir)) {
+    const record = walked.history.records.has(digest) ? readGenerationRecord(chain.epochDir, digest) : null;
+    if (!record || record.gen !== genId) {
+      throw unproven(`the record of retained generation ${genId.slice(0, 12)} is unreadable or not named by the journal`);
+    }
+    records.set(genId, record);
+  }
+  return { chain, history: walked.history, records };
+}
+function planFromState(input, proven, state) {
+  const { outDirAbs, statsHash, stats } = proven;
+  const current = currentPaths(outDirAbs, stats);
+  const currentGen = generationId(listedOutputs(stats));
+  const retained = state ? [...state.records].filter(([genId]) => genId !== currentGen) : [];
   const prefixes = input.generations ?? [];
   const selected = /* @__PURE__ */ new Set();
   if (prefixes.length === 0) {
-    for (const g of record.generations) selected.add(g.gen);
+    for (const [genId] of retained) selected.add(genId);
   } else {
     for (const prefix of prefixes) {
-      const matches = record.generations.filter((g) => g.gen.startsWith(prefix));
+      const matches = retained.filter(([genId]) => genId.startsWith(prefix));
       if (matches.length !== 1) {
         throw new PurgeOutputsError(
           "IONIFY_PURGE_GENERATION",
           `generation prefix "${prefix}" matches ${matches.length} retained generation(s); give a longer prefix`
         );
       }
-      selected.add(matches[0].gen);
+      selected.add(matches[0][0]);
     }
   }
   const owners = /* @__PURE__ */ new Map();
   const keptByOther = /* @__PURE__ */ new Set();
-  for (const g of record.generations) {
-    for (const [rel, proof] of Object.entries(g.files)) {
-      if (!selected.has(g.gen)) {
+  const inSomeRecord = /* @__PURE__ */ new Set();
+  for (const [genId, record] of retained) {
+    for (const [rel, proof] of Object.entries(record.files)) {
+      inSomeRecord.add(rel);
+      if (!selected.has(genId)) {
         keptByOther.add(rel);
         continue;
       }
       const entry = owners.get(rel);
-      if (entry) entry.generations.push(g.gen);
-      else owners.set(rel, { proof, generations: [g.gen] });
+      if (entry) entry.generations.push(genId);
+      else owners.set(rel, { proof, generations: [genId] });
     }
   }
   const raw = [];
-  for (const [rel, proof] of Object.entries(record.unreachable ?? {})) {
-    if (owners.has(rel) || keptByOther.has(rel)) continue;
-    raw.push({ class: "safe", rel, proof, generations: [] });
+  const unreachable = state?.chain.unreachable ?? /* @__PURE__ */ new Map();
+  for (const [rel, proof] of unreachable) {
+    if (inSomeRecord.has(rel)) continue;
+    raw.push({ class: "safe", rel, proof, recordedBytes: proof.bytes, generations: [] });
+  }
+  for (const [rel, marker] of state?.history.obligations ?? []) {
+    if (inSomeRecord.has(rel) || unreachable.has(rel) || current.has(rel)) continue;
+    raw.push({ class: "safe", rel, proof: null, recordedBytes: marker.b, generations: [] });
   }
   if (!input.safeOnly) {
     for (const [rel, entry] of owners) {
       if (keptByOther.has(rel)) continue;
-      raw.push({ class: "force", rel, proof: entry.proof, generations: entry.generations.sort() });
+      raw.push({ class: "force", rel, proof: entry.proof, recordedBytes: entry.proof.bytes, generations: entry.generations.sort(byKey) });
     }
   }
-  const publicDirAbs = input.publicDirAbs ? path19.resolve(input.publicDirAbs) : null;
+  const publicDirAbs = input.publicDirAbs ? path20.resolve(input.publicDirAbs) : null;
   const candidates = [];
   const skipped = [];
   for (const item of raw) {
@@ -14208,7 +14525,7 @@ function planOutputPurge(input) {
       skip("current output");
       continue;
     }
-    const abs = path19.join(outDirAbs, ...item.rel.split("/"));
+    const abs = path20.join(outDirAbs, ...item.rel.split("/"));
     if (!isInside(outDirAbs, abs) || abs === outDirAbs) {
       skip("outside the output directory");
       continue;
@@ -14221,19 +14538,42 @@ function planOutputPurge(input) {
       skip("inside publicDir (a source)");
       continue;
     }
-    let bytes;
+    let st;
     try {
-      const st = fs18.lstatSync(abs);
-      if (!st.isFile()) {
-        skip("not a regular file");
+      st = fs19.lstatSync(abs);
+    } catch (err) {
+      if (err.code !== "ENOENT") {
+        skip("not readable");
         continue;
       }
-      bytes = fs18.readFileSync(abs);
-    } catch {
-      skip("already absent");
+      st = null;
+    }
+    if (!st) {
+      const hash2 = item.proof?.hash ?? "-";
+      candidates.push({
+        class: item.class,
+        rel: item.rel,
+        bytes: item.recordedBytes,
+        hash: hash2,
+        generations: item.generations,
+        sidecars: item.proof ? ownedSidecars(abs, hash2).map((s) => posixRel(outDirAbs, s)) : [],
+        present: false
+      });
       continue;
     }
-    if (getCacheKey(bytes) !== item.proof.hash) {
+    if (!st.isFile()) {
+      skip("not a regular file");
+      continue;
+    }
+    let bytes;
+    try {
+      bytes = fs19.readFileSync(abs);
+    } catch {
+      skip("not readable");
+      continue;
+    }
+    const hash = getCacheKey(bytes);
+    if (item.proof ? hash !== item.proof.hash : bytes.length !== item.recordedBytes) {
       skip("bytes changed since they were recorded (not owned)");
       continue;
     }
@@ -14241,95 +14581,339 @@ function planOutputPurge(input) {
       class: item.class,
       rel: item.rel,
       bytes: bytes.length,
-      hash: item.proof.hash,
+      hash,
       generations: item.generations,
-      sidecars: ownedSidecars(abs, item.proof.hash).map((s) => path19.relative(outDirAbs, s).split(path19.sep).join("/"))
+      sidecars: ownedSidecars(abs, hash).map((s) => posixRel(outDirAbs, s)),
+      present: true
     });
   }
-  candidates.sort((a, b) => a.class !== b.class ? a.class === "safe" ? -1 : 1 : a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
-  skipped.sort((a, b) => a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
+  candidates.sort((a, b) => a.class !== b.class ? a.class === "safe" ? -1 : 1 : byKey(a.rel, b.rel));
+  skipped.sort((a, b) => byKey(a.rel, b.rel));
+  const anchor = state?.chain.tip?.entry ?? "-";
+  const releaseGenerations = input.safeOnly ? [] : [...selected].sort(byKey).map((genId) => ({
+    genId,
+    rels: candidates.filter((c) => c.class === "force" && c.generations.includes(genId)).map((c) => c.rel)
+  }));
+  const notes = state ? state.chain.notes.slice() : [];
+  if (state?.chain.pendingPurge) notes.push("an interrupted purge awaits its receipt; executing records it first, so run the dry run again after it");
   return {
     outDir: outDirAbs,
     statsHash,
-    generations: record.generations.map((g) => ({
-      gen: g.gen,
-      kind: g.kind,
-      unclosable: g.unclosable,
-      supersededAt: g.supersededAt,
-      selected: selected.has(g.gen)
-    })),
+    anchor,
+    generations: retained.map(([genId, record]) => {
+      let bytes = 0;
+      for (const proof of Object.values(record.files)) bytes += proof.bytes;
+      return {
+        gen: genId,
+        kind: record.kind,
+        unclosable: record.unclosable,
+        supersededAt: state?.history.supersededAt.get(genId) ?? "",
+        selected: selected.has(genId),
+        files: Object.keys(record.files).length,
+        bytes
+      };
+    }),
     candidates,
     skipped,
-    listHash: listHashOf(statsHash, candidates)
+    listHash: listHashOf(statsHash, anchor, candidates),
+    notes,
+    releaseGenerations
   };
 }
-function executeOutputPurge(plan, options) {
-  if (options.confirm !== plan.listHash) {
-    throw new PurgeOutputsError(
-      "IONIFY_PURGE_CONFIRM_MISMATCH",
-      "--confirm does not match the current candidate list (it changed, or it was never listed); run the dry run again"
-    );
-  }
-  if (plan.candidates.some((c) => c.class === "force") && !options.forceReachable) {
-    throw new PurgeOutputsError(
-      "IONIFY_PURGE_FORCE_REQUIRED",
-      "the list removes reachable files of retained generations, which may break older deployed clients; pass --force-reachable to proceed, or list --safe-only"
-    );
-  }
-  const result = { removed: [], sidecars: [], left: [] };
-  const touched = /* @__PURE__ */ new Set();
-  const publicDirAbs = options.publicDirAbs ? path19.resolve(options.publicDirAbs) : null;
-  for (const candidate of plan.candidates) {
-    const abs = path19.join(plan.outDir, ...candidate.rel.split("/"));
-    if (!isSafeOutputRel(candidate.rel) || !isInside(plan.outDir, abs) || isInside(options.ionifyDir, abs) || publicDirAbs && isInside(publicDirAbs, abs)) {
-      result.left.push({ rel: candidate.rel, reason: "path guard" });
-      continue;
+function planOutputPurge(input) {
+  const proven = proveActiveStats(input);
+  return planFromState(input, proven, openRetentionState(input, proven, null, (/* @__PURE__ */ new Date()).toISOString()));
+}
+async function executeOutputPurge(input) {
+  const lease = await acquireOutputLease({
+    ionifyDir: input.ionifyDir,
+    projectRoot: input.projectRoot,
+    outDirAbs: path20.resolve(input.outDirAbs),
+    op: "purge",
+    ...input.leaseWaitMs !== void 0 ? { waitMs: input.leaseWaitMs } : {}
+  });
+  try {
+    const at = (/* @__PURE__ */ new Date()).toISOString();
+    const leased = input.readEvidence ? { ...input, evidence: input.readEvidence() } : input;
+    const proven = proveActiveStats(leased);
+    const state = openRetentionState(leased, proven, lease, at);
+    const plan = planFromState(leased, proven, state);
+    if (input.confirm !== plan.listHash) {
+      throw new PurgeOutputsError(
+        "IONIFY_PURGE_CONFIRM_MISMATCH",
+        "--confirm does not match the current candidate list (it changed, or it was never listed); run the dry run again"
+      );
     }
-    let bytes;
+    const force = plan.candidates.some((c) => c.class === "force");
+    if (force && !input.forceReachable) {
+      throw new PurgeOutputsError(
+        "IONIFY_PURGE_FORCE_REQUIRED",
+        "the list removes reachable files of retained generations, which may break older deployed clients; pass --force-reachable to proceed, or list --safe-only"
+      );
+    }
+    const result = { removed: [], released: [], sidecars: [], left: [], receipt: null };
+    if (!state || !plan.candidates.length && !plan.releaseGenerations.length) return { plan, result };
+    const start = beginRetentionPurge(state.chain, {
+      candidates: plan.candidates.map((c) => ({ rel: c.rel, hash: c.hash, bytes: c.bytes })),
+      releaseGenerations: plan.releaseGenerations,
+      listHash: plan.listHash,
+      force,
+      at
+    });
+    const outcomes = /* @__PURE__ */ new Map();
+    const touched = /* @__PURE__ */ new Set();
+    const publicDirAbs = input.publicDirAbs ? path20.resolve(input.publicDirAbs) : null;
+    const keep = (rel, kept, reason) => {
+      outcomes.set(rel, { kept });
+      result.left.push({ rel, reason });
+    };
+    const removeSidecars = (abs, hash) => {
+      if (hash === "-") return;
+      for (const sidecar of ownedSidecars(abs, hash)) {
+        try {
+          fs19.unlinkSync(sidecar);
+          result.sidecars.push(posixRel(plan.outDir, sidecar));
+        } catch {
+        }
+      }
+    };
+    for (const candidate of plan.candidates) {
+      const abs = path20.join(plan.outDir, ...candidate.rel.split("/"));
+      if (!isSafeOutputRel(candidate.rel) || !isInside(plan.outDir, abs) || isInside(input.ionifyDir, abs) || publicDirAbs && isInside(publicDirAbs, abs)) {
+        keep(candidate.rel, "not-owned", "path guard");
+        continue;
+      }
+      let st;
+      try {
+        st = fs19.lstatSync(abs);
+      } catch (err) {
+        if (err.code !== "ENOENT") {
+          keep(candidate.rel, "failed", "not readable at removal time");
+          continue;
+        }
+        st = null;
+      }
+      if (!st) {
+        removeSidecars(abs, candidate.hash);
+        outcomes.set(candidate.rel, "absent");
+        result.released.push(candidate.rel);
+        continue;
+      }
+      if (!st.isFile() || !candidate.present) {
+        keep(candidate.rel, "changed", candidate.present ? "not a regular file at removal time" : "present again since the dry run");
+        continue;
+      }
+      let bytes;
+      try {
+        bytes = fs19.readFileSync(abs);
+      } catch {
+        keep(candidate.rel, "failed", "not readable at removal time");
+        continue;
+      }
+      if (getCacheKey(bytes) !== candidate.hash) {
+        keep(candidate.rel, "changed", "bytes changed since the dry run");
+        continue;
+      }
+      removeSidecars(abs, candidate.hash);
+      try {
+        fs19.unlinkSync(abs);
+        outcomes.set(candidate.rel, "removed");
+        result.removed.push(candidate.rel);
+        touched.add(path20.dirname(abs));
+      } catch (err) {
+        keep(candidate.rel, "failed", `remove failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const receipt = finishRetentionPurge(state.chain, start, outcomes, (/* @__PURE__ */ new Date()).toISOString());
+    result.receipt = receipt.entry.seq;
+    for (const dir of [...touched].sort((a, b) => b.length - a.length)) {
+      let cursor = dir;
+      while (cursor !== plan.outDir && isInside(plan.outDir, cursor)) {
+        try {
+          fs19.rmdirSync(cursor);
+        } catch {
+          break;
+        }
+        cursor = path20.dirname(cursor);
+      }
+    }
+    return { plan, result };
+  } finally {
+    lease.release();
+  }
+}
+function checkFromState(proven, state, hash) {
+  const { outDirAbs, statsHash, stats } = proven;
+  const current = currentPaths(outDirAbs, stats);
+  const currentGen = generationId(listedOutputs(stats));
+  const sizeOf = (rel) => {
     try {
-      if (!fs18.lstatSync(abs).isFile()) throw new Error("not a file");
-      bytes = fs18.readFileSync(abs);
+      const st = fs19.lstatSync(path20.join(outDirAbs, ...rel.split("/")));
+      return st.isFile() ? st.size : null;
     } catch {
-      result.left.push({ rel: candidate.rel, reason: "absent at removal time" });
-      continue;
+      return null;
     }
-    if (getCacheKey(bytes) !== candidate.hash) {
-      result.left.push({ rel: candidate.rel, reason: "bytes changed since the dry run" });
-      continue;
-    }
-    for (const sidecar of ownedSidecars(abs, candidate.hash)) {
-      try {
-        fs18.unlinkSync(sidecar);
-        result.sidecars.push(path19.relative(plan.outDir, sidecar).split(path19.sep).join("/"));
-      } catch {
+  };
+  const report = {
+    outDir: outDirAbs,
+    statsHash,
+    anchor: state?.chain.tip?.entry ?? "-",
+    entries: state?.history.entries ?? 0,
+    generations: [],
+    missingMarkers: [],
+    uncorroboratedMarkers: state?.history.uncorroborated.slice() ?? [],
+    obligations: { files: 0, recordedBytes: 0, presentFiles: 0, onDiskBytes: 0, missing: [] },
+    recordedTotals: state ? { ...state.chain.totals } : null,
+    computedTotals: { generations: 0, files: 0, bytes: 0, sidecarBytes: 0 },
+    accounting: "unverified",
+    unreconciled: state?.chain.unreconciled ? { ...state.chain.unreconciled } : null,
+    otherEpochs: state ? otherRetentionEpochs(state.chain) : [],
+    notes: state?.chain.notes.slice() ?? []
+  };
+  if (!state) return report;
+  const missingMarkers = /* @__PURE__ */ new Set();
+  for (const [genId, record] of state.records) {
+    if (genId === currentGen) continue;
+    report.computedTotals.generations += 1;
+    const row = {
+      gen: genId,
+      kind: record.kind,
+      unclosable: record.unclosable,
+      supersededAt: state.history.supersededAt.get(genId) ?? "",
+      files: 0,
+      bytes: 0,
+      present: 0,
+      missing: [],
+      changed: []
+    };
+    for (const [rel, proof] of Object.entries(record.files)) {
+      row.files += 1;
+      row.bytes += proof.bytes;
+      if (!state.history.obligations.has(rel) && !state.history.released.has(rel)) missingMarkers.add(rel);
+      const size = sizeOf(rel);
+      if (size === null) {
+        row.missing.push(rel);
+        continue;
+      }
+      row.present += 1;
+      if (size !== proof.bytes) row.changed.push(rel);
+      else if (hash) {
+        try {
+          if (getCacheKey(fs19.readFileSync(path20.join(outDirAbs, ...rel.split("/")))) !== proof.hash) row.changed.push(rel);
+        } catch {
+          row.changed.push(rel);
+        }
       }
     }
-    try {
-      fs18.unlinkSync(abs);
-      result.removed.push(candidate.rel);
-      touched.add(path19.dirname(abs));
-    } catch (err) {
-      result.left.push({ rel: candidate.rel, reason: `remove failed: ${err instanceof Error ? err.message : String(err)}` });
+    report.generations.push(row);
+  }
+  report.missingMarkers = [...missingMarkers].sort(byKey);
+  for (const [rel, marker] of state.history.obligations) {
+    if (current.has(rel)) continue;
+    report.obligations.files += 1;
+    report.obligations.recordedBytes += marker.b;
+    report.computedTotals.files += 1;
+    report.computedTotals.bytes += marker.b;
+    report.computedTotals.sidecarBytes += marker.s;
+    const size = sizeOf(rel);
+    if (size === null) report.obligations.missing.push(rel);
+    else {
+      report.obligations.presentFiles += 1;
+      report.obligations.onDiskBytes += size;
     }
   }
-  for (const dir of [...touched].sort((a, b) => b.length - a.length)) {
-    let cursor = dir;
-    while (cursor !== plan.outDir && isInside(plan.outDir, cursor)) {
-      try {
-        fs18.rmdirSync(cursor);
-      } catch {
-        break;
-      }
-      cursor = path19.dirname(cursor);
-    }
+  report.obligations.missing.sort(byKey);
+  const t = report.recordedTotals;
+  const c = report.computedTotals;
+  const equal = t.generations === c.generations && t.files === c.files && t.bytes === c.bytes && t.sidecarBytes === c.sidecarBytes;
+  report.accounting = equal && !report.missingMarkers.length && !report.uncorroboratedMarkers.length && !report.unreconciled ? "reconciled" : "unreconciled";
+  if (state.chain.pendingPurge) report.notes.push("an interrupted purge awaits its receipt (the next build or purge records it)");
+  return report;
+}
+function checkRetainedOutputs(input) {
+  const proven = proveActiveStats(input);
+  return checkFromState(proven, openRetentionState(input, proven, null, (/* @__PURE__ */ new Date()).toISOString()), !!input.hash);
+}
+async function repairRetainedOutputsIndex(input) {
+  const lease = await acquireOutputLease({
+    ionifyDir: input.ionifyDir,
+    projectRoot: input.projectRoot,
+    outDirAbs: path20.resolve(input.outDirAbs),
+    op: "index-repair",
+    ...input.leaseWaitMs !== void 0 ? { waitMs: input.leaseWaitMs } : {}
+  });
+  try {
+    const at = (/* @__PURE__ */ new Date()).toISOString();
+    const proven = proveActiveStats(input);
+    const state = openRetentionState(input, proven, lease, at);
+    if (!state) return checkFromState(proven, null, !!input.hash);
+    const repaired = repairRetentionIndex(state.chain, {
+      history: state.history,
+      records: state.records,
+      current: currentPaths(proven.outDirAbs, proven.stats),
+      currentGenId: generationId(listedOutputs(proven.stats)),
+      at
+    });
+    const walked = readRetentionHistory(state.chain);
+    if (!walked.ok) throw unproven(walked.reason);
+    const report = checkFromState(proven, { ...state, history: walked.history }, !!input.hash);
+    report.repaired = repaired.repaired;
+    return report;
+  } finally {
+    lease.release();
   }
-  return result;
 }
 
 // src/cli/commands/purge-outputs.ts
+function printCheck(report) {
+  logInfo(`[purge-outputs] --check ${report.outDir} (proven build.stats.json ${report.statsHash.slice(0, 16)}\u2026, ${report.entries} journal entr${report.entries === 1 ? "y" : "ies"})`);
+  for (const note of report.notes) logInfo(`[purge-outputs] ${note}`);
+  for (const g of report.generations) {
+    logInfo(
+      `[purge-outputs] generation ${g.gen}${g.kind === "legacy" ? " (legacy)" : ""}${g.unclosable ? " (retained whole)" : ""} superseded ${g.supersededAt || "?"}: ${g.files} file(s), ${g.bytes} bytes; present ${g.present}, missing ${g.missing.length}, changed ${g.changed.length}`
+    );
+    for (const rel of g.missing) logInfo(`  missing  ${rel}`);
+    for (const rel of g.changed) logInfo(`  changed  ${rel}`);
+  }
+  const o = report.obligations;
+  logInfo(
+    `[purge-outputs] retained obligations (not current): ${o.files} file(s), ${o.recordedBytes} bytes recorded; ${o.presentFiles} on disk, ${o.onDiskBytes} bytes on disk; ${o.missing.length} missing`
+  );
+  const r = report.recordedTotals;
+  const c = report.computedTotals;
+  if (r) {
+    const same = r.generations === c.generations && r.files === c.files && r.bytes === c.bytes && r.sidecarBytes === c.sidecarBytes;
+    logInfo(
+      `[purge-outputs] totals recorded ${r.generations} gen / ${r.files} files / ${r.bytes} bytes / ${r.sidecarBytes} sidecar bytes; recomputed ${c.generations} / ${c.files} / ${c.bytes} / ${c.sidecarBytes}${same ? " (equal)" : " (differ)"}`
+    );
+  }
+  if (report.unreconciled) {
+    logWarn(`[purge-outputs] a build recorded at ${report.unreconciled.at} that the totals may not be exact: ${report.unreconciled.reason}`);
+  }
+  if (report.accounting === "reconciled") {
+    logInfo("[purge-outputs] accounting: reconciled (recorded totals equal the journal-corroborated obligations; every retained file has its marker)");
+  } else if (report.accounting === "unreconciled") {
+    logWarn(
+      "[purge-outputs] accounting: unreconciled \u2014 the recorded totals are not established as exact; nothing is removed on their word. `ionify purge-outputs --check --repair-index` reconciles them"
+    );
+  } else {
+    logInfo("[purge-outputs] accounting: unverified (no proven retention state)");
+  }
+  if (report.missingMarkers.length) {
+    logWarn(`[purge-outputs] ${report.missingMarkers.length} retained file(s) have no membership marker; \`--check --repair-index\` restores them`);
+    for (const rel of report.missingMarkers) logInfo(`  marker   ${rel}`);
+  }
+  if (report.uncorroboratedMarkers.length) {
+    logWarn(`[purge-outputs] ${report.uncorroboratedMarkers.length} membership marker(s) are not corroborated by the journal (ignored by purge)`);
+  }
+  if (report.otherEpochs.length) {
+    logInfo(`[purge-outputs] other retention histories left in place (not purgeable): ${report.otherEpochs.join(", ")}`);
+  }
+  if (report.repaired) logInfo(`[purge-outputs] repaired ${report.repaired.length} membership marker(s) (index-repair entry recorded)`);
+}
 async function runPurgeOutputsCommand(options = {}) {
   const config = await loadIonifyConfig(process.cwd(), options.mode ?? "production");
-  const projectRootOverride = config?.root ? path20.resolve(config.root) : null;
+  const projectRootOverride = config?.root ? path21.resolve(config.root) : null;
   const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), { projectRootOverride });
   const outDirAbs = resolveBuildOutDir({
     cliOutDir: options.outDir,
@@ -14338,41 +14922,66 @@ async function runPurgeOutputsCommand(options = {}) {
     projectRoot: workspace.projectRoot
   }).outDirAbs;
   const publicDirAbs = resolvePublicDir(workspace.projectRoot, config?.publicDir);
-  const record = readProductionReadinessRecord(workspace.ionifyDir);
-  const evidence = record && record.proofs.workspace.workspaceRoot === workspace.workspaceRoot && record.proofs.workspace.projectRoot === workspace.projectRoot ? record.proofs.dist : null;
+  const readEvidence = () => {
+    const record = readProductionReadinessRecord(workspace.ionifyDir);
+    return record && record.proofs.workspace.workspaceRoot === workspace.workspaceRoot && record.proofs.workspace.projectRoot === workspace.projectRoot ? record.proofs.dist : null;
+  };
+  const input = {
+    outDirAbs,
+    ionifyDir: workspace.ionifyDir,
+    projectRoot: workspace.projectRoot,
+    publicDirAbs,
+    evidence: readEvidence(),
+    generations: options.generation,
+    safeOnly: !!options.safeOnly
+  };
+  const fail = (err) => {
+    if (err instanceof PurgeOutputsError) logError(`[purge-outputs] ${err.code}: ${err.message}`);
+    else if (err instanceof OutputBusyError || err instanceof OutputLeaseUnsafeError) logError(`[purge-outputs] ${err.message}`);
+    throw err;
+  };
+  if (options.check || options.repairIndex) {
+    let report;
+    try {
+      report = options.repairIndex ? await repairRetainedOutputsIndex({ ...input, hash: !!options.hash }) : checkRetainedOutputs({ ...input, hash: !!options.hash });
+    } catch (err) {
+      return fail(err);
+    }
+    if (options.json) console.log(JSON.stringify(report, null, 2));
+    else printCheck(report);
+    return { plan: null, executed: false, result: null, check: report };
+  }
   let plan;
   try {
-    plan = planOutputPurge({
-      outDirAbs,
-      ionifyDir: workspace.ionifyDir,
-      publicDirAbs,
-      evidence,
-      generations: options.generation,
-      safeOnly: !!options.safeOnly
-    });
+    plan = planOutputPurge(input);
   } catch (err) {
-    if (err instanceof PurgeOutputsError) logError(`[purge-outputs] ${err.message}`);
-    throw err;
+    return fail(err);
   }
   const safe = plan.candidates.filter((c) => c.class === "safe");
   const force = plan.candidates.filter((c) => c.class === "force");
-  const sum = (list) => list.reduce((n, c) => n + c.bytes, 0);
+  const sum = (list) => list.reduce((n, c) => n + (c.present ? c.bytes : 0), 0);
+  const state = (c) => c.present ? "" : "  (absent: release of a missing obligation)";
   if (options.json) {
     console.log(JSON.stringify({ ...plan, executed: false }, null, 2));
   } else {
-    logInfo(`[purge-outputs] ${plan.outDir} (proven build.stats.json ${plan.statsHash.slice(0, 16)}\u2026)`);
+    logInfo(`[purge-outputs] ${plan.outDir} (proven build.stats.json ${plan.statsHash.slice(0, 16)}\u2026, retention ${plan.anchor.slice(0, 16)})`);
+    for (const note of plan.notes) logInfo(`[purge-outputs] ${note}`);
     for (const g of plan.generations) {
       logInfo(
-        `[purge-outputs] generation ${g.gen}${g.kind === "legacy" ? " (legacy)" : ""}${g.unclosable ? " (retained whole)" : ""} superseded ${g.supersededAt || "?"}${g.selected ? "" : " \u2014 not selected"}`
+        `[purge-outputs] generation ${g.gen}${g.kind === "legacy" ? " (legacy)" : ""}${g.unclosable ? " (retained whole)" : ""} superseded ${g.supersededAt || "?"}, ${g.files} file(s), ${g.bytes} bytes${g.selected ? "" : " \u2014 not selected"}`
       );
     }
-    logInfo(`[purge-outputs] safe: ${safe.length} file(s), ${sum(safe)} bytes \u2014 proven unreachable from the current generation and every retained root`);
-    for (const c of safe) logInfo(`  safe   ${c.rel}  ${c.bytes} bytes  ${c.hash}  sidecars=${c.sidecars.length}`);
     logInfo(
-      `[purge-outputs] force: ${force.length} file(s), ${sum(force)} bytes \u2014 reachable files of retained generations; removing them may break older deployed clients`
+      `[purge-outputs] safe: ${safe.length} file(s), ${sum(safe)} bytes on disk \u2014 unreachable from the current generation and every retained root, or recorded outside every retained generation`
+    );
+    for (const c of safe) logInfo(`  safe   ${c.rel}  ${c.bytes} bytes  ${c.hash}  sidecars=${c.sidecars.length}${state(c)}`);
+    logInfo(
+      `[purge-outputs] force: ${force.length} file(s), ${sum(force)} bytes on disk \u2014 reachable files of retained generations; removing them may break older deployed clients`
     );
     for (const c of force) {
-      logInfo(`  force  ${c.rel}  ${c.bytes} bytes  ${c.hash}  gen=${c.generations.map((g) => g.slice(0, 12)).join(",")}  sidecars=${c.sidecars.length}`);
+      logInfo(
+        `  force  ${c.rel}  ${c.bytes} bytes  ${c.hash}  gen=${c.generations.map((g) => g.slice(0, 12)).join(",")}  sidecars=${c.sidecars.length}${state(c)}`
+      );
     }
     for (const s of plan.skipped) logInfo(`  skip   ${s.rel}  (${s.reason})`);
     logInfo(`[purge-outputs] candidate list hash: ${plan.listHash}`);
@@ -14385,23 +14994,20 @@ async function runPurgeOutputsCommand(options = {}) {
     }
     return { plan, executed: false, result: null };
   }
-  let result;
+  let executed;
   try {
-    result = executeOutputPurge(plan, {
-      confirm: options.confirm,
-      forceReachable: !!options.forceReachable,
-      ionifyDir: workspace.ionifyDir,
-      publicDirAbs
-    });
+    executed = await executeOutputPurge({ ...input, readEvidence, confirm: options.confirm, forceReachable: !!options.forceReachable });
   } catch (err) {
-    if (err instanceof PurgeOutputsError) logError(`[purge-outputs] ${err.message}`);
-    throw err;
+    return fail(err);
   }
-  logInfo(`[purge-outputs] Removed ${result.removed.length} file(s) and ${result.sidecars.length} sidecar(s). .ionify and build.stats.json were not modified.`);
+  const result = executed.result;
+  logInfo(
+    `[purge-outputs] Removed ${result.removed.length} file(s) and ${result.sidecars.length} sidecar(s); released ${result.released.length} missing obligation(s)` + (result.receipt !== null ? `; receipt recorded (journal entry ${result.receipt})` : "") + ". build.stats.json and the readiness record were not modified."
+  );
   if (result.left.length) {
     logWarn(`[purge-outputs] Left ${result.left.length} file(s): ${result.left.map((l) => `${l.rel} (${l.reason})`).join(", ")}`);
   }
-  return { plan, executed: true, result };
+  return { plan: executed.plan, executed: true, result };
 }
 
 // src/cli/main.ts
@@ -14411,7 +15017,7 @@ if (!process.env.NODE_COMPILE_CACHE) {
 }
 function resolveCliVersion() {
   try {
-    const here = dirname(fileURLToPath2(import.meta.url));
+    const here = dirname(fileURLToPath3(import.meta.url));
     const pkg = JSON.parse(readFileSync(join(here, "..", "..", "package.json"), "utf8"));
     return typeof pkg?.version === "string" && pkg.version.length > 0 ? pkg.version : "0.0.0";
   } catch {
@@ -14524,7 +15130,7 @@ program.command("push").description("Push build artifacts to Ionify Cloud (Tier-
 program.command("optimize-all").description("Fully optimize every dependency without starting dev or pushing").option("--env <env>", "Env to optimize (development|production); default: NODE_ENV or development").action(async (options) => {
   try {
     const env = options.env ? validateEnvFlag("optimize-all", options.env) : void 0;
-    const { runOptimizeAllCommand } = await import("../optimize-all-DT767AZC.js");
+    const { runOptimizeAllCommand } = await import("../optimize-all-5IW7EFVB.js");
     await runOptimizeAllCommand({ env });
   } catch (err) {
     logError("optimize-all failed", err);
@@ -14587,7 +15193,7 @@ program.command("whoami").description("Show current Ionify Cloud identity").acti
     process.exit(1);
   }
 });
-program.command("purge-outputs").description("List (dry run) or remove retained earlier published outputs in the build output directory; never touches .ionify").option("-o, --out-dir <dir>", "Output directory (default: config build.outDir, then config outDir, then dist)").option("-m, --mode <mode>", "Config mode used to resolve root/publicDir", "production").option("-g, --generation <id>", "Purge only this retained generation (id prefix; repeatable)", (value, prev = []) => [...prev, value]).option("--safe-only", "List only files proven unreachable from every current and retained root").option("--confirm <hash>", "Remove exactly the candidate list whose hash the dry run printed").option("--force-reachable", "Also remove reachable files of retained generations (may break older deployed clients)").option("--json", "Print the candidate list as JSON").action(async (options) => {
+program.command("purge-outputs").description("List (dry run) or remove retained earlier published outputs in the build output directory; never touches .ionify").option("-o, --out-dir <dir>", "Output directory (default: config build.outDir, then config outDir, then dist)").option("-m, --mode <mode>", "Config mode used to resolve root/publicDir", "production").option("-g, --generation <id>", "Purge only this retained generation (id prefix; repeatable)", (value, prev = []) => [...prev, value]).option("--safe-only", "List only files proven unreachable from every current and retained root").option("--confirm <hash>", "Remove exactly the candidate list whose hash the dry run printed").option("--force-reachable", "Also remove reachable files of retained generations (may break older deployed clients)").option("--check", "Report every retained generation's present, missing and changed files and the on-disk bytes (writes nothing)").option("--hash", "With --check: also compare the content hash of each present retained file").option("--repair-index", "With --check: re-create missing membership markers from the generation records").option("--json", "Print the candidate list (or the check report) as JSON").action(async (options) => {
   try {
     await runPurgeOutputsCommand({
       outDir: options.outDir,
@@ -14596,15 +15202,18 @@ program.command("purge-outputs").description("List (dry run) or remove retained 
       safeOnly: !!options.safeOnly,
       confirm: options.confirm,
       forceReachable: !!options.forceReachable,
+      check: !!options.check,
+      hash: !!options.hash,
+      repairIndex: !!options.repairIndex,
       json: !!options.json
     });
   } catch {
     process.exit(1);
   }
 });
-program.command("migrate").description("Convert a Vite project to Ionify (config + scripts), with backups + a report").option("-f, --force", "Overwrite an existing ionify.config.ts (a .bak is kept)").option("-C, --cwd <dir>", "Project directory to migrate (defaults to current directory)").action(async (options) => {
+program.command("migrate").description("Convert a Vite project to Ionify (config + scripts), with backups + a report").option("-f, --force", "Overwrite an existing ionify.config.ts (a .bak is kept)").option("-C, --cwd <dir>", "Project directory to migrate (defaults to current directory)").option("--upgrade", "Depend on the latest Ionify release instead of this CLI's own release").action(async (options) => {
   try {
-    await runMigrateCommand({ cwd: options.cwd, force: !!options.force });
+    await runMigrateCommand({ cwd: options.cwd, force: !!options.force, upgrade: !!options.upgrade });
   } catch (err) {
     logError("Migration failed", err);
     process.exit(1);

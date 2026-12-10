@@ -11,7 +11,10 @@ const postcssModules = require("postcss-modules");
 const CssModuleFileLoader = require("postcss-modules/build/css-loader-core/loader").default;
 
 let cachedPostcssConfig = null;
-let postcssConfigFailed = false;
+/** The loader's reason a declared config could not be loaded (F-b40-css); this worker refuses with it. */
+let postcssConfigFailure = null;
+// Same code as POSTCSS_CONFIG_UNLOADABLE in css-compiler-requirement.ts, which turns it into the refusal text.
+const POSTCSS_CONFIG_UNLOADABLE = "IONIFY_POSTCSS_CONFIG_UNLOADABLE";
 
 /** Cache pipelineHash per (rootDir + isModule) key — stable for the worker's lifetime. */
 const pipelineHashCache = new Map();
@@ -28,9 +31,26 @@ function getSwcTransform() {
   return swcTransform;
 }
 
-async function loadPostcssConfig(rootDir) {
+function postcssConfigFailureText(err) {
+  const text = err instanceof Error ? err.message : String(err);
+  return (
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && line !== "Require stack:" && !line.startsWith("- "))
+      .slice(0, 2)
+      .join(" ") || "unknown failure"
+  );
+}
+
+/**
+ * `declaredConfig` is the config discovery selected on the main thread (null: none is declared).
+ * A declared config that does not load is refused, never run as an empty chain; with none declared,
+ * the loader finds none and CSS passes through the empty chain.
+ */
+async function loadPostcssConfig(rootDir, declaredConfig) {
   if (cachedPostcssConfig) return cachedPostcssConfig;
-  if (postcssConfigFailed) return { plugins: [], options: {} };
+  if (postcssConfigFailure !== null) throw new Error(`${POSTCSS_CONFIG_UNLOADABLE}: ${postcssConfigFailure}`);
   try {
     const result = await postcssLoadConfig({}, rootDir);
     const plugins = result?.plugins;
@@ -41,8 +61,12 @@ async function loadPostcssConfig(rootDir) {
       options: options ?? {},
       configFile,
     };
-  } catch {
-    postcssConfigFailed = true;
+  } catch (err) {
+    if (declaredConfig !== null) {
+      // A job that does not say (undefined) is treated as declaring one: fail closed.
+      postcssConfigFailure = postcssConfigFailureText(err);
+      throw new Error(`${POSTCSS_CONFIG_UNLOADABLE}: ${postcssConfigFailure}`);
+    }
     cachedPostcssConfig = { plugins: [], options: {}, configFile: null };
   }
   return cachedPostcssConfig;
@@ -1399,7 +1423,7 @@ async function runCssTransform(job) {
   const pluginTimingMap = new Map();
   const rootDir = job.rootDir || process.env.IONIFY_PROJECT_ROOT || process.cwd();
   const configStart = nowMs();
-  const { plugins, options, configFile } = await loadPostcssConfig(rootDir);
+  const { plugins, options, configFile } = await loadPostcssConfig(rootDir, job.postcssConfigSelected);
   postcssConfigLoadMs += nowMs() - configStart;
   const isModule = typeof job.cssModules === "boolean"
     ? job.cssModules
@@ -1574,6 +1598,8 @@ async function runCssTransform(job) {
     deps,
     urlDeps,
     pipelineHash,
+    // R3: the PostCSS config file the chain was loaded from (null: the empty chain, no config declared).
+    postcssConfigFile: configFile || null,
     tailwindGraphContent: tailwindGraphContent.profile,
     dirDeps,
     cssProfile: {
@@ -1677,6 +1703,7 @@ parentPort.on("message", async (job) => {
       deps: result.deps,
       urlDeps: result.urlDeps,
       pipelineHash: result.pipelineHash,
+      postcssConfigFile: result.postcssConfigFile,
       tailwindGraphContent: result.tailwindGraphContent,
       // D9: directory dependencies {dir, glob} for the CSS dep proof's membership entries.
       dirDeps: result.dirDeps,

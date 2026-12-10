@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {
   getCacheKey
-} from "./chunk-DB7Q6ZUM.js";
+} from "./chunk-3PO4MCWG.js";
 
 // src/core/utils/css-ext.ts
 var CSS_LIKE_EXTENSIONS = [".css", ".scss", ".sass", ".less", ".styl"];
@@ -87,6 +87,91 @@ function resolveWorkspaceRoot(defaultRoot) {
 function isWsModuleId(value) {
   return typeof value === "string" && value.startsWith(WS_MODULE_PREFIX);
 }
+var linkRouteScans = /* @__PURE__ */ new Map();
+function dirStamp(dir) {
+  try {
+    return fs.statSync(dir).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+function scanLinkRoutes(nodeModules, wsRoot) {
+  const stamps = [[nodeModules, dirStamp(nodeModules)]];
+  const routes = [];
+  const consider = (route) => {
+    try {
+      if (!fs.lstatSync(route).isSymbolicLink()) return;
+      const target = realpathOrResolve(route);
+      if (target === wsRoot || target.startsWith(wsRoot + path.sep)) return;
+      if (!fs.statSync(target).isDirectory()) return;
+      routes.push([target, route]);
+    } catch {
+    }
+  };
+  let names = [];
+  try {
+    names = fs.readdirSync(nodeModules).sort();
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    if (name.startsWith(".")) continue;
+    const entry = path.join(nodeModules, name);
+    if (name.startsWith("@")) {
+      stamps.push([entry, dirStamp(entry)]);
+      let scoped = [];
+      try {
+        scoped = fs.readdirSync(entry).sort();
+      } catch {
+        scoped = [];
+      }
+      for (const child of scoped) consider(path.join(entry, child));
+      continue;
+    }
+    consider(entry);
+  }
+  return { stamps, routes };
+}
+function linkRouteScan(nodeModules, wsRoot) {
+  const hit = linkRouteScans.get(nodeModules);
+  if (hit && hit.stamps.every(([dir, stamp]) => dirStamp(dir) === stamp)) return hit;
+  const scan = scanLinkRoutes(nodeModules, wsRoot);
+  linkRouteScans.set(nodeModules, scan);
+  return scan;
+}
+function linkRouteSearchDirs(wsRoot) {
+  const dirs = [];
+  const raw = process.env.IONIFY_PROJECT_ROOT;
+  if (raw && path.isAbsolute(raw)) {
+    let dir = realpathOrResolve(raw);
+    while (dir === wsRoot || dir.startsWith(wsRoot + path.sep)) {
+      dirs.push(dir);
+      if (dir === wsRoot) break;
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  if (!dirs.includes(wsRoot)) dirs.push(wsRoot);
+  return dirs;
+}
+function admittedLinkRoute(wsRoot, realFile) {
+  for (const dir of linkRouteSearchDirs(wsRoot)) {
+    const nodeModules = path.join(dir, "node_modules");
+    const scan = linkRouteScan(nodeModules, wsRoot);
+    let best = null;
+    for (const pair of scan.routes) {
+      const target = pair[0];
+      if (realFile !== target && !realFile.startsWith(target + path.sep)) continue;
+      if (!best || target.length > best[0].length) best = pair;
+    }
+    if (best) {
+      const candidate = path.join(best[1], path.relative(best[0], realFile));
+      if (realpathOrResolve(candidate) === realFile) return candidate;
+    }
+  }
+  return null;
+}
 function toWsModuleId(absPath, workspaceRoot) {
   if (!absPath || typeof absPath !== "string") return null;
   if (!path.isAbsolute(absPath)) return null;
@@ -94,10 +179,13 @@ function toWsModuleId(absPath, workspaceRoot) {
   const normalizedWs = workspaceRootRealpath(wsRoot);
   const exists = fs.existsSync(absPath);
   const normalizedFile = exists ? realpathOrResolve(absPath) : path.resolve(absPath);
+  let identityFile = normalizedFile;
   if (normalizedFile !== normalizedWs && !normalizedFile.startsWith(normalizedWs + path.sep)) {
-    return null;
+    const route = exists ? admittedLinkRoute(normalizedWs, normalizedFile) : null;
+    if (!route) return null;
+    identityFile = route;
   }
-  const rel = path.relative(normalizedWs, normalizedFile);
+  const rel = path.relative(normalizedWs, identityFile);
   const relPosix = toPosixPath(rel);
   if (!isSafeRelPath(relPosix)) return null;
   return WS_MODULE_PREFIX + relPosix;
@@ -202,7 +290,7 @@ function isSourceFreshnessScoped(filePath, kind) {
 }
 
 // src/core/loaders/css-demand-tailwind.ts
-import crypto2 from "crypto";
+import crypto3 from "crypto";
 import fs7 from "fs";
 import path8 from "path";
 import { createRequire as createRequire4 } from "module";
@@ -331,6 +419,7 @@ function normalizeConfigSource(file, source) {
 }
 
 // src/core/css-cas-proof.ts
+import crypto from "crypto";
 import fs5 from "fs";
 import os from "os";
 import path6 from "path";
@@ -827,6 +916,55 @@ function cssConfigEffectIdentity(effect, tailwindCompiled) {
 function cssMetaTailwindCompiled(tailwindGraphContent) {
   return tailwindGraphContent?.tailwindCompiled === true || tailwindGraphContent?.enabled === true;
 }
+function postcssConfigRecordId(rootDir, configFile) {
+  if (typeof configFile !== "string" || configFile.length === 0) return null;
+  const abs = path6.resolve(configFile);
+  const rel = path6.relative(rootDir, abs).replace(/\\+/g, "/");
+  return rel && !rel.startsWith("../") ? rel : path6.basename(abs);
+}
+function preprocessedStylesheet(filePath) {
+  const ext = path6.extname(filePath.split("?")[0].split("#")[0]).toLowerCase();
+  return ext === ".scss" || ext === ".sass" || ext === ".less" || ext === ".styl" || ext === ".stylus";
+}
+var unloadedChainPipelineHashCache = /* @__PURE__ */ new Map();
+function unloadedChainPipelineHashes(modulesOptions) {
+  const options = modulesOptions;
+  const moduleNormalizations = [null];
+  if (options) {
+    const localsConvention = typeof options.localsConvention === "string" ? options.localsConvention : null;
+    const scoped = options.generateScopedName;
+    const scopedForms = typeof scoped === "string" ? [scoped] : typeof scoped === "function" ? [{ callableSource: Function.prototype.toString.call(scoped) }, "function"] : [null];
+    for (const generateScopedName of scopedForms) moduleNormalizations.push({ localsConvention, generateScopedName });
+  }
+  const cacheKey = JSON.stringify(moduleNormalizations);
+  const cached = unloadedChainPipelineHashCache.get(cacheKey);
+  if (cached) return cached;
+  const hashes = /* @__PURE__ */ new Set();
+  for (const modules of [0, 1]) {
+    for (const normalized of modules ? moduleNormalizations : [null]) {
+      const payload = JSON.stringify({
+        schema: "ionify:css-pipeline:v1",
+        configFile: null,
+        configFileHash: null,
+        pluginNames: [],
+        options: { map: null },
+        modules,
+        modulesOptions: normalized
+      });
+      hashes.add(getCacheKey(payload));
+      hashes.add(crypto.createHash("sha256").update(payload).digest("hex"));
+    }
+  }
+  unloadedChainPipelineHashCache.set(cacheKey, hashes);
+  return hashes;
+}
+function cssMetaConcealsUnloadedPostcssConfig(meta, filePath, modulesOptions, declaredConfig) {
+  if (typeof meta.postcssConfig === "string") return false;
+  if (declaredConfig() === null) return false;
+  if (meta.postcssConfig === null) return true;
+  if (preprocessedStylesheet(filePath)) return true;
+  return typeof meta.pipelineHash === "string" && unloadedChainPipelineHashes(modulesOptions).has(meta.pipelineHash);
+}
 function cssArtifactProofDeps(depsAbs, configInputs) {
   const owned = new Set(configInputs.map((file) => path6.resolve(file)));
   return Array.from(new Set(depsAbs.map((dep) => path6.resolve(dep)))).filter((dep) => !owned.has(dep));
@@ -887,7 +1025,7 @@ function cssDepProofIsCurrent(depsProof) {
 }
 
 // src/core/loaders/tailwind3-capability.ts
-import crypto from "crypto";
+import crypto2 from "crypto";
 import fs6 from "fs";
 import { createRequire as createRequire3 } from "module";
 import path7 from "path";
@@ -910,7 +1048,7 @@ var TAILWIND3_ADMITTED_FINGERPRINTS = {
 var FAST_GLOB_ADMITTED_FINGERPRINTS = {
   "05bf523a1f2a57d8a9500889740049fcdb37694cbde3a2ff11f76854e8b8c8cd": ["3.3.3"]
 };
-var sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+var sha256 = (data) => crypto2.createHash("sha256").update(data).digest("hex");
 var RELATIVE_REQUIRE = /require\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
 function resolveRelative(fromFile, specifier) {
   const base = path7.resolve(path7.dirname(fromFile), specifier);
@@ -1485,7 +1623,7 @@ function createOracle(rootDir, stateDir) {
   };
   const fileDigest = (file) => {
     try {
-      return crypto2.createHash("sha256").update(fs7.readFileSync(file)).digest("hex");
+      return crypto3.createHash("sha256").update(fs7.readFileSync(file)).digest("hex");
     } catch {
       return "missing";
     }
@@ -3156,15 +3294,19 @@ export {
   classifyTailwindPostcssPlugins,
   resolveBuildOutDir,
   assertOutDirIsolated,
+  TAILWIND4_POSTCSS_PLUGIN,
   pathAtOrInside,
   publishBuildOutDirForCss,
   unrecordedStateDirs,
+  tailwind4Compiler,
   applyTailwind4SourcePolicy,
   walkCssDirDependency,
   postcssConfigDiscovery,
   cssConfigEffect,
   cssConfigEffectIdentity,
   cssMetaTailwindCompiled,
+  postcssConfigRecordId,
+  cssMetaConcealsUnloadedPostcssConfig,
   cssArtifactProofDeps,
   cssArtifactRecipeHash,
   computeDepsContentStampHash,

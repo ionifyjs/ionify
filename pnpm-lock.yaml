@@ -74,29 +74,29 @@ importers:
         version: 4.0.6(@types/node@22.18.12)(jiti@1.21.7)(less@4.6.4)(sass@1.101.0)(tsx@4.20.6)(yaml@2.8.1)
     optionalDependencies:
       '@ionify/ionify-darwin-arm64':
-        specifier: 0.1.39
-        version: 0.1.39
+        specifier: 0.1.40
+        version: 0.1.40
       '@ionify/ionify-darwin-x64':
-        specifier: 0.1.39
-        version: 0.1.39
+        specifier: 0.1.40
+        version: 0.1.40
       '@ionify/ionify-linux-arm64-gnu':
-        specifier: 0.1.39
-        version: 0.1.39
+        specifier: 0.1.40
+        version: 0.1.40
       '@ionify/ionify-linux-arm64-musl':
-        specifier: 0.1.39
-        version: 0.1.39
+        specifier: 0.1.40
+        version: 0.1.40
       '@ionify/ionify-linux-x64-gnu':
-        specifier: 0.1.39
-        version: 0.1.39
+        specifier: 0.1.40
+        version: 0.1.40
       '@ionify/ionify-linux-x64-musl':
-        specifier: 0.1.39
-        version: 0.1.39
+        specifier: 0.1.40
+        version: 0.1.40
       '@ionify/ionify-win32-arm64-msvc':
-        specifier: 0.1.39
-        version: 0.1.39
+        specifier: 0.1.40
+        version: 0.1.40
       '@ionify/ionify-win32-x64-msvc':
-        specifier: 0.1.39
-        version: 0.1.39
+        specifier: 0.1.40
+        version: 0.1.40
 
 packages:
 
@@ -310,53 +310,53 @@ packages:
     resolution: {integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==}
     engines: {node: '>=18.18'}
 
-  '@ionify/ionify-darwin-arm64@0.1.39':
+  '@ionify/ionify-darwin-arm64@0.1.40':
     resolution: {}
     engines: {node: '>=18.0.0'}
     cpu: [arm64]
     os: [darwin]
 
-  '@ionify/ionify-darwin-x64@0.1.39':
+  '@ionify/ionify-darwin-x64@0.1.40':
     resolution: {}
     engines: {node: '>=18.0.0'}
     cpu: [x64]
     os: [darwin]
 
-  '@ionify/ionify-linux-arm64-gnu@0.1.39':
+  '@ionify/ionify-linux-arm64-gnu@0.1.40':
     resolution: {}
     engines: {node: '>=18.0.0'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@ionify/ionify-linux-arm64-musl@0.1.39':
+  '@ionify/ionify-linux-arm64-musl@0.1.40':
     resolution: {}
     engines: {node: '>=18.0.0'}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@ionify/ionify-linux-x64-gnu@0.1.39':
+  '@ionify/ionify-linux-x64-gnu@0.1.40':
     resolution: {}
     engines: {node: '>=18.0.0'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@ionify/ionify-linux-x64-musl@0.1.39':
+  '@ionify/ionify-linux-x64-musl@0.1.40':
     resolution: {}
     engines: {node: '>=18.0.0'}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@ionify/ionify-win32-arm64-msvc@0.1.39':
+  '@ionify/ionify-win32-arm64-msvc@0.1.40':
     resolution: {}
     engines: {node: '>=18.0.0'}
     cpu: [arm64]
     os: [win32]
 
-  '@ionify/ionify-win32-x64-msvc@0.1.39':
+  '@ionify/ionify-win32-x64-msvc@0.1.40':
     resolution: {}
     engines: {node: '>=18.0.0'}
     cpu: [x64]
@@ -1936,28 +1936,28 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
-  '@ionify/ionify-darwin-arm64@0.1.39':
+  '@ionify/ionify-darwin-arm64@0.1.40':
     optional: true
 
-  '@ionify/ionify-darwin-x64@0.1.39':
+  '@ionify/ionify-darwin-x64@0.1.40':
     optional: true
 
-  '@ionify/ionify-linux-arm64-gnu@0.1.39':
+  '@ionify/ionify-linux-arm64-gnu@0.1.40':
     optional: true
 
-  '@ionify/ionify-linux-arm64-musl@0.1.39':
+  '@ionify/ionify-linux-arm64-musl@0.1.40':
     optional: true
 
-  '@ionify/ionify-linux-x64-gnu@0.1.39':
+  '@ionify/ionify-linux-x64-gnu@0.1.40':
     optional: true
 
-  '@ionify/ionify-linux-x64-musl@0.1.39':
+  '@ionify/ionify-linux-x64-musl@0.1.40':
     optional: true
 
-  '@ionify/ionify-win32-arm64-msvc@0.1.39':
+  '@ionify/ionify-win32-arm64-msvc@0.1.40':
     optional: true
 
-  '@ionify/ionify-win32-x64-msvc@0.1.39':
+  '@ionify/ionify-win32-x64-msvc@0.1.40':
     optional: true
 
   '@isaacs/cliui@8.0.2':
