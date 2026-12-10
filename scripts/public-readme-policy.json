@@ -1,21 +1,38 @@
 {
   "kind": "ionify.public-git-readme-projection",
-  "baseCommit": "9196d20c3e940e626103f98b16b72a982eb569e2",
-  "baseSha256": "efa94058ad33cecfe2fbff8f636452ef11d4d35d7565ee69e00fafa9cd84349e",
-  "repositorySha256": "7fb6a886742419e23158ae308a3d50b73d7e541e1085bec1b935ee56a313332f",
+  "baseCommit": "a861ed6030b6d26f4baf4ecd0816049873795c3d",
+  "baseSha256": "7fb6a886742419e23158ae308a3d50b73d7e541e1085bec1b935ee56a313332f",
+  "repositorySha256": "69b520d65b01b40282b45c42dd4dc7b99c5c8f9bfa1bb4f76d3d1f417ae9000a",
   "frozenPackageSha256": "05e0b15b2967a0dc0d22107a72e97f0898f7792e1a714e555ba7f00a6c1b5756",
-  "change": "The current-version token in Before you start changes from 0.1.38 to 0.1.39, and the reviewed What’s new in 0.1.39 summary is inserted before section 01. All other owner README bytes are preserved. Immutable npm README and publication policy remain unchanged.",
-  "baseReadmeGitBlob": "cd6656a09a889904ba1d6c415a5bf73f941e0f5b",
-  "repositoryReadmeGitBlob": "fceb9b86a3cf294877bf88aacfb0b24e7dbc4fd5",
+  "change": "The current-version token in Before you start changes from 0.1.39 to 0.1.40, and the Owner-approved 0.1.40 edits (Ruling 31) are applied: the What’s new in 0.1.40 summary replaces the 0.1.39 summary, the historical benchmark is labelled as not re-measured for 0.1.40, a Use Tailwind CSS section is added, and the migrate command is described. All other owner README bytes are preserved. Immutable npm README and publication policy remain unchanged.",
+  "baseReadmeGitBlob": "fceb9b86a3cf294877bf88aacfb0b24e7dbc4fd5",
+  "repositoryReadmeGitBlob": "1f095ca88a66f0f5ff1d934e87be138ba7fc7259",
   "versionCorrection": {
-    "from": "0.1.38",
-    "to": "0.1.39",
-    "before": "**Before you start:** this repository’s `0.1.38` package declares",
-    "after": "**Before you start:** this repository’s `0.1.39` package declares"
+    "from": "0.1.39",
+    "to": "0.1.40",
+    "before": "**Before you start:** this repository’s `0.1.39` package declares",
+    "after": "**Before you start:** this repository’s `0.1.40` package declares"
   },
-  "insertion": {
-    "beforeAnchor": "## 01 / The next build\n",
-    "sha256": "16f2cd5ba05f0549112ad2b47cb924656b54016a7751d0156cabd806464920bc",
-    "text": "## What’s new in 0.1.39\n\n0.1.39 improves what happens after the first build.\n\n- **Incremental correctness:** on the edit sequences we test, a build after a JS, CSS or asset edit produces the same files as a fresh build.\n- **Multi-file edits:** builds after 10-, 20- and 100-file edits do less work than in 0.1.38.\n- **CSS and Tailwind:** on the tested Tailwind versions (3.4.18, 3.4.19 and 4.3.1), qualifying edits no longer trigger a full content rescan, and CSS is recompiled only when the edit requires it.\n- **Dependency publication:** published dependency outputs are named by content and are not modified in place.\n- **Production Artifact Publishing:** a publish never overwrites a stored dependency output.\n- **Dev server and hot updates:** component edits apply without waiting for the Tailwind stylesheet.\n\nSome defaults and outputs change on upgrade, and some builds are slower than in 0.1.38. Read the [0.1.39 release notes](docs/releases/0.1.39.md) before upgrading.\n\n"
-  }
+  "edits": [
+    {
+      "before": "## What’s new in 0.1.39\n\n0.1.39 improves what happens after the first build.\n\n- **Incremental correctness:** on the edit sequences we test, a build after a JS, CSS or asset edit produces the same files as a fresh build.\n- **Multi-file edits:** builds after 10-, 20- and 100-file edits do less work than in 0.1.38.\n- **CSS and Tailwind:** on the tested Tailwind versions (3.4.18, 3.4.19 and 4.3.1), qualifying edits no longer trigger a full content rescan, and CSS is recompiled only when the edit requires it.\n- **Dependency publication:** published dependency outputs are named by content and are not modified in place.\n- **Production Artifact Publishing:** a publish never overwrites a stored dependency output.\n- **Dev server and hot updates:** component edits apply without waiting for the Tailwind stylesheet.\n\nSome defaults and outputs change on upgrade, and some builds are slower than in 0.1.38. Read the [0.1.39 release notes](docs/releases/0.1.39.md) before upgrading.\n\n",
+      "after": "## What’s new in 0.1.40\n\n**Stronger correctness. Sustainable incremental builds.**\n\n- **Configuration correctness:** `base` is applied to the emitted output, `define` reaches dependency code, Node globals in dependencies are provided or refused by name, and aliases and tsconfig `paths` resolve the same way in dev and in builds.\n- **Sustainable incremental builds:** files kept from earlier builds are no longer re-examined as new work on every build, and a `define` change rebuilds only the dependency outputs that read it.\n- **Output lifecycle safety:** one build at a time writes an output directory, `ionify purge-outputs --check` reports kept files against the disk, and compression touches only files Ionify wrote.\n- **Developer experience:** `create-ionify` 0.1.2 and `ionify migrate` depend on `@ionify/ionify` at a pinned version, dev reloads the page when dependencies move, and errors name the file, the setting and the fix.\n- **Tailwind CSS:** a Tailwind stylesheet must be compiled by a declared PostCSS plugin. See [Use Tailwind CSS](#use-tailwind-css).\n\nAll 100 release CI jobs passed across the eight native platform targets. Some outputs change on upgrade: a project with tsconfig `paths` rebuilds fully once, and a project that sets `base` gets different emitted bytes. Read the [0.1.40 release notes](docs/releases/0.1.40.md) before upgrading.\n\n",
+      "sha256": "139fea4598dcdc6dd1ed7f6d4a7237bc5387018a30c86f719f81f683c6e34b1c"
+    },
+    {
+      "before": "Treat these as a reason to try your own workflow, not a universal speed guarantee.\n",
+      "after": "Treat these as a reason to try your own workflow, not a universal speed guarantee. The figures were reported with an earlier Ionify release and were not re-measured for 0.1.40.\n",
+      "sha256": "90b16b1d0df006563c8cc503149798872479683d61a074a3e27ddfe429e7a0a4"
+    },
+    {
+      "before": "Sass and Less require their corresponding compiler packages. Tailwind CSS and PostCSS use their normal project packages and configuration. Validate your app’s specific integrations before switching its build command.\n",
+      "after": "Sass and Less require their corresponding compiler packages. PostCSS uses your project’s own configuration; Tailwind CSS is compiled by its PostCSS plugin, as described below. Validate your app’s specific integrations before switching its build command.\n\n### Use Tailwind CSS\n\nIonify compiles Tailwind through the PostCSS plugin your project declares and installs:\n\n| Tailwind | Declare in your PostCSS config | Incremental builds tested on |\n| :--- | :--- | :--- |\n| 3.4 | `tailwindcss` | 3.4.18, 3.4.19 |\n| 4 | `@tailwindcss/postcss` | 4.3.1 |\n\nTailwind 4, as `create-ionify --tailwind 4` generates it:\n\n```js\n// postcss.config.mjs\nexport default {\n  plugins: {\n    \"@tailwindcss/postcss\": {},\n  },\n};\n```\n\nTailwind 3.4, as the dashboard template generates it:\n\n```js\n// postcss.config.cjs\nmodule.exports = {\n  plugins: {\n    tailwindcss: {},\n    autoprefixer: {},\n  },\n};\n```\n\n- **Missing compiler:** if a stylesheet still contains `@tailwind …` or `@import \"tailwindcss\"` after your PostCSS plugins have run, the build and dev fail with `IONIFY_CSS_COMPILER_REQUIRED`. The message names the stylesheet, the PostCSS config, the installed compiler and the fix. A declared PostCSS config that fails to load also fails by name.\n- **No automatic compiler:** Ionify installs no Tailwind compiler and does not run the `@tailwindcss/vite` plugin.\n- **Incremental CSS:** stored CSS is reused only when its recorded inputs still match. On Tailwind 3.4.18 and 3.4.19, an edit that leaves the set of used classes unchanged skips the content rescan and the CSS compilation. On 4.3.1, the compiler still runs once per build.\n- **Scope:** only these three versions are tested incrementally. The results are not a performance guarantee for other versions or for your project.\n\n",
+      "sha256": "2c44aace8ff7751352464460be4269bb6134ced4f60b30390d8c3f37549c4dbf"
+    },
+    {
+      "before": "```bash\npnpm add -D @ionify/ionify\n```\n",
+      "after": "```bash\npnpm add -D @ionify/ionify\n```\n\nComing from Vite? `pnpm exec ionify migrate` writes `ionify.config.ts` and the scripts, keeps backups and prints a report. It pins `@ionify/ionify` to the running CLI’s version; `--upgrade` writes the latest release instead.\n",
+      "sha256": "a1ad43a2ae00e7db5e70b8a89afcc7c28aa268680e4370c516dfe837ef360785"
+    }
+  ]
 }

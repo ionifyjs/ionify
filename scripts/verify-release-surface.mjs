@@ -53,8 +53,8 @@ const git = args => {
 const baselineReadme = git(['show', `${readmePolicy.baseCommit}:README.md`]);
 const readme = fs.readFileSync(path.join(root, 'README.md'));
 // Fetch origin/main before merge. Accept only the pinned owner baseline or its
-// one-token successor; any unrelated owner edit fails closed.
-assertPublicReadmeProjection(baselineReadme, readme, readmePolicy, git(['show', 'origin/main:README.md']));
+// reviewed successor; any unrelated owner edit fails closed.
+assertPublicReadmeProjection(baselineReadme, readme, readmePolicy, git(['show', 'origin/main:README.md']), pkg.version);
 // Package README remains pinned in hybrid-release-files.json. This source check
 // never authorizes repacking or claiming equivalence for the Git README variant.
 for (const script of ["publish-all.mjs", "real-registry-smoke.mjs", "release-local-registry.mjs"]) {

@@ -30,18 +30,17 @@ The first build establishes that knowledge. Later builds verify what still holds
 
 ---
 
-## What’s new in 0.1.39
+## What’s new in 0.1.40
 
-0.1.39 improves what happens after the first build.
+**Stronger correctness. Sustainable incremental builds.**
 
-- **Incremental correctness:** on the edit sequences we test, a build after a JS, CSS or asset edit produces the same files as a fresh build.
-- **Multi-file edits:** builds after 10-, 20- and 100-file edits do less work than in 0.1.38.
-- **CSS and Tailwind:** on the tested Tailwind versions (3.4.18, 3.4.19 and 4.3.1), qualifying edits no longer trigger a full content rescan, and CSS is recompiled only when the edit requires it.
-- **Dependency publication:** published dependency outputs are named by content and are not modified in place.
-- **Production Artifact Publishing:** a publish never overwrites a stored dependency output.
-- **Dev server and hot updates:** component edits apply without waiting for the Tailwind stylesheet.
+- **Configuration correctness:** `base` is applied to the emitted output, `define` reaches dependency code, Node globals in dependencies are provided or refused by name, and aliases and tsconfig `paths` resolve the same way in dev and in builds.
+- **Sustainable incremental builds:** files kept from earlier builds are no longer re-examined as new work on every build, and a `define` change rebuilds only the dependency outputs that read it.
+- **Output lifecycle safety:** one build at a time writes an output directory, `ionify purge-outputs --check` reports kept files against the disk, and compression touches only files Ionify wrote.
+- **Developer experience:** `create-ionify` 0.1.2 and `ionify migrate` depend on `@ionify/ionify` at a pinned version, dev reloads the page when dependencies move, and errors name the file, the setting and the fix.
+- **Tailwind CSS:** a Tailwind stylesheet must be compiled by a declared PostCSS plugin. See [Use Tailwind CSS](#use-tailwind-css).
 
-Some defaults and outputs change on upgrade, and some builds are slower than in 0.1.38. Read the [0.1.39 release notes](docs/releases/0.1.39.md) before upgrading.
+All 100 release CI jobs passed across the eight native platform targets. Some outputs change on upgrade: a project with tsconfig `paths` rebuilds fully once, and a project that sets `base` gets different emitted bytes. Read the [0.1.40 release notes](docs/releases/0.1.40.md) before upgrading.
 
 ## 01 / The next build
 
@@ -57,19 +56,57 @@ On a private project with roughly **15,000 React components** and **25,000 depen
 
 The useful result is the shorter pause before checking your next change. **The first Ionify build was slower.** These measurements describe production invocations—not HMR latency, dev-server startup or a remote-cache hit.
 
-> **Scope of this report:** developer-reported observations from one private project, not independently reproduced here. Hardware, exact tool revisions, configuration and a public reproduction harness were not supplied with the figures. The source project is not public. Treat these as a reason to try your own workflow, not a universal speed guarantee.
+> **Scope of this report:** developer-reported observations from one private project, not independently reproduced here. Hardware, exact tool revisions, configuration and a public reproduction harness were not supplied with the figures. The source project is not public. Treat these as a reason to try your own workflow, not a universal speed guarantee. The figures were reported with an earlier Ionify release and were not re-measured for 0.1.40.
 
 [Read the full Vite comparison →](https://ionify.cloud/compare/vite-vs-ionify)
 
 ## 02 / Make your first build
 
-**Before you start:** this repository’s `0.1.39` package declares native packages for macOS (`darwin-arm64`, `darwin-x64`), Linux (arm64 and x64, GNU and musl), and Windows (arm64 and x64, MSVC). The loader selects the matching runtime. Keep optional dependencies enabled; they carry the native engine. A declared target is not itself evidence that every release-validation check has passed.
+**Before you start:** this repository’s `0.1.40` package declares native packages for macOS (`darwin-arm64`, `darwin-x64`), Linux (arm64 and x64, GNU and musl), and Windows (arm64 and x64, MSVC). The loader selects the matching runtime. Keep optional dependencies enabled; they carry the native engine. A declared target is not itself evidence that every release-validation check has passed.
 
 The package requires **Node.js 22.x or 24.x** (`^22.0.0 || ^24.0.0`). Check the version requirements of your chosen template too.
 
 ### Keep the frontend tools you use
 
-Built-in support covers React and Fast Refresh; JavaScript, TypeScript, JSX and TSX; ES modules and CommonJS dependency interop; CSS and CSS Modules; static assets; dynamic imports and code splitting; HMR; environment files and `import.meta.env`; and workspace discovery. Sass and Less require their corresponding compiler packages. Tailwind CSS and PostCSS use their normal project packages and configuration. Validate your app’s specific integrations before switching its build command.
+Built-in support covers React and Fast Refresh; JavaScript, TypeScript, JSX and TSX; ES modules and CommonJS dependency interop; CSS and CSS Modules; static assets; dynamic imports and code splitting; HMR; environment files and `import.meta.env`; and workspace discovery. Sass and Less require their corresponding compiler packages. PostCSS uses your project’s own configuration; Tailwind CSS is compiled by its PostCSS plugin, as described below. Validate your app’s specific integrations before switching its build command.
+
+### Use Tailwind CSS
+
+Ionify compiles Tailwind through the PostCSS plugin your project declares and installs:
+
+| Tailwind | Declare in your PostCSS config | Incremental builds tested on |
+| :--- | :--- | :--- |
+| 3.4 | `tailwindcss` | 3.4.18, 3.4.19 |
+| 4 | `@tailwindcss/postcss` | 4.3.1 |
+
+Tailwind 4, as `create-ionify --tailwind 4` generates it:
+
+```js
+// postcss.config.mjs
+export default {
+  plugins: {
+    "@tailwindcss/postcss": {},
+  },
+};
+```
+
+Tailwind 3.4, as the dashboard template generates it:
+
+```js
+// postcss.config.cjs
+module.exports = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+```
+
+- **Missing compiler:** if a stylesheet still contains `@tailwind …` or `@import "tailwindcss"` after your PostCSS plugins have run, the build and dev fail with `IONIFY_CSS_COMPILER_REQUIRED`. The message names the stylesheet, the PostCSS config, the installed compiler and the fix. A declared PostCSS config that fails to load also fails by name.
+- **No automatic compiler:** Ionify installs no Tailwind compiler and does not run the `@tailwindcss/vite` plugin.
+- **Incremental CSS:** stored CSS is reused only when its recorded inputs still match. On Tailwind 3.4.18 and 3.4.19, an edit that leaves the set of used classes unchanged skips the content rescan and the CSS compilation. On 4.3.1, the compiler still runs once per build.
+- **Scope:** only these three versions are tested incrementally. The results are not a performance guarantee for other versions or for your project.
+
 
 ### Start a new app
 
@@ -86,6 +123,8 @@ Start in a branch or separate checkout. Keep your current build command while ch
 ```bash
 pnpm add -D @ionify/ionify
 ```
+
+Coming from Vite? `pnpm exec ionify migrate` writes `ionify.config.ts` and the scripts, keeps backups and prints a report. It pins `@ionify/ionify` to the running CLI’s version; `--upgrade` writes the latest release instead.
 
 Create `ionify.config.ts`, pointing at your app’s actual entry:
 
