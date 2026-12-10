@@ -3,7 +3,7 @@
   "baseCommit": "9196d20c3e940e626103f98b16b72a982eb569e2",
   "baseSha256": "efa94058ad33cecfe2fbff8f636452ef11d4d35d7565ee69e00fafa9cd84349e",
   "repositorySha256": "7fb6a886742419e23158ae308a3d50b73d7e541e1085bec1b935ee56a313332f",
-  "frozenPackageSha256": "2dafbded98cbdd308c871e4427f46fff9219304361558020eac432864bc8b36c",
+  "frozenPackageSha256": "05e0b15b2967a0dc0d22107a72e97f0898f7792e1a714e555ba7f00a6c1b5756",
   "change": "The current-version token in Before you start changes from 0.1.38 to 0.1.39, and the reviewed What’s new in 0.1.39 summary is inserted before section 01. All other owner README bytes are preserved. Immutable npm README and publication policy remain unchanged.",
   "baseReadmeGitBlob": "cd6656a09a889904ba1d6c415a5bf73f941e0f5b",
   "repositoryReadmeGitBlob": "fceb9b86a3cf294877bf88aacfb0b24e7dbc4fd5",
