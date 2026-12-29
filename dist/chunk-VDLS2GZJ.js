@@ -2,12 +2,17 @@
 import {
   logError,
   logInfo
-} from "./chunk-SNACSSNX.js";
+} from "./chunk-OSY4CRFS.js";
+import {
+  init_esm_shims
+} from "./chunk-N7RHLGQS.js";
 
 // src/cli/commands/login.ts
+init_esm_shims();
 import readline2 from "readline";
 
 // src/cli/utils/cloud-auth.ts
+init_esm_shims();
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -58,6 +63,7 @@ function removeCredentials(profile = "default") {
 }
 
 // src/cli/utils/prompt.ts
+init_esm_shims();
 import readline from "readline";
 import chalk from "chalk";
 async function selectMenu(opts) {

@@ -1,4 +1,4 @@
-const { parentPort } = require("worker_threads");
+const { parentPort, workerData } = require("worker_threads");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -6,9 +6,15 @@ const { createRequire } = require("module");
 const { pathToFileURL, fileURLToPath } = require("url");
 const postcss = require("postcss");
 const postcssLoadConfig = require("postcss-load-config");
-const postcssModules = require("postcss-modules");
-// postcss-modules' own composes loader; subclassed to observe the files it reads.
-const CssModuleFileLoader = require("postcss-modules/build/css-loader-core/loader").default;
+// postcss-modules and its own composes loader (subclassed to observe the files it reads), loaded by the first CSS Module.
+let cssModulesPackage = null;
+function loadCssModulesPackage() {
+  cssModulesPackage ??= {
+    postcssModules: require("postcss-modules"),
+    CssModuleFileLoader: require("postcss-modules/build/css-loader-core/loader").default,
+  };
+  return cssModulesPackage;
+}
 
 let cachedPostcssConfig = null;
 /** The loader's reason a declared config could not be loaded (F-b40-css); this worker refuses with it. */
@@ -52,7 +58,10 @@ async function loadPostcssConfig(rootDir, declaredConfig) {
   if (cachedPostcssConfig) return cachedPostcssConfig;
   if (postcssConfigFailure !== null) throw new Error(`${POSTCSS_CONFIG_UNLOADABLE}: ${postcssConfigFailure}`);
   try {
-    const result = await postcssLoadConfig({}, rootDir);
+    // Ruling 47 §8 (A5): what the config (and the plugins it constructs) read from the environment while it loaded.
+    const { value: result, read } = await observeEnvironmentAsync(async () => await postcssLoadConfig({}, rootDir), {
+      compiler: compilerPackages(rootDir),
+    });
     const plugins = result?.plugins;
     const options = result?.options;
     const configFile = typeof result?.file === "string" ? result.file : null;
@@ -60,6 +69,7 @@ async function loadPostcssConfig(rootDir, declaredConfig) {
       plugins: Array.isArray(plugins) ? plugins : [],
       options: options ?? {},
       configFile,
+      environment: read,
     };
   } catch (err) {
     if (declaredConfig !== null) {
@@ -67,7 +77,7 @@ async function loadPostcssConfig(rootDir, declaredConfig) {
       postcssConfigFailure = postcssConfigFailureText(err);
       throw new Error(`${POSTCSS_CONFIG_UNLOADABLE}: ${postcssConfigFailure}`);
     }
-    cachedPostcssConfig = { plugins: [], options: {}, configFile: null };
+    cachedPostcssConfig = { plugins: [], options: {}, configFile: null, environment: null };
   }
   return cachedPostcssConfig;
 }
@@ -342,44 +352,26 @@ function normalizeDependencyPath(depPath, rootDir, fromFile) {
   return path.isAbsolute(value) ? path.resolve(value) : path.resolve(path.dirname(fromFile) || rootDir, value);
 }
 
-function globToRegExp(glob) {
-  const normalized = String(glob || "**/*").replace(/\\+/g, "/").replace(/^\.\//, "");
-  let out = "^";
-  for (let i = 0; i < normalized.length; i++) {
-    const ch = normalized[i];
-    if (ch === "*") {
-      if (normalized[i + 1] === "*") {
-        if (normalized[i + 2] === "/") {
-          out += "(?:.*/)?";
-          i += 2;
-        } else {
-          out += ".*";
-          i += 1;
-        }
-      } else {
-        out += "[^/]*";
-      }
-      continue;
-    }
-    if (ch === "?") {
-      out += "[^/]";
-      continue;
-    }
-    if (ch === "{") {
-      const end = normalized.indexOf("}", i + 1);
-      if (end !== -1) {
-        const body = normalized.slice(i + 1, end);
-        const parts = body.split(",").map((part) => part.replace(/[|\\{}()[\]^$+?.]/g, "\\$&"));
-        out += `(?:${parts.join("|")})`;
-        i = end;
-        continue;
-      }
-    }
-    out += ch.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
-  }
-  out += "$";
-  return new RegExp(out);
-}
+// The one directory-dependency glob dialect (shared with css-cas-proof.ts).
+const { cssDirDependencyGlobRegExp } = require("./css-dir-glob.cjs");
+const {
+  observeEnvironmentAsync,
+  rawEnvironment,
+  mergeEnvironmentReads,
+  compilerPackages,
+} = require("./environment-observation.cjs");
+const { UNOBSERVED_DIR_GLOB, createPreprocessorResolution } = require("./preprocessor-resolution.cjs");
+const { observedCssModuleLoader, assertComposedClassesDefined } = require("./css-modules-loader.cjs");
+const { installTailwind4Direct } = require("./tailwind4-direct.cjs").createTailwind4Direct({
+  fs,
+  path,
+  createRequire,
+  pathToFileURL,
+  cssDirDependencyGlobRegExp,
+});
+const { lessResolutionDeps, lessResolutionObserver, sassResolutionDeps, sassResolutionObserver } =
+  createPreprocessorResolution(path, fileURLToPath);
+const globToRegExp = (glob) => cssDirDependencyGlobRegExp(String(glob || "**/*"));
 
 function expandDirectoryDependency(dir, glob) {
   const deps = [];
@@ -388,7 +380,8 @@ function expandDirectoryDependency(dir, glob) {
   const stat = fs.statSync(root);
   if (!stat.isDirectory()) return stat.isFile() ? [root] : deps;
   const re = globToRegExp(glob || "**/*");
-  const visit = (current) => {
+  // `prefix` is `current` relative to the walked root, with its trailing separator (no path.relative per file).
+  const visit = (current, prefix) => {
     if (deps.length >= POSTCSS_DIR_DEPENDENCY_MAX_FILES) return;
     let entries;
     try {
@@ -404,15 +397,14 @@ function expandDirectoryDependency(dir, glob) {
       }
       const abs = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        visit(abs);
+        visit(abs, `${prefix}${entry.name}/`);
         continue;
       }
       if (!entry.isFile()) continue;
-      const rel = path.relative(root, abs).replace(/\\+/g, "/");
-      if (re.test(rel)) deps.push(abs);
+      if (re.test(`${prefix}${entry.name}`.replace(/\\+/g, "/"))) deps.push(abs);
     }
   };
-  visit(root);
+  visit(root, "");
   return deps;
 }
 
@@ -429,12 +421,12 @@ function pathAtOrInside(candidate, dir) {
 }
 
 function engineStateDir(rootDir) {
-  const fromEnv = process.env.IONIFY_STATE_DIR;
+  const fromEnv = rawEnvironment().IONIFY_STATE_DIR;
   return path.resolve(fromEnv && fromEnv.length > 0 ? fromEnv : path.join(rootDir, ".ionify"));
 }
 
 function engineOutDir(rootDir) {
-  const fromEnv = process.env.IONIFY_OUT_DIR;
+  const fromEnv = rawEnvironment().IONIFY_OUT_DIR;
   return path.resolve(fromEnv && fromEnv.length > 0 ? fromEnv : path.join(rootDir, "dist"));
 }
 
@@ -484,6 +476,72 @@ function tailwind4Compiler(rootDir) {
   return found;
 }
 
+// C-A2-F1: twin of src/core/output-lease-name.ts (outputLeaseFileForScan) and of engineLeaseFileInside in
+// tailwind4-sources.ts. tests/css-tailwind4-engine-sources.test.ts checks that both spell the same file.
+const OUTPUT_LEASE_SUFFIX = ".ionify-output.lease";
+
+function lstatExists(candidate) {
+  try {
+    fs.lstatSync(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function outputLeaseFileForScan(outDirAbs) {
+  const abs = path.resolve(outDirAbs);
+  let present = true;
+  try {
+    fs.lstatSync(abs);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") return null;
+    present = false;
+  }
+  let canonical;
+  if (present) {
+    try {
+      canonical = fs.realpathSync.native(abs);
+    } catch {
+      return null;
+    }
+  } else {
+    const rest = [path.basename(abs)];
+    let ancestor = path.dirname(abs);
+    for (;;) {
+      try {
+        const real = fs.realpathSync.native(ancestor);
+        if (!fs.statSync(real).isDirectory()) return null;
+        canonical = path.join(real, ...rest);
+        break;
+      } catch (err) {
+        if (!err || err.code !== "ENOENT") return null;
+        if (lstatExists(ancestor)) return null;
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) return null;
+        rest.unshift(path.basename(ancestor));
+        ancestor = parent;
+      }
+    }
+  }
+  if (path.dirname(canonical) === canonical) return null;
+  return path.join(path.dirname(canonical), `.${path.basename(canonical)}${OUTPUT_LEASE_SUFFIX}`);
+}
+
+function engineLeaseFileInside(root, outDir) {
+  const lease = outputLeaseFileForScan(outDir);
+  if (!lease) return null;
+  const strictly = (candidate, dir) => candidate !== dir && pathAtOrInside(candidate, dir);
+  if (strictly(lease, root)) return lease;
+  let realRoot = root;
+  try {
+    realRoot = fs.realpathSync.native(root);
+  } catch {
+    return null;
+  }
+  return realRoot !== root && strictly(lease, realRoot) ? path.join(root, path.relative(realRoot, lease)) : null;
+}
+
 function tailwind4SourcePolicy(rootDir) {
   const compiler = tailwind4Compiler(rootDir);
   if (!compiler || !compiler.negatedSources) return null;
@@ -492,7 +550,11 @@ function tailwind4SourcePolicy(rootDir) {
     const abs = path.resolve(dir);
     return abs !== root && pathAtOrInside(abs, root) ? abs : null;
   };
-  return { stateDir: strictlyInside(engineStateDir(rootDir)), outDir: strictlyInside(engineOutDir(rootDir)) };
+  return {
+    stateDir: strictlyInside(engineStateDir(rootDir)),
+    outDir: strictlyInside(engineOutDir(rootDir)),
+    leaseFile: engineLeaseFileInside(root, engineOutDir(rootDir)),
+  };
 }
 
 const TAILWIND4_QUOTED = /(["'])((?:\\.|(?!\1).)*)\1/;
@@ -583,6 +645,7 @@ function tailwind4SourcePlugins(policy) {
           }
         }
         if (policy.outDir && !explicitSourceInside(root, fileDir, policy.outDir, helpers.postcss)) dirs.push(policy.outDir);
+        if (policy.leaseFile && !explicitSourceInside(root, fileDir, policy.leaseFile, helpers.postcss)) dirs.push(policy.leaseFile);
         if (dirs.length === 0) return;
         first = root.first || null;
         firstHadBefore = !!first && Object.prototype.hasOwnProperty.call(first.raws, "before");
@@ -615,37 +678,79 @@ function tailwind4SourcePlugins(policy) {
   };
 }
 
-// Surrounds the Tailwind 4 compiler of `pipeline` with the supplied-source plugins. A plugin given as a creator
-// carries no name, so creators are instantiated first, as PostCSS itself does when it builds the processor.
-function applyTailwind4SourcePolicy(pipeline, rootDir) {
-  const policy = tailwind4SourcePolicy(rootDir);
-  if (!policy || (!policy.stateDir && !policy.outDir)) return false;
+function isTailwind4Plugin(plugin) {
+  return !!plugin && typeof plugin === "object" && plugin.postcssPlugin === TAILWIND4_POSTCSS_PLUGIN;
+}
+
+function instantiateCreators(pipeline) {
   for (let index = 0; index < pipeline.length; index++) {
     const plugin = pipeline[index];
     if (typeof plugin === "function" && plugin.postcss === true) pipeline[index] = plugin();
   }
-  const at = pipeline.findIndex(
-    (plugin) => !!plugin && typeof plugin === "object" && plugin.postcssPlugin === TAILWIND4_POSTCSS_PLUGIN,
-  );
+}
+
+// The CSS the Tailwind 4 compiler of `pipeline` is handed (twin of tailwind4-sources.ts observeTailwind4Input).
+function observeTailwind4Input(pipeline, configDir) {
+  const observed = { css: null };
+  if (!tailwind4Compiler(configDir)) return observed;
+  instantiateCreators(pipeline);
+  const at = pipeline.findIndex(isTailwind4Plugin);
+  if (at === -1) return observed;
+  pipeline.splice(at, 0, {
+    postcssPlugin: "ionify-tailwind4-input",
+    Once(root) {
+      observed.css = root.toString();
+    },
+  });
+  return observed;
+}
+
+// Surrounds the Tailwind 4 compiler of `pipeline` with the supplied-source plugins. A plugin given as a creator
+// carries no name, so creators are instantiated first, as PostCSS itself does when it builds the processor.
+function applyTailwind4SourcePolicy(pipeline, rootDir) {
+  const policy = tailwind4SourcePolicy(rootDir);
+  if (!policy || (!policy.stateDir && !policy.outDir && !policy.leaseFile)) return false;
+  instantiateCreators(pipeline);
+  const at = pipeline.findIndex(isTailwind4Plugin);
   if (at === -1) return false;
   const { supply, withdraw } = tailwind4SourcePlugins(policy);
   pipeline.splice(at, 1, supply, pipeline[at], withdraw);
   return true;
 }
 
+// Twin of css.ts cssDirDependencyOf.
+function cssDirDependencyOf(dir, msg) {
+  return {
+    dir,
+    glob: typeof msg.glob === "string" ? msg.glob : null,
+    ...(msg.plugin === TAILWIND4_POSTCSS_PLUGIN ? { tailwind4: true } : {}),
+  };
+}
+
 // D9 (discovery): `dirDeps` (optional) receives each directory dependency {dir, glob}; the build
 // proves its membership in the CSS dep proof (css-cas-proof.ts). Twin of css.ts.
-function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFiles = null, dirDeps = null) {
+function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFiles = null, dirDeps = null, provenance = null) {
   const deps = [];
   const seen = new Set();
   // T4: a dependency inside the engine state directory is not a stylesheet proof, unless the stylesheet itself
   // names a source there. Twin of css.ts.
   const stateDirs = unrecordedStateDirs(messages, rootDir);
-  const inEngineState = (target) => stateDirs.some((dir) => pathAtOrInside(path.resolve(target), dir));
-  const add = (depPath, plugin) => {
+  // Every caller passes a resolved path, so on POSIX a prefix decides (twin of css.ts).
+  const inEngineState = (target) =>
+    stateDirs.some((dir) =>
+      path.sep === "/" ? target === dir || target.startsWith(`${dir}/`) : pathAtOrInside(path.resolve(target), dir),
+    );
+  // P12: which plugin, and which message kind, reported each dependency (twin of css.ts).
+  const add = (depPath, plugin, kind = "dependency") => {
     if (!depPath) return;
     const normalized = path.resolve(depPath).replace(/\\+/g, "/");
     if (inEngineState(normalized)) return;
+    if (provenance) {
+      const reporter = kind === "dependency" && typeof plugin === "string" ? plugin : `other:${kind}`;
+      const known = provenance.get(normalized);
+      if (known) known.add(reporter);
+      else provenance.set(normalized, new Set([reporter]));
+    }
     if (plugin === "tailwindcss" && tailwindGraphFiles && tailwindGraphFiles.has(normalized)) return;
     if (seen.has(normalized)) return;
     seen.add(normalized);
@@ -659,13 +764,14 @@ function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFil
       (msg.type === "dependency" || msg.type === "build-dependency" || msg.type === "missing-dependency") &&
       typeof msg.file === "string"
     ) {
-      add(normalizeDependencyPath(msg.file, rootDir, filePath), msg.plugin);
+      add(normalizeDependencyPath(msg.file, rootDir, filePath), msg.plugin, msg.type);
       continue;
     }
     if (msg.type === "dir-dependency" && typeof msg.dir === "string") {
       const baseDir = normalizeDependencyPath(msg.dir, rootDir, filePath);
       if (!baseDir || inEngineState(baseDir)) continue;
-      if (dirDeps) dirDeps.push({ dir: baseDir, glob: typeof msg.glob === "string" ? msg.glob : null });
+      if (dirDeps) dirDeps.push(cssDirDependencyOf(baseDir, msg));
+      if (msg.exact === true) continue; // tailwind4-direct.cjs: the scanned files are reported by name
       for (const dep of expandDirectoryDependency(baseDir, typeof msg.glob === "string" ? msg.glob : null)) {
         add(dep, msg.plugin);
       }
@@ -676,7 +782,7 @@ function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFil
       const dep = raw ? normalizeDependencyPath(raw, rootDir, filePath) : null;
       if (!dep || inEngineState(dep)) continue;
       if (fs.existsSync(dep) && fs.statSync(dep).isDirectory()) {
-        if (dirDeps) dirDeps.push({ dir: dep, glob: typeof msg.glob === "string" ? msg.glob : null });
+        if (dirDeps) dirDeps.push(cssDirDependencyOf(dep, msg));
         for (const child of expandDirectoryDependency(dep, typeof msg.glob === "string" ? msg.glob : null)) {
           add(child, msg.plugin);
         }
@@ -684,6 +790,12 @@ function collectPostcssMessageDeps(messages, rootDir, filePath, tailwindGraphFil
         add(dep, msg.plugin);
       }
     }
+  }
+
+  // No directory named: the detection root holds no subdirectory; its listing is the membership (twin of css.ts).
+  const tailwind4Files = [...(provenance || [])].some(([, reporters]) => reporters.has(TAILWIND4_POSTCSS_PLUGIN));
+  if (tailwind4Files && dirDeps && !dirDeps.some((dependency) => dependency.tailwind4)) {
+    dirDeps.push({ dir: process.cwd(), glob: "*", tailwind4: true });
   }
 
   return deps;
@@ -739,21 +851,41 @@ async function runPreprocessor(code, filePath, rootDir, lang, options) {
       );
     }
     const langOpts = (options && (options[lang] || options.scss)) || {};
+    const loadPaths = Array.isArray(langOpts.loadPaths)
+      ? langOpts.loadPaths
+      : [path.dirname(filePath), rootDir, path.join(rootDir, "node_modules")];
+    const userImporters = Array.isArray(langOpts.importers) ? langOpts.importers : [];
+    const observer = sassResolutionObserver();
     const result = sass.compileString(code, {
       syntax: lang === "sass" ? "indented" : "scss",
       url: pathToFileURL(filePath),
-      loadPaths: [path.dirname(filePath), rootDir, path.join(rootDir, "node_modules")],
       ...langOpts,
+      loadPaths,
+      importers: [observer.importer, ...userImporters],
     });
+    const loadedFiles = [];
     for (const u of result.loadedUrls || []) {
       try {
         const p = fileURLToPath(u);
+        if (p) loadedFiles.push(p);
         if (p && p !== filePath) deps.push(p);
       } catch {
         /* non-file URL — ignore */
       }
     }
-    return { css: result.css, deps, version: `sass:${String(sass.info || "").split("\t")[1] || ""}` };
+    const resolution = sassResolutionDeps({
+      misses: observer.misses,
+      loadedFiles,
+      loadPaths,
+      userImporters: userImporters.length > 0 || langOpts.importer != null,
+    });
+    return {
+      css: result.css,
+      deps,
+      version: `sass:${String(sass.info || "").split("\t")[1] || ""}`,
+      absentDeps: resolution.deps.filter((p) => p !== filePath),
+      unobserved: resolution.unobserved,
+    };
   }
   if (lang === "less") {
     const less = loadProjectPreprocessor("less", rootDir, filePath);
@@ -763,14 +895,34 @@ async function runPreprocessor(code, filePath, rootDir, lang, options) {
       );
     }
     const langOpts = (options && options.less) || {};
+    const paths = Array.isArray(langOpts.paths) ? langOpts.paths : [path.dirname(filePath), rootDir];
+    const observer = lessResolutionObserver();
     const result = await less.render(code, {
       filename: filePath,
-      paths: [path.dirname(filePath), rootDir],
       ...langOpts,
+      paths,
+      plugins: [observer.plugin, ...(Array.isArray(langOpts.plugins) ? langOpts.plugins : [])],
     });
-    for (const p of result.imports || []) if (p && p !== filePath) deps.push(p);
+    const loadedFiles = [];
+    for (const p of result.imports || []) {
+      if (p) loadedFiles.push(p);
+      if (p && p !== filePath) deps.push(p);
+    }
+    const resolution = lessResolutionDeps({
+      requests: observer.requests,
+      loadedFiles,
+      paths,
+      prefixes: langOpts.prefixes,
+      otherFileManagers: observer.otherFileManagers(),
+    });
     const version = less.version && less.version.join ? less.version.join(".") : String(less.version || "");
-    return { css: result.css, deps, version: `less:${version}` };
+    return {
+      css: result.css,
+      deps,
+      version: `less:${version}`,
+      absentDeps: resolution.deps.filter((p) => p !== filePath),
+      unobserved: resolution.unobserved,
+    };
   }
   throw new Error(
     `[ionify:css] Stylus (.styl) is not yet wired into Ionify's preprocessor pre-pass — Sass/SCSS and Less are supported. (Native-Rust + Stylus are future-planned: css-pipeline-contract §8.)`,
@@ -1012,6 +1164,9 @@ const TAILWIND3_CAPABILITY_ROOTS = [
 const TAILWIND3_ADMITTED_FINGERPRINTS = {
   "4b7c38e4e8d64f7617a958bd678c7cd2de342401a3b428c0f6e69cc36d46642a": ["3.4.18"],
   "b072943c3f0df9968ce0cb689bcb4209c27cd325191a11a0725a8523413c86ee": ["3.4.19"],
+  "ffaded925465c491386b9cd98aa02f26066946c022f6da521269b90659373158": ["3.4.17"],
+  "e34d80cbc678af6ecbb71096c4c01b79ad00361d08943b5cd02d6f50c67b6afa": ["3.4.16"],
+  "b218bf41b757d3ea2921287ee22b9aadb442bb12db0d89b02b624ce6d37403c5": ["3.4.15"],
 };
 const FAST_GLOB_ADMITTED_FINGERPRINTS = {
   "05bf523a1f2a57d8a9500889740049fcdb37694cbde3a2ff11f76854e8b8c8cd": ["3.3.3"],
@@ -1146,8 +1301,23 @@ function cssMayUseTailwindSyntax(css) {
   return /@(?:tailwind|apply|config|import|layer|screen|variants|responsive|theme|utility|variant|custom-variant)\b|\b(?:theme|screen)\s*\(/.test(css);
 }
 
+const CONTENT_INDEPENDENT_AT_RULES = new Set([
+  "apply", "layer", "config", "screen", "media", "supports", "container", "keyframes", "font-face", "charset",
+  "namespace", "page", "property", "counter-style", "font-feature-values", "starting-style", "scope", "value",
+]);
+
+/**
+ * Whether Tailwind's content can change what this stylesheet compiles to. Only the text before the PostCSS chain is
+ * known here, and a plugin ahead of Tailwind (postcss-import, a mixin) can bring in the directives that use the
+ * content. So the content is left out only when every at-rule in the text is one that cannot (`@apply`, `@layer`
+ * without a `@tailwind` directive, plain CSS). Anything else keeps it (worker.cjs and css.ts are twins).
+ */
 function cssNeedsTailwindContentScan(css) {
-  return /@tailwind\s+utilities\b|@(?:source|plugin)\b/.test(css);
+  for (const match of css.matchAll(/@([a-zA-Z][a-zA-Z-]*|-[a-zA-Z-]+)/g)) {
+    const name = match[1].toLowerCase().replace(/^-(?:webkit|moz|ms|o)-/, "");
+    if (!CONTENT_INDEPENDENT_AT_RULES.has(name)) return true;
+  }
+  return false;
 }
 
 function graphTailwindContent(originalContent, files) {
@@ -1423,7 +1593,7 @@ async function runCssTransform(job) {
   const pluginTimingMap = new Map();
   const rootDir = job.rootDir || process.env.IONIFY_PROJECT_ROOT || process.cwd();
   const configStart = nowMs();
-  const { plugins, options, configFile } = await loadPostcssConfig(rootDir, job.postcssConfigSelected);
+  const { plugins, options, configFile, environment: loadEnvironment } = await loadPostcssConfig(rootDir, job.postcssConfigSelected);
   postcssConfigLoadMs += nowMs() - configStart;
   const isModule = typeof job.cssModules === "boolean"
     ? job.cssModules
@@ -1437,6 +1607,7 @@ async function runCssTransform(job) {
   let sourceCss = job.code;
   let preprocessorIdentity = null;
   const preprocessorDeps = [];
+  let preprocessorUnobserved = false;
   if (preprocessorLang) {
     const preStart = nowMs();
     const preOptions = job.cssPreprocessorOptions && typeof job.cssPreprocessorOptions === "object"
@@ -1446,6 +1617,8 @@ async function runCssTransform(job) {
     preprocessorMs += nowMs() - preStart;
     sourceCss = pre.css;
     for (const d of pre.deps) preprocessorDeps.push(d);
+    for (const d of pre.absentDeps) preprocessorDeps.push(d);
+    preprocessorUnobserved = pre.unobserved;
     preprocessorIdentity = { lang: preprocessorLang, version: pre.version, options: preOptions };
   }
 
@@ -1461,6 +1634,12 @@ async function runCssTransform(job) {
   tailwindGraphContentMs += nowMs() - tailwindStart;
   const pipeline = [...tailwindGraphContent.plugins];
   // T4: a Tailwind 4 compiler is handed `@source not` for the engine state directory and the output directory.
+  // Ruling 43 §6: one compiler preparation supplies the CSS and the facts CSSA records (tailwind4-direct.cjs).
+  const tailwind4ConfigDir = configFile ? path.dirname(configFile) : rootDir;
+  const tailwind4Direct = tailwind4Compiler(tailwind4ConfigDir)
+    ? installTailwind4Direct(pipeline, tailwind4ConfigDir, job.tailwind4Established || null)
+    : null;
+  const tailwind4Input = observeTailwind4Input(pipeline, configFile ? path.dirname(configFile) : rootDir);
   applyTailwind4SourcePolicy(pipeline, rootDir);
   const deps = [];
   const urlDeps = [];
@@ -1498,15 +1677,17 @@ async function runCssTransform(job) {
   // Files `composes: … from "…"` actually loaded; they shape this output.
   const composedDependencies = new Set();
   if (isModule) {
+    const { postcssModules, CssModuleFileLoader } = loadCssModulesPackage();
     const scopedName = createScopedNameGenerator(rootDir, job.filePath, modulesOptions);
     pipeline.push(
       postcssModules({
-        Loader: class extends CssModuleFileLoader {
-          get finalSource() {
-            for (const file of Object.keys(this.sources)) composedDependencies.add(file);
-            return super.finalSource;
-          }
-        },
+        Loader: observedCssModuleLoader(CssModuleFileLoader, {
+          path,
+          filePath: job.filePath,
+          rootDir,
+          inputs: composedDependencies,
+          resolve: resolveCssSpecifier,
+        }),
         generateScopedName: scopedName,
         localsConvention: modulesOptions && modulesOptions.localsConvention,
         getJSON(_filename, json) {
@@ -1519,12 +1700,20 @@ async function runCssTransform(job) {
   const timedPipeline = wrapPostcssPluginsForTiming(pipeline, pluginTimingMap);
   const runner = postcss(timedPipeline);
   const processStart = nowMs();
-  const result = await runner.process(sourceCss, {
-    ...options,
-    from: job.filePath,
-    map: false,
-  });
+  // Ruling 47 §8 (A5): what the chain's plugins and the functions of their configs (theme functions, plugin
+  // callbacks, visitors) read from the environment while they compiled this stylesheet.
+  const { value: result, read: processEnvironment } = await observeEnvironmentAsync(
+    async () =>
+      await runner.process(sourceCss, {
+        ...options,
+        from: job.filePath,
+        map: false,
+      }),
+    { compiler: compilerPackages(rootDir) },
+  );
   postcssProcessMs += nowMs() - processStart;
+  // Ruling 50 §4 (R50-E): a composed class the composed file does not define is refused by name (css-modules-loader.cjs).
+  assertComposedClassesDefined(tokens, { path, filePath: job.filePath, rootDir, inputs: composedDependencies });
 
   for (const file of composedDependencies) addDep(file);
 
@@ -1538,9 +1727,19 @@ async function runCssTransform(job) {
       )
     : null;
   const dirDeps = [];
-  for (const dep of collectPostcssMessageDeps(result.messages || [], rootDir, job.filePath, tailwindGraphFiles, dirDeps)) {
+  // P-5: preprocessor resolution whose coverage cannot be established refuses reuse (never-current dir proof).
+  if (preprocessorUnobserved) dirDeps.push({ dir: path.dirname(job.filePath), glob: UNOBSERVED_DIR_GLOB });
+  const depProvenance = new Map();
+  const readElsewhere = new Set(seenDeps);
+  for (const dep of collectPostcssMessageDeps(result.messages || [], rootDir, job.filePath, tailwindGraphFiles, dirDeps, depProvenance)) {
     addDep(dep);
   }
+  // P12: the dependencies only the Tailwind 4 compiler reported, and nothing else read (twin of css.ts tailwind4ScanDepsOf).
+  const tailwind4ScanDeps = [];
+  for (const [dep, reporters] of depProvenance) {
+    if (reporters.size === 1 && reporters.has(TAILWIND4_POSTCSS_PLUGIN) && !readElsewhere.has(dep.replace(/\\+/g, "/"))) tailwind4ScanDeps.push(dep);
+  }
+  tailwind4ScanDeps.sort();
   dependencyCollectionMs += nowMs() - depStart;
 
   // Lightweight @import discovery on the POST-preprocessor CSS (covers plain CSS @imports passed
@@ -1600,8 +1799,13 @@ async function runCssTransform(job) {
     pipelineHash,
     // R3: the PostCSS config file the chain was loaded from (null: the empty chain, no config declared).
     postcssConfigFile: configFile || null,
+    configEnvironment: mergeEnvironmentReads(loadEnvironment, processEnvironment),
     tailwindGraphContent: tailwindGraphContent.profile,
     dirDeps,
+    tailwind4ScanDeps,
+    tailwind4Input: tailwind4Input.css,
+    tailwind4Facts: tailwind4Direct ? tailwind4Direct.facts : null,
+    tailwind4Direct: tailwind4Direct ? { direct: tailwind4Direct.direct, refused: tailwind4Direct.refused } : null,
     cssProfile: {
       totalMs: nowMs() - totalStart,
       preprocessorMs,
@@ -1690,8 +1894,35 @@ async function handleJob(job) {
   return { code: job.code, type: "asset" };
 }
 
+// A worker started before its first job (pool.ts startWorkerEarly) loads the installed packages that job will
+// load. Before the first job every file loaded here is checked: one changed since the load started is dropped from
+// the module cache with all the others, and the job loads the current files itself.
+let dropStalePreload = null;
+if (workerData?.preload) {
+  const startedAt = Date.now();
+  const before = new Set(Object.keys(require.cache));
+  const req = createRequire(path.join(workerData.preload.rootDir, "package.json"));
+  for (const name of workerData.preload.names) {
+    try {
+      req(name);
+    } catch {
+      // the job reports it, with its stylesheet
+    }
+  }
+  const loaded = Object.keys(require.cache).filter((file) => !before.has(file));
+  dropStalePreload = () => {
+    dropStalePreload = null;
+    const changed = (file) => {
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      return !stat || stat.ctimeMs >= startedAt || stat.mtimeMs >= startedAt;
+    };
+    if (loaded.some(changed)) for (const file of loaded) delete require.cache[file];
+  };
+}
+
 parentPort.on("message", async (job) => {
   try {
+    dropStalePreload?.();
     const result = await handleJob(job);
     parentPort.postMessage({
       id: job.id,
@@ -1704,9 +1935,14 @@ parentPort.on("message", async (job) => {
       urlDeps: result.urlDeps,
       pipelineHash: result.pipelineHash,
       postcssConfigFile: result.postcssConfigFile,
+      configEnvironment: result.configEnvironment,
       tailwindGraphContent: result.tailwindGraphContent,
       // D9: directory dependencies {dir, glob} for the CSS dep proof's membership entries.
       dirDeps: result.dirDeps,
+      tailwind4ScanDeps: result.tailwind4ScanDeps,
+      tailwind4Input: result.tailwind4Input,
+      tailwind4Facts: result.tailwind4Facts,
+      tailwind4Direct: result.tailwind4Direct,
       cssProfile: result.cssProfile,
     });
   } catch (err) {

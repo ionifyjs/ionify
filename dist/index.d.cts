@@ -72,6 +72,14 @@ interface IonifyServerConfig {
     };
 }
 interface IonifyBuildConfig {
+    /**
+     * How published chunks name each other. `"url"` (default): by content URL, so a change to a widely imported chunk
+     * renames every chunk above it. `"importmap"` (opt-in): widely imported chunks are named through an import map in
+     * index.html, so such a change renames few files. It needs a browser with import maps (Chrome/Edge 89, Firefox 108,
+     * Safari 16.4) and, under a Content-Security-Policy, the map's hash from `build.stats.json` (`__importMap.csp`).
+     * Refused with federation, `build.external`, an import map or `<base>` in index.html.
+     */
+    chunkLinking?: "url" | "importmap";
     target?: string;
     outDir?: string;
     sourcemap?: boolean;
@@ -416,6 +424,7 @@ interface IonifyConfig {
      * Token must NOT be placed here — use IONIFY_CLOUD_TOKEN env var or `ionify login`.
      */
     cloud?: {
+        /** Never used in place of the user's own binding or login address: see `resolveCloudApiUrl`. */
         apiUrl?: string;
         projectId?: string;
         namespace?: string;

@@ -4,6 +4,7 @@ import {
   PRECOMPRESS_LARGE_FILE_BROTLI_QUALITY_DEFAULT,
   PRECOMPRESS_LARGE_FILE_BYTES_DEFAULT,
   admitFinalChunkMembership,
+  applyPlanPlacement,
   auditProductionSourceFreshness,
   bindEmittedCssPublication,
   checkVerifiedDepsSnapshotFreshness,
@@ -12,7 +13,9 @@ import {
   collectSourceOnlyMutationProof,
   computePlanCssPublication,
   cssPublicationArtifactIdentity,
+  describeHitOrigin,
   dplGenerationAdmissionAuthority,
+  dplMissingExportError,
   dplRequestedEntryCollectionCountersForTests,
   dplServedOnDemandReformCountersForTests,
   failClosedOnUncertifiedOutputs,
@@ -20,31 +23,39 @@ import {
   placeDplArtifactsInVendorTier,
   precompressBuildOutputs,
   prepareCanonicalProductionDependencyPlan,
-  proveCssOnlyBoundValuesUnchanged,
+  productionSourceFreshnessAuditObservations,
+  proveCssOnlyBoundValues,
   publishDepArtifactsSnapshot,
   publishedPlanBoundToDepsGeneration,
   rebalanceCanonicalVendorChunks,
+  recordPublishedPlanDepsBinding,
+  relativeInsideRoots,
   removeSidecarsWhenCompressionDisabled,
   rerouteDepsArtifacts,
   resolveBrotliLargeFilePolicy,
   resolveDplChunkedPackPublication,
   resolvePublicDir,
+  resolvedPathKey,
   restoreDepArtifactsSnapshot,
   runBuildCommand,
   setCanonicalDependencyPlanProbeForTests,
   stampWorkspaceTransformProofKinds,
   validateDepsManifestEntryTopology,
   verifyRestoredDepsSnapshot
-} from "./chunk-EKBMSMYV.js";
-import "./chunk-SJSYIXC5.js";
-import "./chunk-3PO4MCWG.js";
-import "./chunk-SNACSSNX.js";
-import "./chunk-FHXXO743.js";
+} from "./chunk-5PLY2XEV.js";
+import "./chunk-OSY4CRFS.js";
+import "./chunk-SB46AKWX.js";
+import "./chunk-AVARRUN3.js";
+import "./chunk-GM57UOZ6.js";
+import "./chunk-3MCVXBBW.js";
+import "./chunk-7GJVDNGL.js";
+import "./chunk-N7RHLGQS.js";
 export {
   CanonicalVendorPlanError,
   PRECOMPRESS_LARGE_FILE_BROTLI_QUALITY_DEFAULT,
   PRECOMPRESS_LARGE_FILE_BYTES_DEFAULT,
   admitFinalChunkMembership,
+  applyPlanPlacement,
   auditProductionSourceFreshness,
   bindEmittedCssPublication,
   checkVerifiedDepsSnapshotFreshness,
@@ -53,7 +64,9 @@ export {
   collectSourceOnlyMutationProof,
   computePlanCssPublication,
   cssPublicationArtifactIdentity,
+  describeHitOrigin,
   dplGenerationAdmissionAuthority,
+  dplMissingExportError,
   dplRequestedEntryCollectionCountersForTests,
   dplServedOnDemandReformCountersForTests,
   failClosedOnUncertifiedOutputs,
@@ -61,15 +74,19 @@ export {
   placeDplArtifactsInVendorTier,
   precompressBuildOutputs,
   prepareCanonicalProductionDependencyPlan,
-  proveCssOnlyBoundValuesUnchanged,
+  productionSourceFreshnessAuditObservations,
+  proveCssOnlyBoundValues,
   publishDepArtifactsSnapshot,
   publishedPlanBoundToDepsGeneration,
   rebalanceCanonicalVendorChunks,
+  recordPublishedPlanDepsBinding,
+  relativeInsideRoots,
   removeSidecarsWhenCompressionDisabled,
   rerouteDepsArtifacts,
   resolveBrotliLargeFilePolicy,
   resolveDplChunkedPackPublication,
   resolvePublicDir,
+  resolvedPathKey,
   restoreDepArtifactsSnapshot,
   runBuildCommand,
   setCanonicalDependencyPlanProbeForTests,
