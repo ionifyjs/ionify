@@ -20,7 +20,8 @@ assert(source.includes('prefers-reduced-motion: reduce') && source.includes('Vie
 assert.equal((source.match(/^```/gm) || []).length % 2, 0, 'Balanced code fences');
 assert(!/^`{4,}/m.test(source), 'No malformed fences');
 assert.equal((source.match(/<details>/g)||[]).length,(source.match(/<\/details>/g)||[]).length,'Balanced disclosures');
-for(const text of ['~30 ms','~120 ms','~5–6 s','~2.7 s','15,000','25,000','not independently reproduced','Cloud CAS is in progress','Fast First Build is planned','darwin-arm64','darwin-x64']) assert(source.includes(text), `Required scope: ${text}`);
+for(const text of ['41 ms','163 ms','Vite 8.3.8','ionify-benchmark-15k','The first Ionify build is slower','package installation','not HMR latency','Ionify Cloud is not generally available','Cloud CAS is in progress','darwin-arm64','darwin-x64']) assert(source.includes(text), `Required scope: ${text}`);
+assert(!/\[\[|\]\]|PENDING-|DRAFT|TODO|TBD/.test(source), 'No unresolved drafting markers');
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 assert(source.includes(manifest.version), 'README references the current package version');
 assert(source.includes(manifest.engines.node), 'Node requirements match the package manifest');

@@ -40,7 +40,7 @@ describe('public Git README and immutable package boundary', () => {
   });
 
   it('rejects a wrong version instead of the authorized successor', () => {
-    const changed = Buffer.from(candidate.toString().replace(policy.versionCorrection.after, policy.versionCorrection.after.replace(pkg.version, '0.1.41')));
+    const changed = Buffer.from(candidate.toString().replace(policy.versionCorrection.after, policy.versionCorrection.after.replace(pkg.version, '0.1.42')));
     expect(() => assertPublicReadmeProjection(baseline, changed, policy, baseline, pkg.version)).toThrow('only the reviewed version token correction');
   });
 
@@ -55,7 +55,7 @@ describe('public Git README and immutable package boundary', () => {
   });
 
   it('rejects an edited release summary even with a matching proposed digest', () => {
-    const changed = Buffer.from(candidate.toString().replace('Sustainable incremental builds.**', 'Sustainable incremental builds.** Unreviewed claim.'));
+    const changed = Buffer.from(candidate.toString().replace('More reliable JavaScript.**', 'More reliable JavaScript.** Unreviewed claim.'));
     expect(changed.equals(candidate)).toBe(false);
     expect(() => assertPublicReadmeProjection(baseline, changed, forge(changed), baseline, pkg.version)).toThrow('only the reviewed version token correction');
   });

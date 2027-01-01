@@ -8,7 +8,9 @@ Original, code-rendered artwork for Ionify’s README. The Continuum logo is the
 | --- | --- |
 | `continuum.gif` | 72-frame 3D hero, 5.76-second loop, 1200 × 640 |
 | `continuum-still.png` | First-frame and reduced-motion alternative |
-| `reported-builds.png` | Developer-reported numbers, with equivalent text/table in the README |
+| `benchmark-15k.png` | Public 15K-module benchmark results for 0.1.41, with the equivalent table in the README |
+| `benchmark-15k.svg` | Source of `benchmark-15k.png` (rendered with `sips -s format png` on macOS) |
+| `reported-builds.png` | Earlier developer-reported numbers; no longer shown in the README |
 | `memory-stack.png` | Conceptual isometric graph / CAS / authority stack |
 | `ionify-lockup-dark.svg` | Canonical vector identity from ionify-sites |
 | `ionify-lockup-dark.png` | Rasterized vector input for the artwork renderer |
