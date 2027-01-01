@@ -1,0 +1,30 @@
+{
+  "name": "ionify-vite-bench",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "A generated React + TypeScript + Tailwind 4 app used to compare Vite 8 and Ionify production builds.",
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "build:vite": "vite build --outDir dist-vite --emptyOutDir",
+    "build:ionify": "ionify build --out-dir dist-ionify",
+    "bench": "node scripts/bench.mjs"
+  },
+  "dependencies": {
+    "clsx": "2.1.1",
+    "date-fns": "4.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "7.11.0"
+  },
+  "devDependencies": {
+    "@ionify/ionify": "0.1.40",
+    "@tailwindcss/postcss": "4.3.1",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.3.1",
+    "tailwindcss": "4.3.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.2"
+  }
+}

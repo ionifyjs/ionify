@@ -1,0 +1,8 @@
+node_modules
+dist-*
+.ionify
+results/*.log
+results/bench.json
+# Written by scripts/generate.mjs
+src/features
+src/routes.tsx
