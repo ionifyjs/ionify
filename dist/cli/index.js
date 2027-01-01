@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-import "../chunk-FHXXO743.js";
+import {
+  init_esm_shims
+} from "../chunk-N7RHLGQS.js";
 
 // src/cli/index.ts
+init_esm_shims();
 import module from "module";
 
 // src/cli/compile-cache.ts
+init_esm_shims();
 import { join } from "path";
 function enableCliCompileCache(env, enable) {
   try {

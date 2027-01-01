@@ -2,10 +2,13 @@
 import {
   logError,
   logInfo
-} from "./chunk-SNACSSNX.js";
-import "./chunk-FHXXO743.js";
+} from "./chunk-OSY4CRFS.js";
+import {
+  init_esm_shims
+} from "./chunk-N7RHLGQS.js";
 
 // src/cli/commands/optimize-all.ts
+init_esm_shims();
 async function runOptimizeAllCommand(options = {}) {
   const requestedEnv = options.env ?? (process.env.NODE_ENV === "production" ? "production" : "development");
   const previousNodeEnv = process.env.NODE_ENV;
@@ -14,7 +17,7 @@ async function runOptimizeAllCommand(options = {}) {
   process.env.IONIFY_NODE_ENV = requestedEnv;
   try {
     logInfo(`[optimize-all] Optimizing every dep for env=${requestedEnv}\u2026`);
-    const { runBuildCommand } = await import("./build-ZCTLF4AG.js");
+    const { runBuildCommand } = await import("./build-OJMA3R6P.js");
     await runBuildCommand({ depsOnly: true });
     logInfo(`[optimize-all] Done. .verified snapshot written for env=${requestedEnv}.`);
   } catch (err) {

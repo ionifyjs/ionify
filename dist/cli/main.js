@@ -1,23 +1,19 @@
 #!/usr/bin/env node
 import {
-  CSS_COMPILER_REQUIRED,
+  DplReferenceContexts,
   FEDERATION_GRAPH_PREFIX,
   Graph,
-  JSON_MODULE_MARKER,
+  IONIFY_ENGINE_PACKAGE,
   LOCKFILE_ORDER,
-  MODULE_PREFIX,
   OutputBusyError,
   OutputLeaseUnsafeError,
-  POSTCSS_CONFIG_UNLOADABLE,
   PRODUCTION_PLAN_OUTPUT_VERSION,
-  REACT_REFRESH_HMR_CONTRACT_VERSION,
-  REACT_REFRESH_RUNTIME_MODULE,
   ROUTING_MANIFEST_FILE,
-  SourceCompilerRequiredError,
   TRANSFORM_SOURCE_TYPE_MARKER,
   TransformWorkerPool,
   VendorPackV2IndexManager,
   VendorRequestError,
+  WorkspaceApplicationConflictError,
   acquireOutputLease,
   admitTransformArtifact,
   admitWorkspaceStateDir,
@@ -25,7 +21,6 @@ import {
   applyDefineReplacements,
   applyDefineTransformation,
   applyParserEnv,
-  assetAsModule,
   auditProductionSourceFreshness,
   baseUrlValue,
   beginRetentionPurge,
@@ -34,7 +29,6 @@ import {
   buildDefineRecipe,
   buildFederationConfigGraphNodes,
   buildFederationVersionContract,
-  cacheDepRegistration,
   canonicalDepEntryPath,
   canonicalizeDepFileName,
   canonicalizeDepUsageIndex,
@@ -45,72 +39,59 @@ import {
   collectFederationExposeEntryPaths,
   collectFederationRemoteImportBindings,
   collectNativeExternalModules,
-  compileCss,
-  compiledSourceClass,
   computeChunkGroupIdFromStableIds,
   computeDefineSignature,
   computeDepsHash,
   computeProductionPlanHash,
-  computeSubpathFromEntryPath,
-  contentTypeForAsset,
   createDplDerivedArtifactSlotExclusive,
   createPartialProductionReadinessRecord,
   createProductionGraphVersionInputs,
   createProductionPublicationState,
   createVendorResolver,
-  declareSourceCompilerProvider,
-  decodePublicPath,
-  depsFileNameFromRuntimeUrl,
   deriveFeaturePackRoutingMap,
+  describeLockfileContext,
   detectVendorSpecifiersFor,
+  documentModuleScripts,
   dplCasSlotHoldsContentHash,
   dplGenerationAdmissionAuthority,
+  dplReferenceImports,
   dplRefusalGuidance,
+  engineDependencyRange,
   executeCssJobs,
-  extractImports,
   findEngineRoot,
   finishRetentionPurge,
-  formatDepsRuntimeUrl,
   generateBuildPlan,
   generationId,
-  getCasArtifactPath,
-  getDepEntry,
-  getResolutionContext,
-  hasReactRootRenderSideEffect,
+  holdTermination,
+  holdTerminationDuringAttempts,
   importNativeConfigModule,
-  instrumentReactRefresh,
-  isAssetExt,
-  isCoreSingletonDepFileName,
   isFeaturePackSlimAligned,
-  isForbiddenFsPath,
   isInside,
-  isOsMetadataName,
   isOxcDeclarationMisread,
   isSafeOutputRel,
-  isTypeDeclarationPath,
-  jsonModuleSource,
+  jsTransformLocation,
   listGenerationMarkers,
   listedOutputs,
   loadDepStopsFromManifest,
   loadEnv,
   loadIonifyConfig,
-  loaderAcceptsFile,
-  localRuntimeGlobalsProvidedBy,
-  localSourceExtensions,
   moduleDefineArtifactHash,
   moduleDefineHash,
   normalizeDeploymentBase,
-  normalizeUrlFromFs,
   openRetentionChain,
   otherRetentionEpochs,
+  parseDepsManifest,
+  parseDplReference,
+  perList,
   planAutoFeaturePackGroups,
   prepareCanonicalProductionDependencyPlan,
   publicOutputs,
-  publicPathForFile,
   publicationPlannedUnderDefine,
   publishDependencyDefine,
+  publishedPackGroup,
   readGenerationRecord,
   readLockfile,
+  readOutputBaseClaim,
   readPlannerChunkPolicyIdentity,
   readProductionPublicationPlan,
   readProductionPublicationState,
@@ -120,18 +101,12 @@ import {
   readRetentionHead,
   readRetentionHistory,
   reconcilePackEntries,
-  registerDepEntry,
-  renderCssModule,
-  renderCssRawStringModule,
-  renderCssTokensModule,
-  renderCssUrlModule,
+  recordPublishedPlanDepsBinding,
   repairDplGenerationForPublication,
   repairRetentionIndex,
-  requiredSourceCompiler,
   resolveChunkedPackEntries,
   resolveDplTopologyIdentity,
   resolveEffectiveNodeEnv,
-  resolveImport,
   resolveMinifier,
   resolveParser,
   resolveProductionBuildEntries,
@@ -141,74 +116,26 @@ import {
   resolveScopeHoist,
   resolveTreeshake,
   resolveWorkspace,
-  restoreCachedDepRegistrations,
-  rewriteCssUrls,
+  retireUnreferencedPublicationPlans,
   rewriteFederationGraphEdgeIds,
   runBuildCommand,
-  runtimeGlobalProviderImportedMessage,
   scanDepUsage,
-  setDeferredCssDemandBusyGate,
-  sourceCompilerProvided,
-  sourceCompilerRequiredMessage,
-  sourceTypeFoldedHashes,
   stampDistContentProofRequired,
+  stampWorkspaceTransformProofKinds,
   statsRoots,
-  storedCssFileHoldsCompilerDirective,
-  storedCssHoldsCompilerDirective,
   substituteEnvPlaceholders,
   summarizePlanForPublication,
-  transformLocationSourceHash,
-  tsconfigPathsIdentity,
+  unresolvedDefineArtifactHash,
   vendorPackV2MemberKey,
   withoutInjectedEnv,
+  workspaceStateApplicationConflict,
   workspaceStateBoundElsewhere,
   writeProductionPublicationPlan,
   writeProductionPublicationProgress,
   writeProductionPublicationReadinessRecord,
   writeProductionPublicationState,
   writeTransformArtifact
-} from "../chunk-EKBMSMYV.js";
-import {
-  WS_MODULE_PREFIX,
-  buildCssCasDepProof,
-  computeCssDemandGraphContentStamp,
-  computeDepsContentStampHash,
-  cssArtifactProofDeps,
-  cssArtifactRecipeHash,
-  cssConfigEffect,
-  cssConfigEffectIdentity,
-  cssDemandBearingFiles,
-  cssDepProofIsCurrent,
-  cssImportMode,
-  cssMetaConcealsUnloadedPostcssConfig,
-  cssMetaTailwindCompiled,
-  extractCssDemandSourceFactsParallel,
-  fromWsModuleId,
-  isCssLikeExt,
-  isCssLikePath,
-  isCssModuleLikePath,
-  loadSelfsigned,
-  loadSwc,
-  postcssConfigDiscovery,
-  postcssConfigRecordId,
-  publishBuildOutDirForCss,
-  registerCssDemandContentSet,
-  registerCssDemandGraphSourceFiles,
-  registerCssDemandStylesheets,
-  requiresCssDemandGraphContentStamp,
-  resolveBuildOutDir,
-  resolveWorkspaceRoot,
-  toWsModuleId
-} from "../chunk-SJSYIXC5.js";
-import {
-  computeGraphVersion,
-  ensureNativeGraph,
-  getCacheKey,
-  getDepsOptimizerOutputVersion,
-  native,
-  tryBundleNodeModule,
-  tryNativeTransform
-} from "../chunk-3PO4MCWG.js";
+} from "../chunk-5PLY2XEV.js";
 import {
   resolveCloudProfile,
   resolveCloudToken,
@@ -216,29 +143,169 @@ import {
   runLogoutCommand,
   runWhoamiCommand,
   selectMenu
-} from "../chunk-M5MAIMAN.js";
+} from "../chunk-VDLS2GZJ.js";
 import {
   logError,
   logInfo,
   logWarn
-} from "../chunk-SNACSSNX.js";
-import "../chunk-FHXXO743.js";
+} from "../chunk-OSY4CRFS.js";
+import {
+  REACT_REFRESH_OFF_MARKER,
+  dependencyAppSurfaceModule,
+  isEntryModule,
+  isReactRefreshBoundaryChange,
+  isSurfaceFact,
+  jsLoader,
+  reactRefreshSessionOff,
+  resolveReactRefreshSession,
+  setReactRefreshSession,
+  surfaceDependencyUrl,
+  surfaceFactsCurrent
+} from "../chunk-5TPJKICR.js";
+import {
+  JSON_MODULE_MARKER,
+  LINKED_DPL_RULES_MARKER,
+  REACT_REFRESH_HMR_CONTRACT_VERSION,
+  REACT_REFRESH_RUNTIME_MODULE,
+  aliasChoicesIdentity,
+  assetAsModule,
+  compiledSourceClass,
+  computeSubpathFromEntryPath,
+  contentTypeForAsset,
+  declareSourceCompilerProvider,
+  decodePublicPath,
+  depsFileNameFromRuntimeUrl,
+  extractImports,
+  forgetResolutionMisses,
+  forgetResolutionsTo,
+  formatDepsRuntimeUrl,
+  getCasArtifactPath,
+  getDepEntry,
+  getResolutionContext,
+  hasReactRootRenderSideEffect,
+  isAssetExt,
+  isAssetModuleExt,
+  isCoreSingletonDepFileName,
+  isForbiddenFsPath,
+  isOsMetadataName,
+  jsonModuleSource,
+  knownAssetContentType,
+  linkedSourceModulePath,
+  linkedSourceServingEnabled,
+  linkedSourceTakesDplRules,
+  loaderAcceptsFile,
+  localRuntimeGlobalsProvidedBy,
+  localSourceExtensions,
+  normalizeUrlFromFs,
+  providerSharingObstacle,
+  registerDepEntry,
+  resolutionsChangedBy,
+  resolveImport,
+  resolveSourceTwin,
+  restoreCachedDepRegistrations,
+  runtimeGlobalProviderImportedMessage,
+  sourceCompilerProvided,
+  sourceCompilerRequiredMessage,
+  tsconfigPathsIdentity,
+  typeScriptImportsIdentity
+} from "../chunk-SB46AKWX.js";
+import {
+  startDevCssCompiler
+} from "../chunk-EFVCVFZ7.js";
+import {
+  CSS_COMPILER_REQUIRED,
+  CSS_INJECTOR_VERSION,
+  POSTCSS_CONFIG_UNLOADABLE,
+  compileCss,
+  renderCssModule,
+  renderCssRawStringModule,
+  renderCssTokensModule,
+  renderCssUrlModule,
+  require_css_modules_loader,
+  rewriteCssUrls,
+  setDeferredCssDemandBusyGate,
+  storedCssFileHoldsCompilerDirective,
+  storedCssHoldsCompilerDirective
+} from "../chunk-AVARRUN3.js";
+import {
+  CONFIG_EFFECTS_STATE_ENTRY,
+  TAILWIND4_POSTCSS_PLUGIN,
+  buildCssCasDepProof,
+  buildCssStylesheetDepProof,
+  buildTailwind4DemandRecord,
+  computeCssDemandGraphContentStamp,
+  computeDepsContentStampHash,
+  containsCallable,
+  cssArtifactProofDeps,
+  cssArtifactRecipeHash,
+  cssConfigEffect,
+  cssConfigEffectIdentity,
+  cssDemandBearingFiles,
+  cssDepProofIsCurrent,
+  cssDirProofCurrent,
+  cssMetaConcealsUnloadedPostcssConfig,
+  cssMetaTailwindCompiled,
+  currentContentHash,
+  dirProofsHeldSince,
+  extractCssDemandSourceFactsParallel,
+  inputsUnchangedSince,
+  isCssCasDirProof,
+  measureCssConfigEffectInWorker,
+  measurePostcssChain,
+  postcssChainLoadedUnder,
+  postcssConfigDiscovery,
+  postcssConfigRecordId,
+  publishBuildOutDirForCss,
+  readFilesUnchangedSince,
+  readSnapshotStart,
+  readTailwind4DemandRecord,
+  registerCssDemandContentSet,
+  registerCssDemandGraphSourceFiles,
+  registerCssDemandStylesheets,
+  requiresCssDemandGraphContentStamp,
+  resolveBuildOutDir
+} from "../chunk-GM57UOZ6.js";
+import {
+  WS_MODULE_PREFIX,
+  computeGraphVersion,
+  cssImportMode,
+  ensureNativeGraph,
+  fromWsModuleId,
+  getDepsOptimizerOutputVersion,
+  isCssLikeExt,
+  isCssLikePath,
+  isCssModuleLikePath,
+  loadSelfsigned,
+  native,
+  resolveWorkspaceRoot,
+  toWsModuleId
+} from "../chunk-3MCVXBBW.js";
+import {
+  getCacheKey
+} from "../chunk-7GJVDNGL.js";
+import {
+  __toESM,
+  init_esm_shims
+} from "../chunk-N7RHLGQS.js";
 
 // src/cli/main.ts
+init_esm_shims();
 import { readFileSync } from "fs";
-import { fileURLToPath as fileURLToPath3 } from "url";
+import { fileURLToPath as fileURLToPath2 } from "url";
 import { dirname, join } from "path";
 import { Command, Option } from "commander";
 
 // src/cli/commands/dev.ts
+init_esm_shims();
 import url from "url";
 import { spawn } from "child_process";
-import fs8 from "fs";
-import path7 from "path";
+import fs7 from "fs";
+import path5 from "path";
 import { fileURLToPath } from "url";
 import { createRequire } from "module";
 
 // src/core/deps/dep-coupling.ts
+init_esm_shims();
 import fs from "fs";
 import path from "path";
 var NULL_PKG_INFO = { name: "", peerDeps: [] };
@@ -356,6 +423,7 @@ function extractDepCouplingGroups(candidates) {
 }
 
 // src/core/deps/routing-hash.ts
+init_esm_shims();
 function isObject(value) {
   return !!value && typeof value === "object";
 }
@@ -443,6 +511,7 @@ function hashVendorPackV2RoutingIndex(index, depsHash, outputVersion) {
 }
 
 // src/core/deps/preload-routing.ts
+init_esm_shims();
 function uniqueStrings(values) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
@@ -514,11 +583,19 @@ function resolveAuthoritativeDepPreloadFiles(options) {
 }
 
 // src/core/route-hints.ts
+init_esm_shims();
 import fs2 from "fs";
 var ROUTE_HINT_STATE_VERSION = 1;
 var CLIENT_CONTEXT_TTL_MS = 3e4;
 var MAX_TRACKED_ROUTES = 64;
 var MAX_TRACKED_ASSETS_PER_ROUTE = 256;
+function compareTrackedAssets(a, b) {
+  const depthDelta = a[1].minDepth - b[1].minDepth;
+  if (depthDelta !== 0) return depthDelta;
+  const requestDelta = b[1].requestCount - a[1].requestCount;
+  if (requestDelta !== 0) return requestDelta;
+  return a[0].localeCompare(b[0]);
+}
 function toIsoString(value) {
   const safe = Number.isFinite(value) ? value : Date.now();
   return new Date(safe).toISOString();
@@ -635,13 +712,7 @@ var RouteHintIndex = class {
       return a[0].localeCompare(b[0]);
     });
     for (const [, route] of sortedRoutes) {
-      const sortedAssets = Array.from(route.assets.entries()).sort((a, b) => {
-        const depthDelta = a[1].minDepth - b[1].minDepth;
-        if (depthDelta !== 0) return depthDelta;
-        const requestDelta = b[1].requestCount - a[1].requestCount;
-        if (requestDelta !== 0) return requestDelta;
-        return a[0].localeCompare(b[0]);
-      });
+      const sortedAssets = Array.from(route.assets.entries()).sort(compareTrackedAssets);
       for (const [url2] of sortedAssets.slice(MAX_TRACKED_ASSETS_PER_ROUTE)) {
         route.assets.delete(url2);
       }
@@ -649,6 +720,24 @@ var RouteHintIndex = class {
     for (const [routeKey] of sortedRoutes.slice(MAX_TRACKED_ROUTES)) {
       this.routes.delete(routeKey);
     }
+  }
+  /**
+   * The bound after one request. A request adds at most one asset to the one route it names and at most one
+   * route, and every other mutation ends in `prunePersistedState`, so every other route is already within its
+   * limit: the state this leaves is the state the full prune leaves. Sorting every route's assets on every
+   * request cost the server's thread about 40 ms of a 786-request page load (Ruling 60 §5).
+   */
+  boundAfterRequest(route) {
+    if (this.routes.size > MAX_TRACKED_ROUTES || route.assets.size > MAX_TRACKED_ASSETS_PER_ROUTE + 1) {
+      this.prunePersistedState();
+      return;
+    }
+    if (route.assets.size <= MAX_TRACKED_ASSETS_PER_ROUTE) return;
+    let last = null;
+    for (const entry of route.assets) {
+      if (!last || compareTrackedAssets(last, entry) <= 0) last = entry;
+    }
+    if (last) route.assets.delete(last[0]);
   }
   getOrCreateRoute(routeKey, observedAtMs) {
     const normalized = normalizeDocumentRouteKey(routeKey);
@@ -743,9 +832,21 @@ var RouteHintIndex = class {
       depth: resolved.depth,
       observedAtMs
     });
-    this.prunePersistedState();
+    this.boundAfterRequest(route);
     this.queueSave();
     return true;
+  }
+  /**
+   * Drops one asset from every route: nothing a page runs asks for it any longer. A page that asks for it again
+   * records it again.
+   */
+  forget(url2) {
+    const key = normalizeHintUrl(url2);
+    if (!key) return false;
+    let dropped = false;
+    for (const route of this.routes.values()) dropped = route.assets.delete(key) || dropped;
+    if (dropped) this.queueSave();
+    return dropped;
   }
   getPrimaryRouteKey() {
     const routes = Array.from(this.routes.entries()).sort((a, b) => {
@@ -900,6 +1001,7 @@ var RouteHintIndex = class {
 };
 
 // src/core/startup-policy.ts
+init_esm_shims();
 import fs3 from "fs";
 var STARTUP_OBSERVATION_VERSION = 1;
 var STARTUP_POLICY_VERSION = 1;
@@ -1224,6 +1326,7 @@ function selectStartupPolicyPreloads(snapshot, routeKey) {
 }
 
 // src/core/resolver/module-resolver.ts
+init_esm_shims();
 import path2 from "path";
 import fs4 from "fs";
 var DEFAULT_CONDITIONS = ["import", "default"];
@@ -1405,13 +1508,15 @@ var ModuleResolver = class {
         }
       }
     }
-    return null;
+    return resolveSourceTwin(filepath);
   }
 };
 function normalizeResolveKind(kind) {
   const mapping = {
     PkgEsm: "pkg_esm",
     PkgCjs: "pkg_cjs",
+    ProviderEsm: "provider_esm",
+    ProviderCjs: "provider_cjs",
     Builtin: "builtin",
     Virtual: "virtual",
     Local: "local"
@@ -1423,6 +1528,7 @@ function normalizeResolveKind(kind) {
 }
 
 // src/core/watcher.ts
+init_esm_shims();
 import fs5 from "fs";
 import path3 from "path";
 import { EventEmitter } from "events";
@@ -1430,47 +1536,102 @@ function watchedPathStatus(stat) {
   if (stat === null) return "deleted";
   return stat.isFile() ? "changed" : "skipped";
 }
+var LISTING_MODULE_NAME = /^[^.].*\.(?:[cm]?[jt]sx?|json|d\.[cm]?ts)$/;
+function resolvableListingName(name) {
+  return LISTING_MODULE_NAME.test(name);
+}
+function appearableName(name) {
+  return !name.startsWith(".") && !name.endsWith("~");
+}
+var REFUSED_FOLDERS = /* @__PURE__ */ new Set(["node_modules", ".git", ".ionify"]);
+var REFUSED_FOLDERS_AND_OUTPUT = /* @__PURE__ */ new Set([...REFUSED_FOLDERS, "dist"]);
+function inRefusedWatchFolder(rootDir, target, outputAllowed = false) {
+  const refused = outputAllowed ? REFUSED_FOLDERS : REFUSED_FOLDERS_AND_OUTPUT;
+  const names = path3.relative(path3.resolve(rootDir), path3.resolve(target)).split(/[\\/]+/);
+  return names.some((name) => name !== ".." && refused.has(name));
+}
+function moduleListing(dir) {
+  try {
+    return fs5.readdirSync(dir).filter(resolvableListingName).sort().join("\n");
+  } catch {
+    return "\0missing";
+  }
+}
+var DEBOUNCE_MS = 100;
+var POLL_MS = 5e3;
 var IonifyWatcher = class extends EventEmitter {
   constructor(rootDir) {
     super();
     this.rootDir = rootDir;
   }
+  /**
+   * R41 DEV-EXIT-1: one fs.watch per directory, shared by every watched file in it. Each fs.watch on a directory
+   * is an OS watch stream (FSEvents on macOS); one per watched file opened and closed hundreds of identical
+   * streams (about 11.5 s of main-thread CPU at Dev stop on a 1234-module app). The events a file sees are the
+   * same: the directory callback dispatches by file name, as each per-file callback filtered before.
+   */
   watchers = /* @__PURE__ */ new Map();
+  dirWatchers = /* @__PURE__ */ new Map();
   debounce = /* @__PURE__ */ new Map();
+  settling = /* @__PURE__ */ new Map();
   lastEmitted = /* @__PURE__ */ new Map();
   polled = /* @__PURE__ */ new Set();
+  starts = /* @__PURE__ */ new Map();
+  /** Directories whose listing is watched (`watchListing`): a module name added or removed there is a change. */
+  listings = /* @__PURE__ */ new Map();
+  /** Directories watched for the files that appear in them (`watchDirectory`). */
+  directories = /* @__PURE__ */ new Set();
   isWatched(filePath) {
     const abs = path3.resolve(filePath);
     return this.watchers.has(abs) || this.polled.has(abs);
   }
+  /**
+   * `linkedSource` (Ruling 44 §10, F5 interim): a file DPL's proof lists as consumed from a linked package. It is
+   * admitted by that proof, so a built package's `dist/` is watched; `node_modules`, `.git` and `.ionify` stay refused.
+   */
   watchFile(filePath, options = {}) {
     const abs = path3.resolve(filePath);
     if (this.isWatched(abs)) return;
-    if (/(node_modules|\.git|\.ionify|dist)/.test(abs)) return;
-    if (!fs5.existsSync(abs) && !options.allowMissing) return;
+    if (inRefusedWatchFolder(this.rootDir, abs, options.linkedSource === true)) return;
+    const start = fs5.statSync(abs, { throwIfNoEntry: false }) ?? null;
+    if (!start && !options.allowMissing) return;
+    this.confirmStart(abs, start);
     try {
       const dir = path3.dirname(abs);
-      const watcher = fs5.watch(dir, (event, filename) => {
-        if (!filename) return;
-        const full = path3.join(dir, filename.toString());
-        if (full !== abs) return;
-        let stat = null;
-        try {
-          stat = fs5.statSync(abs);
-        } catch {
-          stat = null;
-        }
-        const status = watchedPathStatus(stat);
-        if (status === "skipped") return;
-        this.emitChange(abs, status, status === "changed" ? stat : null);
-      });
-      watcher.on("error", () => {
-        watcher.close();
-        this.watchers.delete(abs);
-      });
-      this.watchers.set(abs, watcher);
+      let shared = this.dirWatchers.get(dir);
+      if (!shared) {
+        const files = /* @__PURE__ */ new Set();
+        const watcher = fs5.watch(dir, (event, filename) => {
+          if (!filename) return;
+          const full = path3.join(dir, filename.toString());
+          if (!files.has(full)) {
+            if (event === "rename" && resolvableListingName(filename.toString())) this.listingEvent(dir);
+            if (event === "rename") this.appeared(full);
+            return;
+          }
+          let stat = null;
+          try {
+            stat = fs5.statSync(full);
+          } catch {
+            stat = null;
+          }
+          const status = watchedPathStatus(stat);
+          if (status === "skipped") return;
+          this.emitChange(full, status, status === "changed" ? stat : null);
+        });
+        watcher.on("error", () => {
+          watcher.close();
+          if (this.dirWatchers.get(dir)?.watcher === watcher) this.dirWatchers.delete(dir);
+          for (const file of files) this.watchers.delete(file);
+          files.clear();
+        });
+        shared = { watcher, files };
+        this.dirWatchers.set(dir, shared);
+      }
+      shared.files.add(abs);
+      this.watchers.set(abs, dir);
       this.polled.add(abs);
-      fs5.watchFile(abs, { interval: options.allowMissing ? 500 : 5e3 }, (curr, prev) => {
+      fs5.watchFile(abs, { interval: options.allowMissing ? 500 : POLL_MS }, (curr, prev) => {
         if (curr.mtimeMs !== prev.mtimeMs || curr.nlink !== prev.nlink) {
           const pathStatus = watchedPathStatus(curr.nlink === 0 ? null : curr);
           if (pathStatus === "skipped") return;
@@ -1492,101 +1653,254 @@ var IonifyWatcher = class extends EventEmitter {
       });
     }
   }
+  /**
+   * Ruling 44 §10 (F5 interim): report a module file added to or removed from `dir` (a linked package directory whose
+   * listing DPL's proof binds) as a change of `dir` itself. Rides the directory's shared fs.watch; a name that cannot
+   * be a module (dotfiles, editor and compiler temporaries) is no change. Refused like `watchFile` with `linkedSource`.
+   */
+  watchListing(dirPath) {
+    const dir = path3.resolve(dirPath);
+    if (this.listings.has(dir) || inRefusedWatchFolder(this.rootDir, dir, true)) return;
+    let shared = this.dirWatchers.get(dir);
+    if (!shared) {
+      const files = /* @__PURE__ */ new Set();
+      try {
+        const watcher = fs5.watch(dir, (event, filename) => {
+          if (!filename) return;
+          const full = path3.join(dir, filename.toString());
+          if (files.has(full)) {
+            let stat = null;
+            try {
+              stat = fs5.statSync(full);
+            } catch {
+              stat = null;
+            }
+            const status = watchedPathStatus(stat);
+            if (status !== "skipped") this.emitChange(full, status, status === "changed" ? stat : null);
+            return;
+          }
+          if (event === "rename" && resolvableListingName(filename.toString())) this.listingEvent(dir);
+          if (event === "rename") this.appeared(full);
+        });
+        watcher.on("error", () => {
+          watcher.close();
+          if (this.dirWatchers.get(dir)?.watcher === watcher) this.dirWatchers.delete(dir);
+          for (const file of files) this.watchers.delete(file);
+          files.clear();
+          this.listings.delete(dir);
+          this.directories.delete(dir);
+        });
+        shared = { watcher, files };
+        this.dirWatchers.set(dir, shared);
+      } catch {
+        return;
+      }
+    }
+    this.listings.set(dir, moduleListing(dir));
+  }
+  /**
+   * Watch `dir` for files that appear in it (`appear`), with no file of it watched: the folder above a directory an
+   * import was answered from (`./feature` answered with `feature/index.ts`), where `feature.ts` would be created.
+   * Rides the directory's shared fs.watch and is refused like `watchFile`.
+   */
+  watchDirectory(dirPath, options = {}) {
+    const dir = path3.resolve(dirPath);
+    if (this.directories.has(dir) || inRefusedWatchFolder(this.rootDir, dir, options.linkedSource === true)) return;
+    if (!this.dirWatchers.has(dir)) {
+      const files = /* @__PURE__ */ new Set();
+      try {
+        const watcher = fs5.watch(dir, (event, filename) => {
+          if (!filename) return;
+          const full = path3.join(dir, filename.toString());
+          if (files.has(full)) {
+            let stat = null;
+            try {
+              stat = fs5.statSync(full);
+            } catch {
+              stat = null;
+            }
+            const status = watchedPathStatus(stat);
+            if (status !== "skipped") this.emitChange(full, status, status === "changed" ? stat : null);
+            return;
+          }
+          if (event === "rename" && resolvableListingName(filename.toString())) this.listingEvent(dir);
+          if (event === "rename") this.appeared(full);
+        });
+        watcher.on("error", () => {
+          watcher.close();
+          if (this.dirWatchers.get(dir)?.watcher === watcher) this.dirWatchers.delete(dir);
+          for (const file of files) this.watchers.delete(file);
+          files.clear();
+          this.listings.delete(dir);
+          this.directories.delete(dir);
+        });
+        this.dirWatchers.set(dir, { watcher, files });
+      } catch {
+        return;
+      }
+    }
+    this.directories.add(dir);
+  }
+  /** A name that is not a watched file was added to, or removed from, a watched directory: reported when it is a file now. */
+  appeared(full) {
+    if (!appearableName(path3.basename(full)) || this.listenerCount("appear") === 0) return;
+    fs5.stat(full, (error, stat) => {
+      if (!error && stat.isFile() && !this.isWatched(full)) this.emit("appear", full);
+    });
+  }
+  isListingWatched(dirPath) {
+    return this.listings.has(path3.resolve(dirPath));
+  }
+  unwatchListing(dirPath) {
+    const dir = path3.resolve(dirPath);
+    if (!this.listings.delete(dir)) return;
+    const shared = this.dirWatchers.get(dir);
+    if (shared && shared.files.size === 0 && !this.directories.has(dir)) {
+      shared.watcher.close();
+      this.dirWatchers.delete(dir);
+    }
+    this.debounce.delete(dir);
+    this.lastEmitted.delete(dir);
+  }
+  /** A rename of a module name in a listed directory: a change only when the set of module names moved (an atomic save keeps it). */
+  listingEvent(dir) {
+    const before = this.listings.get(dir);
+    if (before === void 0) return;
+    const now = moduleListing(dir);
+    if (now === before) return;
+    this.listings.set(dir, now);
+    let stat = null;
+    try {
+      stat = fs5.statSync(dir);
+    } catch {
+      stat = null;
+    }
+    this.emitChange(dir, stat ? "changed" : "deleted", stat);
+  }
+  /**
+   * fs.watch starts its stream, and fs.watchFile takes the state it compares with, only after watchFile() returns.
+   * A save in between was seen by neither: the poll took the saved file as its starting state, so the edit was never
+   * reported (12 of 60 saves under disk load). The state at the call is compared once, after the first poll interval.
+   */
+  confirmStart(abs, start) {
+    const timer = setTimeout(() => {
+      fs5.stat(abs, (error, now) => {
+        if (this.starts.get(abs) !== timer) return;
+        this.starts.delete(abs);
+        const stat = error ? null : now;
+        if (stat?.mtimeMs === start?.mtimeMs && stat?.size === start?.size) return;
+        const status = watchedPathStatus(stat);
+        if (status === "skipped") return;
+        const sent = this.lastEmitted.get(abs);
+        if (stat ? sent?.endsWith(`:${stat.mtimeMs}:${stat.size}`) : sent === "deleted") return;
+        this.emitChange(abs, stat && !start ? "added" : status, stat);
+      });
+    }, POLL_MS);
+    this.starts.set(abs, timer.unref());
+  }
   emitChange(abs, status, stat) {
     const now = Date.now();
     const last = this.debounce.get(abs) || 0;
-    if (now - last < 100) return;
-    const fingerprint = status === "deleted" ? "deleted" : stat ? `${status}:${stat.mtimeMs}:${stat.size}` : `${status}:unknown`;
+    if (now - last < DEBOUNCE_MS) {
+      if (!this.settling.has(abs)) {
+        this.settling.set(abs, setTimeout(() => this.settle(abs), DEBOUNCE_MS - (now - last)).unref());
+      }
+      return;
+    }
+    const fingerprint = status === "deleted" ? "deleted" : stat ? `file:${stat.mtimeMs}:${stat.size}` : `${status}:unknown`;
     if (this.lastEmitted.get(abs) === fingerprint) return;
     this.debounce.set(abs, now);
     this.lastEmitted.set(abs, fingerprint);
     this.emit("change", abs, status);
   }
+  settle(abs) {
+    this.settling.delete(abs);
+    let stat = null;
+    try {
+      stat = fs5.statSync(abs);
+    } catch {
+      stat = null;
+    }
+    const status = watchedPathStatus(stat);
+    if (status !== "skipped") this.emitChange(abs, status, stat);
+  }
   unwatchFile(filePath) {
     const abs = path3.resolve(filePath);
-    const watcher = this.watchers.get(abs);
-    if (watcher) watcher.close();
+    const dir = this.watchers.get(abs);
+    const shared = dir !== void 0 ? this.dirWatchers.get(dir) : void 0;
+    if (shared) {
+      shared.files.delete(abs);
+      if (shared.files.size === 0 && !this.listings.has(dir) && !this.directories.has(dir)) {
+        shared.watcher.close();
+        this.dirWatchers.delete(dir);
+      }
+    }
     fs5.unwatchFile(abs);
     this.watchers.delete(abs);
     this.polled.delete(abs);
+    clearTimeout(this.starts.get(abs));
+    this.starts.delete(abs);
+    clearTimeout(this.settling.get(abs));
+    this.settling.delete(abs);
     this.debounce.delete(abs);
     this.lastEmitted.delete(abs);
   }
   closeAll() {
-    for (const [abs, w] of this.watchers) {
-      w.close();
-      fs5.unwatchFile(abs);
-    }
+    for (const { watcher } of this.dirWatchers.values()) watcher.close();
+    this.dirWatchers.clear();
+    this.listings.clear();
+    this.directories.clear();
+    for (const abs of this.watchers.keys()) fs5.unwatchFile(abs);
     this.watchers.clear();
     for (const abs of this.polled) {
       fs5.unwatchFile(abs);
     }
     this.polled.clear();
+    for (const timer of this.starts.values()) clearTimeout(timer);
+    this.starts.clear();
+    for (const timer of this.settling.values()) clearTimeout(timer);
+    this.settling.clear();
     this.debounce.clear();
     this.lastEmitted.clear();
   }
 };
 
-// src/core/refresh/refreshEligibility.ts
-function containsJSX(code) {
-  const sample = code.slice(0, 8 * 1024);
-  if (sample.includes("React.createElement")) return true;
-  if (/\bjsx(?:s)?\s*\(/.test(sample)) return true;
-  if (sample.includes("<>") || sample.includes("</>")) return true;
-  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*\/>/.test(sample)) return true;
-  if (/<[A-Za-z][A-Za-z0-9.$_-]*\b[^>]*>/.test(sample) && /<\/[A-Za-z]/.test(sample)) {
-    return true;
-  }
-  return false;
-}
-var REACT_REFRESH_SESSION_ENV = "IONIFY_REACT_REFRESH";
-var REACT_REFRESH_OFF_MARKER = "react-refresh-off:v1";
-var REACT_REFRESH_REFUSED = "IONIFY_REACT_REFRESH_REFUSED";
-var ReactRefreshRefusedError = class extends Error {
-  code = REACT_REFRESH_REFUSED;
-  constructor(message) {
-    super(message);
-    this.name = "ReactRefreshRefusedError";
-  }
-};
-function resolveReactRefreshSession(input) {
-  const production = input.effectiveNodeEnv === "production";
-  const source = input.fromDefine ? 'the define "process.env.NODE_ENV": "production"' : "NODE_ENV=production";
-  if (production && input.fastRefresh === true) {
-    throw new ReactRefreshRefusedError(
-      `${REACT_REFRESH_REFUSED}: fastRefresh is requested, but ${source} selects React's production build, which has no Refresh runtime. Remove fastRefresh or the production NODE_ENV.`
-    );
-  }
-  if (input.fastRefresh === false) return { active: false, reason: "fastRefresh: false" };
-  if (production) return { active: false, reason: source };
-  return { active: true, reason: null };
-}
-function setReactRefreshSession(session) {
-  if (session.active) delete process.env[REACT_REFRESH_SESSION_ENV];
-  else process.env[REACT_REFRESH_SESSION_ENV] = "off";
-}
-function reactRefreshSessionOff() {
-  return process.env[REACT_REFRESH_SESSION_ENV] === "off";
-}
-function isReactRefreshBoundaryChange(ext, status) {
-  if (status === "deleted" || reactRefreshSessionOff()) return false;
-  return ext === ".tsx" || ext === ".jsx";
-}
-function shouldUseReactRefresh(options) {
-  const { ext, code, isDev, config } = options;
-  if (!isDev) return false;
-  if (config?.fastRefresh === false) return false;
-  if (reactRefreshSessionOff()) return false;
-  if (ext === ".jsx" || ext === ".tsx") return containsJSX(code);
-  if (ext === ".js" || ext === ".ts" || ext === ".mjs" || ext === ".mts") return containsJSX(code);
-  return false;
-}
-
 // src/core/transform.ts
+init_esm_shims();
+import nodePath from "path";
+var WORKSPACE_FILE_PREFIX = "ws:";
+function storedResolution(resolved, workspaceRoot) {
+  if (resolved === null) return null;
+  const relative = nodePath.relative(workspaceRoot, resolved);
+  if (!relative || relative.startsWith("..") || nodePath.isAbsolute(relative)) return resolved;
+  return WORKSPACE_FILE_PREFIX + relative.split(nodePath.sep).join("/");
+}
+function isLinkedSourceDecisionFact(value) {
+  return Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && typeof value[1] === "boolean";
+}
+function linkedSourceDecisionsCurrent(facts, workspaceRoot) {
+  for (const [stored, servedAsSource] of facts) {
+    const target = stored.startsWith(WORKSPACE_FILE_PREFIX) ? nodePath.join(workspaceRoot, ...stored.slice(WORKSPACE_FILE_PREFIX.length).split("/")) : stored;
+    if (linkedSourceModulePath(target) !== null !== servedAsSource) return false;
+  }
+  return true;
+}
+function isLocalResolutionFact(value) {
+  return Array.isArray(value) && value.length === 2 && typeof value[0] === "string" && (value[1] === null || typeof value[1] === "string");
+}
+function localResolutionsCurrent(facts, importerPath, workspaceRoot) {
+  for (const [specifier, stored] of facts) {
+    if (storedResolution(resolveImport(specifier, importerPath), workspaceRoot) !== stored) return false;
+  }
+  return true;
+}
 var TransformCache = class {
   store = /* @__PURE__ */ new Map();
   hits = 0;
   misses = 0;
+  // Diagnostic only: persistent Transform CAS outcomes after an in-memory miss (reuse vs recompute).
+  casHits = 0;
+  casMisses = 0;
   maxEntries;
   constructor(maxEntries) {
     const envMax = process.env.IONIFY_DEV_TRANSFORM_CACHE_MAX;
@@ -1622,10 +1936,16 @@ var TransformCache = class {
       this.store.delete(sorted[i][0]);
     }
   }
+  noteCasOutcome(hit) {
+    if (hit) this.casHits += 1;
+    else this.casMisses += 1;
+  }
   metrics() {
     return {
       hits: this.hits,
       misses: this.misses,
+      casHits: this.casHits,
+      casMisses: this.casMisses,
       size: this.store.size,
       max: this.maxEntries
     };
@@ -1637,7 +1957,11 @@ var TransformEngine = class {
   cacheEnabled;
   // Bump when the on-disk transform output format or semantics change.
   // Included in CAS paths so restarts never serve stale transformed output.
-  cacheVersion = "v7";
+  // v9 (Ruling 62 §3.2-§3.4): import attributes are settled by the module an import resolves to, and a template
+  // literal without substitutions is a literal request. A v8 entry holds the earlier output for both.
+  // v10 (Ruling 67 §4/§5): an application namespace import of a dependency is its export surface (`?surface`), and
+  // every entry carries the linked-source decisions it was rewritten by. A v9 entry has neither.
+  cacheVersion = "v10";
   casRoot;
   versionHash;
   constructor(options) {
@@ -1650,29 +1974,34 @@ var TransformEngine = class {
     this.loaders.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
   async run(ctx) {
-    const { getCacheKey: getCacheKey2 } = await import("../cache-VUJB46GQ.js");
-    const path22 = await import("path");
-    const fs20 = await import("fs");
+    const { getCacheKey: getCacheKey2 } = await import("../cache-GYBHVART.js");
+    const path21 = await import("path");
+    const fs18 = await import("fs");
+    const { vendorPackV2RewriteEnabled, vendorPackV2RoutesCurrent } = await import("../js-5DRDORAC.js");
     const moduleHash = ctx.moduleHash || getCacheKey2(ctx.code);
+    const routingRoot = ctx.config?.root ? path21.resolve(ctx.config.root) : process.cwd();
+    const routingEnabled = vendorPackV2RewriteEnabled(ctx.config);
+    const routingCurrent = (routing) => !!routing && routing.enabled === routingEnabled && vendorPackV2RoutesCurrent(routingRoot, routing.routes);
     const workspaceRoot = resolveWorkspaceRoot(ctx.config?.root);
-    const importerPath = fs20.existsSync(ctx.path) ? fs20.realpathSync(ctx.path) : path22.resolve(ctx.path);
+    const importerPath = fs18.existsSync(ctx.path) ? fs18.realpathSync(ctx.path) : path21.resolve(ctx.path);
     const importerId = toWsModuleId(importerPath, workspaceRoot) ?? importerPath;
     const keyParts = [moduleHash, importerId, ctx.ext];
     if (isOxcDeclarationMisread(importerPath)) keyParts.push(TRANSFORM_SOURCE_TYPE_MARKER);
     if (ctx.code.includes(".json")) keyParts.push(JSON_MODULE_MARKER);
     if (reactRefreshSessionOff()) keyParts.push(REACT_REFRESH_OFF_MARKER);
+    if (linkedSourceTakesDplRules(importerPath)) keyParts.push(LINKED_DPL_RULES_MARKER);
     const transformHash = getCacheKey2(JSON.stringify(keyParts));
     const loaderSig = `${this.cacheVersion}|${this.loaders.map((l) => l.name || "loader").join("|")}`;
     const loaderHash = getCacheKey2(loaderSig);
     const memKey = `${workspaceRoot}-${this.versionHash ?? ""}-${transformHash}-${loaderHash}`;
-    const casDir = this.casRoot && this.versionHash ? path22.join(this.casRoot, this.versionHash, this.cacheVersion, loaderHash, transformHash) : null;
-    const casFile = casDir ? path22.join(casDir, "transformed.js") : null;
-    const casMapFile = casDir ? path22.join(casDir, "transformed.js.map") : null;
-    const casMetaFile = casDir ? path22.join(casDir, "transform.meta.json") : null;
+    const casDir = this.casRoot && this.versionHash ? path21.join(this.casRoot, this.versionHash, this.cacheVersion, loaderHash, transformHash) : null;
+    const casFile = casDir ? path21.join(casDir, "transformed.js") : null;
+    const casMapFile = casDir ? path21.join(casDir, "transformed.js.map") : null;
+    const casMetaFile = casDir ? path21.join(casDir, "transform.meta.json") : null;
     const debug = process.env.IONIFY_DEV_TRANSFORM_CACHE_DEBUG === "1";
-    if (this.cacheEnabled) {
+    if (this.cacheEnabled && !ctx.fresh) {
       const memHit = transformCache.get(memKey);
-      if (memHit && restoreCachedDepRegistrations(memHit.dependencyEntries, workspaceRoot)) {
+      if (memHit && routingCurrent(memHit.vendorPackRouting) && restoreCachedDepRegistrations(memHit.dependencyEntries, workspaceRoot) && surfaceFactsCurrent(memHit.dependencySurfaces) && localResolutionsCurrent(memHit.localResolutions, ctx.path, workspaceRoot) && linkedSourceDecisionsCurrent(memHit.linkedSourceDecisions, workspaceRoot)) {
         if (debug) {
           console.log(`[Dev Cache] HIT mem key=${memKey} size=${transformCache.metrics().size}`);
         }
@@ -1683,22 +2012,39 @@ var TransformEngine = class {
           runtimeDependencies: memHit.runtimeDependencies
         };
       }
-      if (casFile && casMetaFile && fs20.existsSync(casFile) && fs20.existsSync(casMetaFile)) {
+      if (casFile && casMetaFile && fs18.existsSync(casFile) && fs18.existsSync(casMetaFile)) {
         try {
-          const code = fs20.readFileSync(casFile, "utf8");
-          const meta = JSON.parse(fs20.readFileSync(casMetaFile, "utf8"));
-          if (meta.version !== 3 || meta.importerId !== importerId || meta.codeHash !== getCacheKey2(code) || typeof meta.hasMap !== "boolean" || !Array.isArray(meta.dependencyEntries) || !Array.isArray(meta.runtimeDependencies) || !meta.runtimeDependencies.every(
+          const code = fs18.readFileSync(casFile, "utf8");
+          const meta = JSON.parse(fs18.readFileSync(casMetaFile, "utf8"));
+          const routing = meta.vendorPackRouting;
+          if (meta.version !== 7 || !Array.isArray(meta.dependencySurfaces) || !meta.dependencySurfaces.every(isSurfaceFact) || !Array.isArray(meta.localResolutions) || !meta.localResolutions.every(isLocalResolutionFact) || !Array.isArray(meta.linkedSourceDecisions) || !meta.linkedSourceDecisions.every(isLinkedSourceDecisionFact) || !routing || typeof routing !== "object" || typeof routing.enabled !== "boolean" || !Array.isArray(routing.routes) || !routing.routes.every(
+            (route) => route !== null && typeof route === "object" && typeof route.fileName === "string" && (route.packFile === null || typeof route.packFile === "string")
+          ) || meta.importerId !== importerId || meta.codeHash !== getCacheKey2(code) || typeof meta.hasMap !== "boolean" || !Array.isArray(meta.dependencyEntries) || !Array.isArray(meta.runtimeDependencies) || !meta.runtimeDependencies.every(
             (dependency) => dependency !== null && typeof dependency === "object" && typeof dependency.specifier === "string" && dependency.specifier.length > 0 && (dependency.kind === "static" || dependency.kind === "dynamic")
           )) {
             throw new Error("incomplete transform metadata");
           }
-          const map = meta.hasMap ? casMapFile && fs20.existsSync(casMapFile) ? fs20.readFileSync(casMapFile, "utf8") : (() => {
+          if (!routingCurrent(routing)) {
+            throw new Error("vendor-pack routing changed");
+          }
+          const map = meta.hasMap ? casMapFile && fs18.existsSync(casMapFile) ? fs18.readFileSync(casMapFile, "utf8") : (() => {
             throw new Error("missing transform source map");
           })() : void 0;
           const dependencyEntries = meta.dependencyEntries;
           const runtimeDependencies = meta.runtimeDependencies;
           if (!restoreCachedDepRegistrations(dependencyEntries, workspaceRoot)) {
             throw new Error("unrestorable transform dependency metadata");
+          }
+          if (!surfaceFactsCurrent(meta.dependencySurfaces)) {
+            throw new Error("dependency surface changed");
+          }
+          const storedResolutions = meta.localResolutions;
+          if (!localResolutionsCurrent(storedResolutions, ctx.path, workspaceRoot)) {
+            throw new Error("an import resolves to another file");
+          }
+          const storedDecisions = meta.linkedSourceDecisions;
+          if (!linkedSourceDecisionsCurrent(storedDecisions, workspaceRoot)) {
+            throw new Error("a linked-source decision changed");
           }
           const parsed = { code, map, dependencyEntries, runtimeDependencies };
           transformCache.set(memKey, {
@@ -1708,15 +2054,21 @@ var TransformEngine = class {
             map: parsed.map,
             dependencyEntries,
             runtimeDependencies,
+            vendorPackRouting: routing,
+            dependencySurfaces: meta.dependencySurfaces,
+            localResolutions: storedResolutions,
+            linkedSourceDecisions: storedDecisions,
             timestamp: Date.now()
           });
           if (debug) {
             console.log(`[Dev Cache] HIT cas key=${memKey} size=${transformCache.metrics().size}`);
           }
+          transformCache.noteCasOutcome(true);
           return parsed;
         } catch {
         }
       }
+      if (casFile) transformCache.noteCasOutcome(false);
     }
     let working = { ...ctx };
     let result = {
@@ -1724,9 +2076,16 @@ var TransformEngine = class {
       dependencyEntries: [],
       runtimeDependencies: []
     };
+    let vendorPackRoutes = [];
+    const dependencySurfaces = [];
+    const localResolutions = /* @__PURE__ */ new Map();
+    const linkedSourceDecisions = /* @__PURE__ */ new Map();
+    let routingKnown = true;
     for (const loader of this.loaders) {
       if (!loader.test(working)) continue;
       const output = await loader.transform({ ...working, code: result.code });
+      if (output && output.vendorPackRoutes === null) routingKnown = false;
+      else if (output && output.vendorPackRoutes) vendorPackRoutes = output.vendorPackRoutes;
       if (output && output.code !== void 0) {
         const dependencyEntries = [
           ...result.dependencyEntries ?? [],
@@ -1739,6 +2098,19 @@ var TransformEngine = class {
           ...result.runtimeDependencies ?? [],
           ...output.runtimeDependencies ?? []
         ];
+        const {
+          dependencySurfaces: surfaces,
+          localResolutions: resolutions,
+          linkedSourceDecisions: decisions,
+          ...emitted
+        } = output;
+        dependencySurfaces.push(...surfaces ?? []);
+        for (const [specifier, resolved] of resolutions ?? []) {
+          localResolutions.set(specifier, storedResolution(resolved, workspaceRoot));
+        }
+        for (const [target, servedAsSource] of decisions ?? []) {
+          linkedSourceDecisions.set(storedResolution(target, workspaceRoot), servedAsSource);
+        }
         const uniqueRuntimeDependencies = Array.from(
           new Map(
             runtimeDependencies.map((dependency) => [
@@ -1751,14 +2123,17 @@ var TransformEngine = class {
         );
         result = {
           ...result,
-          ...output,
+          ...emitted,
           dependencyEntries: uniqueDependencyEntries,
           runtimeDependencies: uniqueRuntimeDependencies
         };
         working = { ...working, code: result.code };
       }
     }
-    if (this.cacheEnabled) {
+    const vendorPackRouting = { enabled: routingEnabled, routes: vendorPackRoutes };
+    const resolutionFacts = [...localResolutions].sort((a, b) => a[0].localeCompare(b[0]));
+    const decisionFacts = [...linkedSourceDecisions].sort((a, b) => a[0].localeCompare(b[0]));
+    if (this.cacheEnabled && routingKnown) {
       transformCache.set(memKey, {
         hash: moduleHash,
         loaderHash,
@@ -1766,43 +2141,51 @@ var TransformEngine = class {
         map: result.map,
         dependencyEntries: result.dependencyEntries ?? [],
         runtimeDependencies: result.runtimeDependencies ?? [],
+        vendorPackRouting,
+        dependencySurfaces,
+        localResolutions: resolutionFacts,
+        linkedSourceDecisions: decisionFacts,
         timestamp: Date.now()
       });
       if (casFile && casMetaFile) {
         const tempFiles = [];
         try {
-          fs20.mkdirSync(path22.dirname(casFile), { recursive: true });
+          fs18.mkdirSync(path21.dirname(casFile), { recursive: true });
           const suffix = `.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
           const codeTmp = `${casFile}${suffix}`;
           const metaTmp = `${casMetaFile}${suffix}`;
           tempFiles.push(codeTmp, metaTmp);
-          fs20.writeFileSync(codeTmp, result.code, "utf8");
+          fs18.writeFileSync(codeTmp, result.code, "utf8");
           let mapTmp = null;
           if (result.map && casMapFile) {
             mapTmp = `${casMapFile}${suffix}`;
             tempFiles.push(mapTmp);
-            fs20.writeFileSync(mapTmp, typeof result.map === "string" ? result.map : JSON.stringify(result.map), "utf8");
+            fs18.writeFileSync(mapTmp, typeof result.map === "string" ? result.map : JSON.stringify(result.map), "utf8");
           }
-          fs20.writeFileSync(
+          fs18.writeFileSync(
             metaTmp,
             JSON.stringify({
-              version: 3,
+              version: 7,
               importerId,
               codeHash: getCacheKey2(result.code),
               hasMap: Boolean(result.map),
               dependencyEntries: result.dependencyEntries ?? [],
-              runtimeDependencies: result.runtimeDependencies ?? []
+              runtimeDependencies: result.runtimeDependencies ?? [],
+              vendorPackRouting,
+              dependencySurfaces,
+              localResolutions: resolutionFacts,
+              linkedSourceDecisions: decisionFacts
             }),
             "utf8"
           );
-          fs20.renameSync(codeTmp, casFile);
-          if (mapTmp && casMapFile) fs20.renameSync(mapTmp, casMapFile);
-          fs20.renameSync(metaTmp, casMetaFile);
+          fs18.renameSync(codeTmp, casFile);
+          if (mapTmp && casMapFile) fs18.renameSync(mapTmp, casMapFile);
+          fs18.renameSync(metaTmp, casMetaFile);
         } catch {
         } finally {
           for (const tempFile of tempFiles) {
             try {
-              if (fs20.existsSync(tempFile)) fs20.unlinkSync(tempFile);
+              if (fs18.existsSync(tempFile)) fs18.unlinkSync(tempFile);
             } catch {
             }
           }
@@ -1818,7 +2201,338 @@ var TransformEngine = class {
 };
 
 // src/core/hmr.ts
+init_esm_shims();
+import { randomBytes } from "crypto";
+
+// src/core/hmr-propagation.ts
+init_esm_shims();
+import { parse } from "es-module-lexer";
+var HMR_QUERY = "ionify-hmr";
+var LOADED_REGISTRY = "__IONIFY_HMR_LOADED__";
+var SCRIPT_EXTENSIONS = [".mjs", ".js", ".ts", ".tsx", ".jsx", ".cjs", ".mts", ".cts"];
+var SCRIPT_PATH_SOURCE = `(?:${SCRIPT_EXTENSIONS.map((ext) => ext.replace(".", "\\.")).join("|")})$`;
+var UNMARKED_PATH_SOURCE = "^/(?:@deps/|__ionify)";
+var IDENTITY_PATH_PREFIX = "/__ionify__/modules/";
+var MARKED_SCRIPT_SOURCE = `(path,script,unmarked)=>{if(path.startsWith(${JSON.stringify(IDENTITY_PATH_PREFIX)})){try{return script.test(atob(path.slice(${IDENTITY_PATH_PREFIX.length}).replace(/-/g,"+").replace(/_/g,"/")))}catch{return false}}return script.test(path)&&!unmarked.test(path)}`;
+var SCRIPT_PATH = new RegExp(SCRIPT_PATH_SOURCE);
+var UNMARKED_PATH = new RegExp(UNMARKED_PATH_SOURCE);
+var markedScriptRule = new Function(`return ${MARKED_SCRIPT_SOURCE}`)();
+var markedScript = (path21) => markedScriptRule(path21, SCRIPT_PATH, UNMARKED_PATH);
+var ASKED_REGISTRY = "__IONIFY_ASKED__";
+var ASKED = `(globalThis.${ASKED_REGISTRY}??=new Set)`;
+var hooksOf = (source) => (source.match(/\buse(?:[A-Z][\w$]*)?\b/g) ?? []).join();
+var pathOf = (specifier) => {
+  const path21 = specifier.split(/[?#]/, 1)[0];
+  try {
+    return decodeURI(path21);
+  } catch {
+    return path21;
+  }
+};
+function withHmrVersion(url2, version) {
+  return `${url2}${url2.includes("?") ? "&" : "?"}${HMR_QUERY}=${version}`;
+}
+function withoutHmrVersion(url2) {
+  return url2.replace(/([?&])ionify-hmr=\d+(&|$)/, (_match, open, close) => close ? open : "");
+}
+var SERVED_MODULE_SPECIFIER = /["'`]\/(?:@deps|__ionify__)\//;
+function dependencyHeaderEnd(code) {
+  let offset = 0;
+  while (offset < code.length) {
+    const lineEnd = code.indexOf("\n", offset);
+    const next = lineEnd === -1 ? code.length : lineEnd + 1;
+    const line = code.slice(offset, next).trim();
+    const header = line === "" || line.startsWith("//") || /^import\s*(?:["'`]|[\w$*{][^;]*\sfrom\s*["'`][^"'`]*["'`]\s*;?$)/.test(line) || /^export\s*(?:\*|\{[^}]*\})[^;]*\sfrom\s*["'`][^"'`]*["'`]\s*;?$/.test(line);
+    if (!header) return offset;
+    offset = next;
+  }
+  return code.length;
+}
+var LEADING_TRIVIA = /^(?:#![^\n]*\n)?(?:\s+|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/|(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')(?:[ \t]*;|(?=[ \t]*(?:\/\/[^\n]*)?\r?\n(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(?!(?:in|instanceof)\b)[A-Za-z_$"'])))*/;
+var EVALUATING_REGISTRY = "__IONIFY_EVALUATING__";
+var EVALUATED_REGISTRY = "__IONIFY_EVALUATED__";
+function withEvaluationMarks(url2, code) {
+  const at = LEADING_TRIVIA.exec(code)?.[0].length ?? 0;
+  const key = JSON.stringify(url2);
+  const end = `
+globalThis.${EVALUATING_REGISTRY}?.delete(${key});(globalThis.${EVALUATED_REGISTRY}??=new Set).add(${key});
+`;
+  if (/^["']/.test(code.slice(at, at + 1))) return code + end;
+  return `${code.slice(0, at)};(globalThis.${EVALUATING_REGISTRY}??=new Set).add(${key});${code.slice(at)}${end}`;
+}
+var HmrModuleGraph = class {
+  served = /* @__PURE__ */ new Map();
+  importers = /* @__PURE__ */ new Map();
+  versions = /* @__PURE__ */ new Map();
+  /** Style requests an importer makes with an explicit mode (`x.css?module`). */
+  styleQueries = /* @__PURE__ */ new Map();
+  /** Every module some served module has named in an import. One that was served and is not here was asked for by a page. */
+  imported = /* @__PURE__ */ new Set();
+  /** Served modules whose file changed after they were served: what they import now is known when they are served again. */
+  unread = /* @__PURE__ */ new Set();
+  lastVersion = 0;
+  /**
+   * Records one served script (`source` as written, `code` as sent) and returns the code with the current version of
+   * each module it imports. `readAt`: the module's version when `source` was read (`versionOf`, taken before the read).
+   * A boundary registers with it, so a page can tell an answer that was in flight during an update (text from before
+   * it) from one read after it.
+   *
+   * An `import()` also says what it asks for, before it asks (`ASKED_REGISTRY`): the page that evaluated it expects
+   * that script, and a script that was asked for, fetched and never ran to its end is one the page could not run. A
+   * preload leaves the same trace in the browser as an import, so the page cannot tell them apart by itself. The mark
+   * is one expression in the place of the specifier: nothing is awaited, no promise is touched, no line moves.
+   */
+  serve(url2, absPath, source, code, root, readAt = 0) {
+    const imports = /* @__PURE__ */ new Set();
+    const values = /* @__PURE__ */ new Set();
+    const inserts = [];
+    let records;
+    try {
+      records = parse(code)[0];
+    } catch {
+      return code;
+    }
+    for (const record of records) {
+      const specifier = record.n;
+      const dynamic = record.d > -1;
+      if (specifier === void 0) {
+        const text = dynamic ? code.slice(record.s, record.e) : "";
+        if (text.trim() && !text.includes(",") && code[record.se - 1] === ")") {
+          inserts.push(
+            [record.s, `(v=>(typeof v=="string"&&${ASKED}.add(${JSON.stringify(`${url2}
+`)}+v),v))(`],
+            [record.e, ")"]
+          );
+        }
+        continue;
+      }
+      if (!specifier.startsWith("/")) continue;
+      if (/[?&](?:shared)?worker\b/.test(specifier)) continue;
+      const target = pathOf(specifier);
+      imports.add(target);
+      const mode = /\?(module|raw|url)\b/.exec(specifier);
+      if (mode?.[1] === "module") this.styleQueries.set(target, "?module");
+      else if (mode) values.add(target);
+      const quote = dynamic ? code[record.s] : "";
+      if ((quote === '"' || quote === "'") && code[record.e - 1] === quote && !mode && markedScript(target)) {
+        inserts.push([record.s, `${ASKED}.add(${JSON.stringify(target)})&&`]);
+      }
+      const version = this.versions.get(target);
+      if (version === void 0 || specifier.includes("#")) continue;
+      inserts.push([dynamic ? record.e - 1 : record.e, `${specifier.includes("?") ? "&" : "?"}${HMR_QUERY}=${version}`]);
+    }
+    inserts.sort((a, b) => a[0] - b[0]);
+    let out = "";
+    let last = 0;
+    for (const [at, text] of inserts) {
+      out += code.slice(last, at) + text;
+      last = at;
+    }
+    for (const previous of this.served.get(url2)?.imports ?? []) {
+      if (!imports.has(previous)) this.importers.get(previous)?.delete(url2);
+    }
+    for (const target of imports) {
+      this.imported.add(target);
+      if (!this.importers.has(target)) this.importers.set(target, /* @__PURE__ */ new Set());
+      this.importers.get(target).add(url2);
+    }
+    const boundary = !root && code.includes("__ionifyRefresh__");
+    this.served.set(url2, { absPath, imports, values, boundary, root, hooks: hooksOf(source) });
+    this.unread.delete(url2);
+    const versioned = out + code.slice(last);
+    return boundary ? `${versioned}
+(globalThis.${LOADED_REGISTRY} ??= new Map()).set(${JSON.stringify(url2)}, import.meta.url, ${readAt});
+` : versioned;
+  }
+  /**
+   * Ruling 45 §8: records a served dependency (DPL) module as an ordinary importer, as `serve` does for a source module,
+   * so a change of a linked source module it imports reaches it and every module above it, and a page that evaluates it
+   * again binds the same new instances as the application. DPL output names its imports in a leading header; only that
+   * header is lexed, unless the rest names a served module too (then the whole module is).
+   */
+  serveDependency(url2, code) {
+    const headerEnd = dependencyHeaderEnd(code);
+    const rest = code.slice(headerEnd);
+    if (headerEnd === code.length || SERVED_MODULE_SPECIFIER.test(rest)) {
+      return this.serve(url2, "", "", code, false);
+    }
+    return this.serve(url2, "", "", code.slice(0, headerEnd), false) + rest;
+  }
+  /** Whether a served module imports `url` now. */
+  isImported(url2) {
+    return (this.importers.get(url2)?.size ?? 0) > 0;
+  }
+  /** Whether a page of this session can have loaded the module. */
+  has(url2) {
+    return this.served.has(url2) || (this.importers.get(url2)?.size ?? 0) > 0;
+  }
+  /** The source files of the served modules that import `url`. */
+  importersOf(url2) {
+    const found = [];
+    for (const importer of this.importers.get(url2) ?? []) {
+      const absPath = this.served.get(importer)?.absPath;
+      if (absPath) found.push(absPath);
+    }
+    return found;
+  }
+  /** Takes the new source of a module; true when it names other Hooks than the one before it. */
+  changeHooks(url2, source) {
+    const module = this.served.get(url2);
+    if (!module) return false;
+    const hooks = hooksOf(source);
+    const changed = hooks !== module.hooks;
+    module.hooks = hooks;
+    return changed;
+  }
+  remove(url2) {
+    for (const target of this.served.get(url2)?.imports ?? []) this.importers.get(target)?.delete(url2);
+    this.served.delete(url2);
+    this.unread.delete(url2);
+  }
+  /** The file of a served module changed: its imports are those of its previous text until it is served again. */
+  noteChanged(url2) {
+    if (this.served.has(url2)) this.unread.add(url2);
+  }
+  /**
+   * What this session knows of a module a document could preload. A page reaches a module through the imports of the
+   * modules it runs, from those it asked for itself. `in`: reached through imports read from the files as they are;
+   * `unread`: reached only through a module whose file changed since it was served (what that file imports now is not
+   * known); `out`: not reached: nothing a page runs asks for it; `unknown`: this session has not seen the module.
+   * The two walks run when first needed, once for all the questions of one document.
+   */
+  preloadStanding() {
+    const reach = (throughUnread) => {
+      const found = /* @__PURE__ */ new Set();
+      const queue = [];
+      for (const url2 of this.served.keys()) if (!this.imported.has(url2)) queue.push(url2);
+      while (queue.length) {
+        const url2 = queue.pop();
+        if (found.has(url2)) continue;
+        found.add(url2);
+        if (!throughUnread && this.unread.has(url2)) continue;
+        for (const target of this.served.get(url2)?.imports ?? []) if (!found.has(target)) queue.push(target);
+      }
+      return found;
+    };
+    let read;
+    let any;
+    return (url2) => {
+      const target = pathOf(url2);
+      if (!this.served.has(target) && !this.imported.has(target)) return "unknown";
+      if ((read ??= reach(false)).has(target)) return "in";
+      return (any ??= reach(true)).has(target) ? "unread" : "out";
+    };
+  }
+  styleQuery(url2) {
+    return this.styleQueries.get(url2);
+  }
+  /**
+   * The served modules that import the stylesheet `url` for a value (`?raw` text, `?url` address). A stylesheet that is
+   * only a style has nothing to bind; these importers hold a value of the file and must bind it again when it changes.
+   */
+  valueImporters(url2) {
+    const found = /* @__PURE__ */ new Set();
+    for (const importer of this.importers.get(url2) ?? []) {
+      if (this.served.get(importer)?.values.has(url2)) found.add(importer);
+    }
+    return found;
+  }
+  /**
+   * Whether a page of this session can still ask for the module: a served module imports it, or a page asked for it
+   * itself (an entry, a worker). A module nothing reaches can be deleted without touching any page.
+   */
+  reachable(url2) {
+    return (this.importers.get(url2)?.size ?? 0) > 0 || this.served.has(url2) && !this.imported.has(url2);
+  }
+  /** The module's version now (0: never updated). Taken before its source is read, for `serve`. */
+  versionOf(url2) {
+    return this.versions.get(pathOf(url2)) ?? 0;
+  }
+  /** The URL importers name now. */
+  current(url2) {
+    const version = this.versions.get(pathOf(url2));
+    return version === void 0 ? url2 : withHmrVersion(url2, version);
+  }
+  /**
+   * The next number of the session's one sequence, given to an update of a stylesheet that importers do not bind by
+   * version: the page orders the answers of a stylesheet by it (`renderCssModule`).
+   */
+  stamp() {
+    return this.nextVersion();
+  }
+  /** Gives one module a new version. */
+  advance(url2) {
+    const version = this.nextVersion();
+    this.versions.set(url2, version);
+    return version;
+  }
+  /**
+   * The React Refresh boundaries that take a change of `url`, or null when some path to it has none and the page must
+   * reload. Every module between the change and those boundaries gets a new version. `from: "importers"` starts above
+   * the module, for one that was evaluated again but whose exports its importers must bind again; a path that returns to
+   * a module already refused in this chain (`refused`) has no boundary. `only` names the importers of `url` that take
+   * the change (the ones holding a value of it); without it every importer does.
+   */
+  propagate(url2, from = "self", refused = /* @__PURE__ */ new Set(), only) {
+    return this.propagation(url2, from, refused, only)?.boundaries ?? null;
+  }
+  /**
+   * `propagate`, with the modules between the change and its boundaries: each has a new version, so the boundaries
+   * evaluate it again with its current text. The update names them: a page that could not take an earlier change of
+   * one of them takes it here.
+   */
+  propagation(url2, from = "self", refused = /* @__PURE__ */ new Set(), only) {
+    const visited = /* @__PURE__ */ new Set([url2]);
+    const queue = [url2];
+    const boundaries = [];
+    while (queue.length) {
+      const current = queue.pop();
+      if (current !== url2 || from === "self") {
+        const module = this.served.get(current);
+        if (module?.root || refused.has(current)) return null;
+        if (module?.boundary) {
+          boundaries.push(current);
+          continue;
+        }
+      }
+      const importers = current === url2 && only ? only : this.importers.get(current);
+      if (!importers?.size) return null;
+      for (const importer of importers) {
+        if (visited.has(importer)) continue;
+        visited.add(importer);
+        queue.push(importer);
+      }
+    }
+    if (from === "importers") visited.delete(url2);
+    const version = this.nextVersion();
+    for (const module of visited) this.versions.set(module, version);
+    const taking = new Set(boundaries);
+    const between = [];
+    for (const module of visited) {
+      const absPath = this.served.get(module)?.absPath;
+      if (module !== url2 && !taking.has(module) && absPath) between.push({ url: module, absPath });
+    }
+    return {
+      boundaries: boundaries.map((boundary) => ({ url: boundary, absPath: this.served.get(boundary).absPath, version })),
+      between
+    };
+  }
+  nextVersion() {
+    this.lastVersion = Math.max(Date.now(), this.lastVersion + 1);
+    return this.lastVersion;
+  }
+};
+
+// src/core/hmr.ts
 var DEFAULT_PENDING_UPDATE_TTL_MS = 6e4;
+var requestPathOf = (url2) => {
+  const path21 = url2.split(/[?#]/, 1)[0];
+  try {
+    return decodeURI(path21);
+  } catch {
+    return path21;
+  }
+};
 var HMRServer = class {
   constructor(pendingUpdateTtlMs = DEFAULT_PENDING_UPDATE_TTL_MS) {
     this.pendingUpdateTtlMs = pendingUpdateTtlMs;
@@ -1826,8 +2540,20 @@ var HMRServer = class {
   clients = /* @__PURE__ */ new Set();
   pending = /* @__PURE__ */ new Map();
   retainedEvents = /* @__PURE__ */ new Map();
+  // F-b40-dev (E5): what the server said of a request it refused, keyed by the request path. It stands until
+  // something answers it: the path is served, its file changes, an update brings its module again, or (`imported`:
+  // served modules imported it when it was refused) no served module imports it any more. Nothing else settles
+  // it: an update of another file does not. A client that connects is told the ones that stand; the connected
+  // ones are told when one is settled (`error-settled`).
+  retainedErrors = /* @__PURE__ */ new Map();
   nextId = 1;
   closed = false;
+  // B-11: identity of the documents this server serves. A page carries the token it was served with and
+  // presents it when its SSE client connects. Any difference means the page may hold modules of a generation
+  // this server has since replaced (a reload it missed before connecting) or was served by another server
+  // process (a restart: incomparable). Only equality is trusted; the epoch is never ordered.
+  instanceId = randomBytes(8).toString("hex");
+  documentEpoch = 0;
   /** Handle an incoming SSE subscription request */
   handleSSE(req, res) {
     if (this.closed) {
@@ -1845,9 +2571,23 @@ var HMRServer = class {
 data: "ok"
 
 `);
+    const stale = this.documentStaleness(req);
+    if (stale) {
+      this.sendToClient(res, "dependency-generation", { previous: null, current: null, reason: stale });
+    }
     for (const [event, payload] of this.retainedEvents.entries()) {
       this.sendToClient(res, event, payload);
     }
+    const missed = stale ? null : this.missedUpdates(req);
+    if (missed === "lost") {
+      this.sendToClient(res, "dependency-generation", { previous: null, current: null, reason: "updates-missed" });
+    } else if (missed) {
+      for (const update of missed) this.sendToClient(res, "update", update.summary, this.eventId(update.seq));
+    }
+    for (const { event } of this.retainedErrors.values()) {
+      this.sendToClient(res, "error", { ...event, retained: true });
+    }
+    this.sendToClient(res, "errors-standing", { urls: [...this.retainedErrors.keys()] });
     this.clients.add(res);
     req.on("close", () => {
       this.clients.delete(res);
@@ -1857,8 +2597,9 @@ data: "ok"
       }
     });
   }
-  sendToClient(client, event, payload) {
-    const data = (event ? `event: ${event}
+  sendToClient(client, event, payload, id) {
+    const data = (id ? `id: ${id}
+` : "") + (event ? `event: ${event}
 ` : "") + `data: ${JSON.stringify(payload)}
 
 `;
@@ -1872,6 +2613,73 @@ data: "ok"
       this.sendToClient(client, event, payload);
     }
   }
+  /** The token a document served now carries (B-11). */
+  documentToken() {
+    return `${this.instanceId}.${this.documentEpoch}`;
+  }
+  /**
+   * B-11: a change after which served documents are no longer current (a dependency generation was activated
+   * or a served dependency route moved). Connected clients get the event now; a page served before this call
+   * whose client connects later is told at connect time, from its token.
+   */
+  broadcastDocumentReload(event, payload) {
+    this.documentEpoch += 1;
+    this.send(event, payload);
+  }
+  documentStaleness(req) {
+    const raw = typeof req.url === "string" ? req.url : "";
+    const query = raw.indexOf("?");
+    if (query < 0) return null;
+    const token = new URLSearchParams(raw.slice(query + 1)).get("doc");
+    if (!token) return null;
+    if (token === this.documentToken()) return null;
+    const dot = token.indexOf(".");
+    const instance = dot < 0 ? token : token.slice(0, dot);
+    return instance === this.instanceId ? "document-superseded" : "server-restarted";
+  }
+  /** The number of updates queued so far: the position of a document served now. */
+  updatePosition() {
+    return this.nextId - 1;
+  }
+  /** The SSE id of an update: a browser presents the last one it received when its channel reconnects. */
+  eventId(seq) {
+    return `${this.instanceId}.${seq}`;
+  }
+  /**
+   * The position of a connecting client among this server's updates: the last update its channel received
+   * (a reconnect), else the position its document was served at. Null when neither is known or comparable
+   * (a page this server did not inject, another server process): unknown is not behind.
+   */
+  clientPosition(req) {
+    const own = (value) => {
+      if (!value) return null;
+      const dot2 = value.indexOf(".");
+      if (dot2 <= 0 || value.slice(0, dot2) !== this.instanceId) return null;
+      const seq = value.slice(dot2 + 1);
+      return /^[0-9]+$/.test(seq) ? Number(seq) : null;
+    };
+    const header = req.headers?.["last-event-id"];
+    if (typeof header === "string" && header) return own(header);
+    const raw = typeof req.url === "string" ? req.url : "";
+    const query = raw.indexOf("?");
+    if (query < 0) return null;
+    const params = new URLSearchParams(raw.slice(query + 1));
+    const token = params.get("doc");
+    const at = params.get("at");
+    if (!token || !at || !/^[0-9]+$/.test(at)) return null;
+    const dot = token.indexOf(".");
+    if ((dot < 0 ? token : token.slice(0, dot)) !== this.instanceId) return null;
+    return own(`${this.instanceId}.${at}`);
+  }
+  /** The updates a connecting client has not received, oldest first; "lost" when one is no longer held. */
+  missedUpdates(req) {
+    const position = this.clientPosition(req);
+    const last = this.updatePosition();
+    if (position === null || position >= last) return null;
+    this.prunePending();
+    const missed = [...this.pending.values()].filter((update) => update.seq > position).sort((a, b) => a.seq - b.seq);
+    return missed.length === last - position ? missed : "lost";
+  }
   /** Broadcast a JSON event to all SSE clients */
   broadcast(payload) {
     this.send(null, payload);
@@ -1884,17 +2692,27 @@ data: "ok"
   }
   queueUpdate(modules) {
     if (!modules.length) return null;
+    const own = new Set(modules.filter((mod) => !mod.between).map((mod) => mod.url));
+    const passed = /* @__PURE__ */ new Set();
+    modules = modules.filter((mod) => {
+      if (!mod.between) return true;
+      if (own.has(mod.url) || passed.has(mod.url)) return false;
+      passed.add(mod.url);
+      return true;
+    });
     const timestamp = Date.now();
     this.prunePending(timestamp);
-    const id = `${timestamp}-${this.nextId++}`;
+    const seq = this.nextId++;
+    const id = `${timestamp}-${seq}`;
     const summary = {
       type: "update",
       id,
       timestamp,
-      modules: modules.map(({ url: url2, hash, reason }) => ({ url: url2, hash, reason }))
+      modules: modules.map(({ url: url2, hash, reason, between }) => ({ url: url2, hash, reason, ...between ? { between: true } : {} }))
     };
-    this.pending.set(id, { summary, modules, createdAt: timestamp });
-    this.broadcastEvent("update", summary);
+    this.pending.set(id, { summary, modules, createdAt: timestamp, seq });
+    for (const { url: url2 } of modules) this.settleError(requestPathOf(url2));
+    for (const client of this.clients) this.sendToClient(client, "update", summary, this.eventId(seq));
     return summary;
   }
   consumeUpdate(id) {
@@ -1915,8 +2733,36 @@ data: "ok"
       }
     }
   }
-  broadcastError(payload) {
-    this.broadcastEvent("error", { type: "error", ...payload });
+  /** `imported`: served modules import the request's path, so the error is over once none does (`settleUnimported`). */
+  broadcastError(payload, options) {
+    const event = { type: "error", ...payload, ...options?.retainKey ? { url: options.retainKey } : {} };
+    if (options?.retainKey) {
+      this.retainedErrors.delete(options.retainKey);
+      this.retainedErrors.set(options.retainKey, { event, imported: options.imported === true });
+    }
+    this.broadcastEvent("error", event);
+  }
+  /** A refusal is retained for this request. */
+  retainsError(retainKey) {
+    return this.retainedErrors.has(retainKey);
+  }
+  /**
+   * What was said of this request no longer stands: a late client must not see it, and the connected ones withdraw
+   * it. Nothing is sent for a path with no retained error.
+   */
+  settleError(retainKey) {
+    if (!this.retainedErrors.delete(retainKey)) return;
+    this.send("error-settled", { url: retainKey });
+  }
+  /**
+   * Settles the errors of requests that served modules imported and none imports now: the import was removed, or the
+   * importer is gone, so no page asks for the path again and nothing else would ever answer the error.
+   */
+  settleUnimported(isImported) {
+    if (!this.retainedErrors.size) return;
+    for (const [key, held] of [...this.retainedErrors.entries()]) {
+      if (held.imported && !isImported(key)) this.settleError(key);
+    }
   }
   close() {
     this.closed = true;
@@ -1929,16 +2775,53 @@ data: "ok"
     this.clients.clear();
     this.pending.clear();
     this.retainedEvents.clear();
+    this.retainedErrors.clear();
   }
 };
-function injectHMRClient(html) {
-  const tag = `<script type="module" src="/__ionify_hmr_client.js"></script>`;
+var EARLY_RECORDER_SOURCE = [
+  "(()=>{",
+  "if(globalThis.__IONIFY_EARLY__)return;",
+  "const early=globalThis.__IONIFY_EARLY__={events:[],fetched:new Set(),refused:new Set(),asks:new Set(),done:false};",
+  `const script=new RegExp(${JSON.stringify(SCRIPT_PATH_SOURCE)}),unmarked=new RegExp(${JSON.stringify(UNMARKED_PATH_SOURCE)});`,
+  `const marked=${MARKED_SCRIPT_SOURCE};`,
+  "early.script=(path)=>marked(path,script,unmarked);",
+  "const keep=(event)=>{if(!early.done&&early.events.length<64)early.events.push(event)};",
+  'addEventListener("error",keep,true);',
+  'addEventListener("unhandledrejection",keep);',
+  "early.note=(entries)=>{for(const entry of entries){try{",
+  "const url=new URL(entry.name,location.href);",
+  "if(url.origin!==location.origin)continue;",
+  "const status=entry.responseStatus;",
+  'const bad=typeof status==="number"&&(status===0||status>=400);',
+  'if((bad||typeof status!=="number")&&!early.asks.has(url.href))early.refused.add(url.pathname);',
+  "if(bad||/[?&](raw|url|worker|sharedworker)\\b/.test(url.search))continue;",
+  "if(/^(link|script|other)$/.test(entry.initiatorType))early.fetched.add(url.pathname);",
+  "}catch{}}};",
+  "try{early.observer=new PerformanceObserver((list)=>early.note(list.getEntries()));",
+  'early.observer.observe({type:"resource",buffered:true})}catch{}',
+  "})();"
+].join("");
+var HEAD_OPEN = /<head(?:\s[^>]*)?>/i;
+function insertFirstInHead(html, tag) {
+  const head = HEAD_OPEN.exec(html);
+  const at = head ? head.index + head[0].length : /^\s*<!doctype[^>]*>/i.exec(html)?.[0].length ?? 0;
+  return html.slice(0, at) + tag + html.slice(at);
+}
+function injectHMRClient(page, documentToken, updatePosition) {
+  const html = insertFirstInHead(page, `<script>${EARLY_RECORDER_SOURCE}</script>`);
+  const tokenAttr = documentToken && /^[0-9a-f]+\.[0-9]+$/.test(documentToken) ? ` data-ionify-document="${documentToken}"` : "";
+  const positionAttr = tokenAttr && typeof updatePosition === "number" && Number.isSafeInteger(updatePosition) && updatePosition >= 0 ? ` data-ionify-updates="${updatePosition}"` : "";
+  const tag = `<script type="module" src="/__ionify_hmr_client.js"${tokenAttr}${positionAttr}></script>`;
   return html.includes("</body>") ? html.replace("</body>", `${tag}
 </body>`) : html + "\n" + tag;
 }
 
+// src/cli/commands/dev.ts
+var import_css_modules_loader = __toESM(require_css_modules_loader(), 1);
+
 // src/core/dev-refusal-module.ts
-import { init, parse } from "es-module-lexer";
+init_esm_shims();
+import { init, parse as parse2 } from "es-module-lexer";
 var IDENTIFIER_NAME = /^[A-Za-z_$][\w$]*$/;
 var BINDING = "__ionify_refused";
 function devRefusalModule(message, exportNames = []) {
@@ -1952,833 +2835,18 @@ export { ${specifiers.join(", ")} };
 async function declaredExportNames(code) {
   await init;
   try {
-    const [, exports] = parse(code);
+    const [, exports] = parse2(code);
     return exports.map((entry) => entry.n);
   } catch {
     return [];
   }
 }
 
-// src/core/refresh/entryDetection.ts
-import path4 from "path";
-var ENTRY_PATTERNS = [
-  /\/src\/main\.(tsx?|jsx?)$/,
-  /\/src\/index\.(tsx?|jsx?)$/
-];
-function normalizePath(input) {
-  const normalized = path4.normalize(input).replace(/\\/g, "/");
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-function isEntryModule(filePath, config) {
-  const normalized = normalizePath(path4.resolve(filePath));
-  if (config?.entry) {
-    const root = config.root ?? process.cwd();
-    const entries = Array.isArray(config.entry) ? config.entry : [config.entry];
-    for (const entry of entries) {
-      const resolvedEntry = path4.resolve(root, entry);
-      const normalizedEntry = normalizePath(resolvedEntry);
-      if (normalized === normalizedEntry) return true;
-    }
-  }
-  return ENTRY_PATTERNS.some((pattern) => pattern.test(normalized));
-}
-
-// src/core/loaders/js.ts
-import { init as init2, parse as parse2 } from "es-module-lexer";
-import fs6 from "fs";
-import path5 from "path";
-var JS_EXTENSIONS = /* @__PURE__ */ new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
-function depsRuntimeUrl(fileName, chunkGroup) {
-  return formatDepsRuntimeUrl(fileName, process.env.IONIFY_DEPS_HASH, chunkGroup);
-}
-function resolveIonifyDir(rootDir) {
-  const fromEnv = process.env.IONIFY_STATE_DIR;
-  if (fromEnv && path5.isAbsolute(fromEnv)) return fromEnv;
-  return path5.join(rootDir, ".ionify");
-}
-function resolveDepsRoot(rootDir, depsHash) {
-  return path5.join(resolveIonifyDir(rootDir), "deps", depsHash);
-}
-var featurePackIndexCache = null;
-function getFeaturePackChunkGroupId(rootDir, fileName) {
-  const depsHash = process.env.IONIFY_DEPS_HASH;
-  if (!depsHash) return null;
-  const depsRoot = resolveDepsRoot(rootDir, depsHash);
-  const indexPath = path5.join(depsRoot, "vendor-pack.feature.index.json");
-  if (!fs6.existsSync(indexPath)) return null;
-  let stat;
-  try {
-    stat = fs6.statSync(indexPath);
-  } catch {
-    return null;
-  }
-  const mtimeMs = stat.mtimeMs;
-  if (!featurePackIndexCache || featurePackIndexCache.depsRoot !== depsRoot || featurePackIndexCache.depsHash !== depsHash || featurePackIndexCache.mtimeMs !== mtimeMs) {
-    try {
-      const raw = fs6.readFileSync(indexPath, "utf8");
-      const parsed = JSON.parse(raw);
-      const mapping = /* @__PURE__ */ new Map();
-      if (parsed?.version === 1 && parsed?.depsHash === depsHash) {
-        const obj = parsed.fileNameToChunkGroupId;
-        if (obj && typeof obj === "object") {
-          for (const [k, v] of Object.entries(obj)) {
-            if (typeof k !== "string" || typeof v !== "string") continue;
-            mapping.set(k, v);
-          }
-        }
-      }
-      featurePackIndexCache = { depsRoot, depsHash, mtimeMs, mapping };
-    } catch {
-      featurePackIndexCache = { depsRoot, depsHash, mtimeMs, mapping: /* @__PURE__ */ new Map() };
-    }
-  }
-  const cg = featurePackIndexCache.mapping.get(fileName) ?? null;
-  if (!cg) return null;
-  const sharedPath = path5.join(depsRoot, `shared.${cg}.js`);
-  if (!fs6.existsSync(sharedPath)) return null;
-  return cg;
-}
-var vendorPackV2IndexCache = null;
-function vendorPackV2MemberKey2(fileName) {
-  return getCacheKey(`vp2:${fileName}`).slice(0, 12);
-}
-var vendorPackV2PackValidationCache = null;
-function validateVendorPackV2Module(depsRoot, depsHash, packFileName, expectedKey, chunkFiles) {
-  const packPath = path5.join(depsRoot, packFileName);
-  if (!fs6.existsSync(packPath)) return false;
-  for (const chunkFile of chunkFiles) {
-    if (typeof chunkFile !== "string" || !chunkFile.endsWith(".js")) return false;
-    if (!fs6.existsSync(path5.join(depsRoot, chunkFile))) return false;
-  }
-  if (!vendorPackV2PackValidationCache || vendorPackV2PackValidationCache.depsRoot !== depsRoot || vendorPackV2PackValidationCache.depsHash !== depsHash) {
-    vendorPackV2PackValidationCache = { depsRoot, depsHash, byPackFile: /* @__PURE__ */ new Map() };
-  }
-  let stat;
-  try {
-    stat = fs6.statSync(packPath);
-  } catch {
-    return false;
-  }
-  const cached = vendorPackV2PackValidationCache.byPackFile.get(packFileName);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    if (!cached.ok) return false;
-    if (expectedKey && cached.key !== expectedKey) return false;
-    return true;
-  }
-  let ok = false;
-  let actualKey = null;
-  try {
-    const head = fs6.readFileSync(packPath, "utf8").slice(0, 256);
-    const match = head.match(/\/\/\s*ionify:vendor-pack-v2\s+([0-9a-fA-F]{32,})/);
-    actualKey = match?.[1] ? String(match[1]).toLowerCase() : null;
-    ok = !!actualKey && (!expectedKey || actualKey === expectedKey);
-  } catch {
-    ok = false;
-  }
-  vendorPackV2PackValidationCache.byPackFile.set(packFileName, {
-    mtimeMs: stat.mtimeMs,
-    size: stat.size,
-    ok,
-    key: actualKey
-  });
-  return ok;
-}
-function getVendorPackV2ImportFileName(rootDir, fileName) {
-  if (isCoreSingletonDepFileName(fileName)) return null;
-  const depsHash = process.env.IONIFY_DEPS_HASH;
-  if (!depsHash) return null;
-  const depsRoot = resolveDepsRoot(rootDir, depsHash);
-  const indexPath = path5.join(depsRoot, "vendor-pack.v2.index.json");
-  if (!fs6.existsSync(indexPath)) return null;
-  let stat;
-  try {
-    stat = fs6.statSync(indexPath);
-  } catch {
-    return null;
-  }
-  const mtimeMs = stat.mtimeMs;
-  if (!vendorPackV2IndexCache || vendorPackV2IndexCache.depsRoot !== depsRoot || vendorPackV2IndexCache.depsHash !== depsHash || vendorPackV2IndexCache.mtimeMs !== mtimeMs) {
-    try {
-      const raw = fs6.readFileSync(indexPath, "utf8");
-      const parsed = JSON.parse(raw);
-      const fileNameToPackFile = /* @__PURE__ */ new Map();
-      const packFileToSharedFile = /* @__PURE__ */ new Map();
-      const packFileToKey = /* @__PURE__ */ new Map();
-      const packFileToChunkFiles = /* @__PURE__ */ new Map();
-      if (parsed?.version === 1 && parsed?.depsHash === depsHash) {
-        const sharedObj = parsed.packFileToSharedFile;
-        if (sharedObj && typeof sharedObj === "object") {
-          for (const [packFile, sharedFile] of Object.entries(sharedObj)) {
-            if (typeof packFile !== "string" || typeof sharedFile !== "string") continue;
-            if (!packFile.endsWith(".js") || !sharedFile.endsWith(".js")) continue;
-            packFileToSharedFile.set(packFile, sharedFile);
-          }
-        }
-        const keyObj = parsed.packFileToKey;
-        if (keyObj && typeof keyObj === "object") {
-          for (const [packFile, key] of Object.entries(keyObj)) {
-            if (typeof packFile !== "string" || typeof key !== "string") continue;
-            if (!packFile.endsWith(".js")) continue;
-            const cleaned = key.trim().toLowerCase();
-            if (!/^[0-9a-f]{32,}$/.test(cleaned)) continue;
-            packFileToKey.set(packFile, cleaned);
-          }
-        }
-        const chunkObj = parsed.packFileToChunkFiles;
-        if (chunkObj && typeof chunkObj === "object") {
-          for (const [packFile, chunkFiles2] of Object.entries(chunkObj)) {
-            if (typeof packFile !== "string" || !Array.isArray(chunkFiles2)) continue;
-            if (!packFile.endsWith(".js")) continue;
-            const normalized = chunkFiles2.map((v) => typeof v === "string" ? v : "").filter(Boolean).slice().sort();
-            const unique = [];
-            for (const file of normalized) {
-              if (!file.endsWith(".js")) continue;
-              if (unique.length === 0 || unique[unique.length - 1] !== file) unique.push(file);
-            }
-            if (unique.length > 0) packFileToChunkFiles.set(packFile, unique);
-          }
-        }
-        const obj = parsed.fileNameToPackFile;
-        if (obj && typeof obj === "object") {
-          for (const [k, v] of Object.entries(obj)) {
-            if (typeof k !== "string" || typeof v !== "string") continue;
-            if (!v.endsWith(".js")) continue;
-            fileNameToPackFile.set(k, v);
-          }
-        }
-      }
-      vendorPackV2IndexCache = {
-        depsRoot,
-        depsHash,
-        mtimeMs,
-        fileNameToPackFile,
-        packFileToSharedFile,
-        packFileToKey,
-        packFileToChunkFiles
-      };
-      vendorPackV2PackValidationCache = null;
-    } catch {
-      vendorPackV2IndexCache = {
-        depsRoot,
-        depsHash,
-        mtimeMs,
-        fileNameToPackFile: /* @__PURE__ */ new Map(),
-        packFileToSharedFile: /* @__PURE__ */ new Map(),
-        packFileToKey: /* @__PURE__ */ new Map(),
-        packFileToChunkFiles: /* @__PURE__ */ new Map()
-      };
-      vendorPackV2PackValidationCache = null;
-    }
-  }
-  const packFileName = vendorPackV2IndexCache.fileNameToPackFile.get(fileName) ?? null;
-  if (!packFileName) return null;
-  const expectedKey = vendorPackV2IndexCache.packFileToKey.get(packFileName) ?? null;
-  const chunkFiles = vendorPackV2IndexCache.packFileToChunkFiles.get(packFileName) ?? (() => {
-    const shared = vendorPackV2IndexCache?.packFileToSharedFile.get(packFileName) ?? null;
-    return shared ? [shared] : [];
-  })();
-  if (chunkFiles.length === 0) return null;
-  if (!validateVendorPackV2Module(depsRoot, depsHash, packFileName, expectedKey, chunkFiles)) return null;
-  return packFileName;
-}
-function extractDepsFileNameFromUrl(url2) {
-  if (!url2.startsWith("/@deps/")) return null;
-  let rest = url2.slice("/@deps/".length);
-  const queryIndex = rest.indexOf("?");
-  const hashIndex = rest.indexOf("#");
-  const splitIndex = queryIndex === -1 ? hashIndex : hashIndex === -1 ? queryIndex : Math.min(queryIndex, hashIndex);
-  if (splitIndex !== -1) {
-    rest = rest.slice(0, splitIndex);
-  }
-  if (!rest.endsWith(".js")) return null;
-  return rest;
-}
-function rewriteVendorPackV2Imports(code, rootDir) {
-  const depsHash = process.env.IONIFY_DEPS_HASH;
-  if (!depsHash) return code;
-  if (!code.includes("/@deps/")) return code;
-  const depsRoot = resolveDepsRoot(rootDir, depsHash);
-  const indexPath = path5.join(depsRoot, "vendor-pack.v2.index.json");
-  if (!fs6.existsSync(indexPath)) return code;
-  let ast;
-  try {
-    ast = loadSwc().parseSync(code, {
-      syntax: "ecmascript",
-      jsx: true,
-      decorators: true,
-      dynamicImport: true,
-      importAssertions: true
-    });
-  } catch {
-    return code;
-  }
-  let mutated = false;
-  const body = Array.isArray(ast?.body) ? ast.body : [];
-  for (const item of body) {
-    if (!item || item.type !== "ImportDeclaration") continue;
-    const sourceValue = item.source?.value;
-    if (typeof sourceValue !== "string") continue;
-    const depFileName = extractDepsFileNameFromUrl(sourceValue);
-    if (!depFileName) continue;
-    const importFileName = getVendorPackV2ImportFileName(rootDir, depFileName);
-    if (!importFileName) continue;
-    const memberKey = vendorPackV2MemberKey2(depFileName);
-    const prefix = `__ionify_vp_${memberKey}`;
-    const newSourceValue = depsRuntimeUrl(importFileName);
-    const makeImportedIdent = (value, template) => ({
-      type: "Identifier",
-      span: template?.span ?? { start: 0, end: 0 },
-      ctxt: 0,
-      value,
-      optional: false
-    });
-    const specifiers = Array.isArray(item.specifiers) ? item.specifiers : [];
-    if (specifiers.length === 0) {
-      item.source.value = newSourceValue;
-      item.source.raw = JSON.stringify(newSourceValue);
-      mutated = true;
-      continue;
-    }
-    const nextSpecs = [];
-    let ok = true;
-    for (const spec of specifiers) {
-      if (!spec || typeof spec.type !== "string") {
-        ok = false;
-        break;
-      }
-      if (spec.type === "ImportDefaultSpecifier") {
-        const local = spec.local;
-        nextSpecs.push({
-          type: "ImportSpecifier",
-          span: spec.span,
-          local,
-          imported: makeImportedIdent(`${prefix}__default`, local),
-          isTypeOnly: false
-        });
-        continue;
-      }
-      if (spec.type === "ImportNamespaceSpecifier") {
-        const local = spec.local;
-        nextSpecs.push({
-          type: "ImportSpecifier",
-          span: spec.span,
-          local,
-          imported: makeImportedIdent(`${prefix}__ns`, local),
-          isTypeOnly: false
-        });
-        continue;
-      }
-      if (spec.type === "ImportSpecifier") {
-        const local = spec.local;
-        const imported = spec.imported ?? local;
-        const importedName = imported?.value;
-        if (typeof importedName !== "string" || importedName.length === 0) {
-          ok = false;
-          break;
-        }
-        nextSpecs.push({
-          type: "ImportSpecifier",
-          span: spec.span,
-          local,
-          imported: makeImportedIdent(`${prefix}__${importedName}`, imported ?? local),
-          isTypeOnly: false
-        });
-        continue;
-      }
-      ok = false;
-      break;
-    }
-    if (!ok) continue;
-    item.specifiers = nextSpecs;
-    item.source.value = newSourceValue;
-    item.source.raw = JSON.stringify(newSourceValue);
-    mutated = true;
-  }
-  if (!mutated) return code;
-  try {
-    const printed = loadSwc().printSync(ast, { minify: false });
-    return printed?.code ?? code;
-  } catch {
-    return code;
-  }
-}
-function shouldTransform(ext, filePath) {
-  if (!JS_EXTENSIONS.has(ext)) return false;
-  return true;
-}
-function computeSubpathForDep(fsPath, pkg) {
-  const computed = computeSubpathFromEntryPath(fsPath);
-  if (!computed && !fs6.existsSync(fsPath) && pkg && typeof pkg.subpath === "string") {
-    const raw = pkg.subpath;
-    const cleaned = raw.replace(/^\.\//, "").replace(/^\/+/, "");
-    if (cleaned && cleaned !== "." && cleaned !== "index") {
-      return cleaned;
-    }
-  }
-  if (process.env.DEBUG_DEPS) {
-    console.log(`[computeSubpathForDep] fsPath: ${fsPath}`);
-    console.log(`[computeSubpathForDep] pkg.name: ${pkg?.name}, pkg.subpath: ${pkg?.subpath}`);
-    console.log(`[computeSubpathForDep] computed: "${computed}"`);
-  }
-  return computed || null;
-}
-function looksLikeCjsWrapperSource(source) {
-  const sample = source.slice(0, 16 * 1024);
-  return sample.includes("module.exports") || sample.includes("exports.") || sample.includes("Object.defineProperty(exports") || sample.includes("Object.defineProperty(module.exports") || sample.includes("require(") || sample.includes("require (");
-}
-function looksLikeEsmSource(source) {
-  const sample = source.slice(0, 16 * 1024);
-  return sample.includes("import ") || sample.includes("export ") || sample.includes("import{") || sample.includes("export{") || sample.includes("import(");
-}
-function findNearestPackageJson(filePath) {
-  let current = path5.dirname(filePath);
-  for (let i = 0; i < 25; i++) {
-    const candidate = path5.join(current, "package.json");
-    if (fs6.existsSync(candidate)) return candidate;
-    const parent = path5.dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-  return null;
-}
-function makeDepsProxyForFile(filePath, code, rootDir, recordDepEntry) {
-  if (!looksLikeCjsWrapperSource(code)) return null;
-  const pkgJsonPath = findNearestPackageJson(filePath);
-  if (!pkgJsonPath) return null;
-  try {
-    const pkg = JSON.parse(fs6.readFileSync(pkgJsonPath, "utf8"));
-    const depEntry = registerDepEntry({
-      entryPath: filePath,
-      packageName: pkg?.name ?? "dep",
-      packageVersion: pkg?.version ?? "0.0.0",
-      // Important: include the physical subpath so stable dep ids remain correct across restarts
-      // and match the optimizer's stable id (e.g. react-refresh/runtime must include `__runtime`).
-      subpath: computeSubpathForDep(filePath, pkg)
-    });
-    recordDepEntry(depEntry);
-    const fileName = depEntry.fileName;
-    const importFileName = getVendorPackV2ImportFileName(rootDir, fileName);
-    if (importFileName) {
-      const depsHash = process.env.IONIFY_DEPS_HASH;
-      const depsRoot = depsHash ? resolveDepsRoot(rootDir, depsHash) : null;
-      const wrapperPath = depsRoot ? path5.join(depsRoot, fileName) : null;
-      let exportNames = [];
-      if (wrapperPath && fs6.existsSync(wrapperPath)) {
-        try {
-          const wrapperCode = fs6.readFileSync(wrapperPath, "utf8");
-          const names = [];
-          for (const match of wrapperCode.matchAll(
-            /export\s+\{\s*__ionify_export_[A-Za-z0-9_$]+\s+as\s+([A-Za-z0-9_$]+)\s*\}\s*;\s*/g
-          )) {
-            const name = match[1];
-            if (typeof name === "string" && name.length > 0) names.push(name);
-          }
-          exportNames = names.slice().sort().filter((v, i, arr) => i === 0 || arr[i - 1] !== v);
-        } catch {
-          exportNames = [];
-        }
-      }
-      const memberKey = vendorPackV2MemberKey2(fileName);
-      const prefix = `__ionify_vp_${memberKey}`;
-      const packUrl = depsRuntimeUrl(importFileName);
-      const lines = [];
-      lines.push(`import { ${prefix}__default, ${prefix}__ns } from "${packUrl}";`);
-      for (const name of exportNames) {
-        lines.push(`import { ${prefix}__${name} as ${name} } from "${packUrl}";`);
-      }
-      lines.push(`export default ${prefix}__default;`);
-      if (exportNames.length > 0) {
-        lines.push(`export { ${exportNames.join(", ")} };`);
-      }
-      lines.push("");
-      return lines.join("\n");
-    }
-    const cg = getFeaturePackChunkGroupId(rootDir, fileName);
-    const url2 = depsRuntimeUrl(fileName, cg);
-    return `import __ionify_dep__default, * as __ionify_dep__ns from "${url2}";
-export default __ionify_dep__default;
-export * from "${url2}";
-`;
-  } catch {
-    return null;
-  }
-}
-async function swcTranspile(code, filePath, ext, reactRefresh) {
-  const isTypeScript = ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts" || isTypeDeclarationPath(filePath);
-  const isTsx = ext === ".tsx";
-  const isJsx = ext === ".jsx";
-  const swcParser = isTypeScript ? {
-    syntax: "typescript",
-    tsx: isTsx,
-    decorators: true,
-    dynamicImport: true,
-    dts: false
-  } : {
-    syntax: "ecmascript",
-    jsx: isJsx,
-    decorators: true,
-    dynamicImport: true
-  };
-  const result = await loadSwc().transform(code, {
-    filename: runtimeTransformFilename(filePath),
-    jsc: {
-      parser: swcParser,
-      target: "es2022",
-      transform: isTsx || isJsx ? {
-        react: {
-          // Canonical base transform: keep transpiled output consistent across dev/build/test.
-          development: false,
-          runtime: "automatic",
-          ...reactRefresh ? { refresh: true } : {}
-        }
-      } : void 0
-    },
-    sourceMaps: false,
-    module: {
-      type: "es6"
-    }
-  });
-  return result.code ?? code;
-}
-function runtimeTransformFilename(filePath) {
-  if (!isTypeDeclarationPath(filePath)) return filePath;
-  return filePath.replace(/\.d\.ts$/i, ".ts").replace(/\.d\.mts$/i, ".mts").replace(/\.d\.cts$/i, ".cts");
-}
-function currentMode() {
-  const mode = (process.env.IONIFY_PARSER || "hybrid").toLowerCase();
-  if (mode === "swc") return "swc";
-  if (mode === "oxc") return "oxc";
-  return "hybrid";
-}
-var jsLoader = {
-  name: "js",
-  order: 0,
-  test: ({ ext, path: filePath }) => shouldTransform(ext, filePath),
-  transform: async ({ path: filePath, code, ext, config }) => {
-    const isNodeModules = filePath.includes("node_modules");
-    const rewriteDebug = process.env.IONIFY_IMPORT_REWRITE_DEBUG === "1";
-    const rootDir = config?.root ? path5.resolve(config.root) : process.cwd();
-    const dependencyEntries = /* @__PURE__ */ new Map();
-    const recordDepEntry = (entry) => {
-      dependencyEntries.set(entry.fileName, cacheDepRegistration(entry, rootDir));
-    };
-    const stateDir = process.env.IONIFY_STATE_DIR && path5.isAbsolute(process.env.IONIFY_STATE_DIR) ? process.env.IONIFY_STATE_DIR : null;
-    const versionHash = process.env.IONIFY_CONFIG_HASH || null;
-    const casRoot = stateDir ? path5.join(stateDir, "cas") : null;
-    let output = code;
-    if (isNodeModules) {
-      const depsProxy = makeDepsProxyForFile(filePath, code, rootDir, recordDepEntry);
-      if (depsProxy) {
-        output = depsProxy;
-      } else {
-        const shouldAttemptBundle = ext === ".cjs" || looksLikeCjsWrapperSource(code) || !looksLikeEsmSource(code) && ext !== ".mjs";
-        if (shouldAttemptBundle) {
-          const bundled = tryBundleNodeModule(filePath, code);
-          if (bundled) {
-            output = bundled;
-          } else {
-            output = code;
-          }
-        } else {
-          output = code;
-        }
-      }
-    } else {
-      const isDev = process.env.NODE_ENV !== "production";
-      const reactRefresh = shouldUseReactRefresh({ ext, code, isDev, config });
-      const mode = currentMode();
-      const runtimeFilename = runtimeTransformFilename(filePath);
-      const isTypeScriptRuntime = ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts" || isTypeDeclarationPath(filePath);
-      const nativeResult = tryNativeTransform(mode, code, {
-        filename: runtimeFilename,
-        jsx: ext === ".jsx" || ext === ".tsx",
-        typescript: isTypeScriptRuntime,
-        react_refresh: false
-      });
-      const transpiled = nativeResult ? nativeResult.code ?? code : await swcTranspile(code, filePath, ext, false);
-      if (casRoot && versionHash) {
-        try {
-          const baseHash = getCacheKey(code);
-          const baseDir = getCasArtifactPath(casRoot, versionHash, baseHash);
-          const baseFile = path5.join(baseDir, "transformed.js");
-          if (!fs6.existsSync(baseFile)) {
-            fs6.mkdirSync(baseDir, { recursive: true });
-            const tmp = `${baseFile}.tmp-${process.pid}`;
-            fs6.writeFileSync(tmp, transpiled, "utf8");
-            fs6.renameSync(tmp, baseFile);
-          }
-        } catch {
-        }
-      }
-      output = transpiled;
-      if (isDev && reactRefresh) {
-        const isEntry = isEntryModule(filePath, config ?? void 0);
-        if (process.env.IONIFY_REFRESH_DEBUG === "1") {
-          console.log(`[Refresh] ${filePath} \u2192 isEntry=${isEntry}, ext=${ext}`);
-        }
-        const result = await instrumentReactRefresh({
-          code: output,
-          filePath,
-          ext,
-          isDev,
-          isEntry
-        });
-        if (process.env.IONIFY_REFRESH_DEBUG === "1") {
-          console.log(
-            `[Refresh] instrument=${result.shouldInstrument} ${filePath} \u2192 isEntry=${isEntry}`
-          );
-        }
-        if (result.shouldInstrument) {
-          output = result.prologue + output + result.registrations + result.epilogue;
-        } else {
-          output += `
-if (import.meta.hot) import.meta.hot.accept();
-`;
-        }
-      } else if (isDev) {
-        output += `
-if (import.meta.hot) {
-  import.meta.hot.accept();
-}
-`;
-      }
-    }
-    await init2;
-    const [imports] = parse2(output);
-    const runtimeDependencies = Array.from(
-      new Map(
-        imports.filter((record) => typeof record.n === "string" && record.n.length > 0).map((record) => {
-          const dependency = {
-            specifier: record.n,
-            kind: record.t === 2 ? "dynamic" : "static"
-          };
-          return [`${dependency.kind}:${dependency.specifier}`, dependency];
-        })
-      ).values()
-    ).sort(
-      (a, b) => a.kind === b.kind ? a.specifier.localeCompare(b.specifier) : a.kind.localeCompare(b.kind)
-    );
-    if (rewriteDebug && ext === ".mjs" && isNodeModules) {
-      console.warn(`[Ionify][rewrite] scanning ${imports.length} import(s) in ${filePath}`);
-    }
-    if (imports.length) {
-      let rewritten = "";
-      let lastIndex = 0;
-      let mutated = false;
-      for (const record of imports) {
-        if (!record.n) continue;
-        const spec = record.n;
-        if (spec.startsWith("http://") || spec.startsWith("https://") || spec.startsWith(MODULE_PREFIX)) {
-          continue;
-        }
-        let pathPart = spec;
-        let suffix = "";
-        const queryIndex = spec.indexOf("?");
-        const hashIndex = spec.indexOf("#");
-        const splitIndex = queryIndex === -1 ? hashIndex : hashIndex === -1 ? queryIndex : Math.min(queryIndex, hashIndex);
-        if (splitIndex !== -1) {
-          pathPart = spec.slice(0, splitIndex);
-          suffix = spec.slice(splitIndex);
-        }
-        const isBare = !pathPart.startsWith(".") && !pathPart.startsWith("/") && !pathPart.startsWith("http://") && !pathPart.startsWith("https://");
-        if (isBare && native?.resolveModule) {
-          const resolvedNative = native.resolveModule(pathPart, filePath);
-          const kind = resolvedNative?.kind;
-          const fsPath = resolvedNative?.fsPath ?? resolvedNative?.fs_path ?? null;
-          if (fsPath && isCssLikeExt(path5.extname(fsPath))) {
-            const replacement2 = publicPathForFile(rootDir, fsPath) + (suffix || "?inline");
-            mutated = true;
-            if (record.t === 2) {
-              rewritten += output.slice(lastIndex, record.s + 1);
-              rewritten += replacement2;
-              rewritten += output[record.e - 1];
-              lastIndex = record.e;
-            } else {
-              rewritten += output.slice(lastIndex, record.s);
-              rewritten += replacement2;
-              lastIndex = record.e;
-            }
-            continue;
-          }
-          if (kind === "PkgCjs" && fsPath) {
-            const pkg = resolvedNative?.pkg;
-            const depEntry = registerDepEntry({
-              entryPath: fsPath,
-              packageName: pkg?.name ?? pathPart,
-              packageVersion: pkg?.version ?? "0.0.0",
-              subpath: computeSubpathForDep(fsPath, pkg)
-            });
-            recordDepEntry(depEntry);
-            const fileName = depEntry.fileName;
-            const cg = getFeaturePackChunkGroupId(rootDir, fileName);
-            const replacement2 = depsRuntimeUrl(fileName, cg);
-            if (!mutated) {
-              mutated = true;
-            }
-            if (record.t === 2) {
-              rewritten += output.slice(lastIndex, record.s + 1);
-              rewritten += replacement2;
-              rewritten += output[record.e - 1];
-              lastIndex = record.e;
-            } else {
-              rewritten += output.slice(lastIndex, record.s);
-              rewritten += replacement2;
-              lastIndex = record.e;
-            }
-            continue;
-          }
-          if (kind === "PkgEsm" && fsPath) {
-            try {
-              const resolvedCode = fs6.readFileSync(fsPath, "utf8");
-              if (looksLikeCjsWrapperSource(resolvedCode)) {
-                const pkg2 = resolvedNative?.pkg;
-                const depEntry2 = registerDepEntry({
-                  entryPath: fsPath,
-                  packageName: pkg2?.name ?? pathPart,
-                  packageVersion: pkg2?.version ?? "0.0.0",
-                  subpath: computeSubpathForDep(fsPath, pkg2)
-                });
-                recordDepEntry(depEntry2);
-                const fileName2 = depEntry2.fileName;
-                const cg2 = getFeaturePackChunkGroupId(rootDir, fileName2);
-                const replacement3 = depsRuntimeUrl(fileName2, cg2);
-                if (!mutated) mutated = true;
-                if (record.t === 2) {
-                  rewritten += output.slice(lastIndex, record.s + 1);
-                  rewritten += replacement3;
-                  rewritten += output[record.e - 1];
-                  lastIndex = record.e;
-                } else {
-                  rewritten += output.slice(lastIndex, record.s);
-                  rewritten += replacement3;
-                  lastIndex = record.e;
-                }
-                continue;
-              }
-            } catch {
-            }
-            const pkg = resolvedNative?.pkg;
-            const depEntry = registerDepEntry({
-              entryPath: fsPath,
-              packageName: pkg?.name ?? pathPart,
-              packageVersion: pkg?.version ?? "0.0.0",
-              subpath: computeSubpathForDep(fsPath, pkg)
-            });
-            recordDepEntry(depEntry);
-            const fileName = depEntry.fileName;
-            const cg = getFeaturePackChunkGroupId(rootDir, fileName);
-            const replacement2 = depsRuntimeUrl(fileName, cg);
-            if (!mutated) mutated = true;
-            if (record.t === 2) {
-              rewritten += output.slice(lastIndex, record.s + 1);
-              rewritten += replacement2;
-              rewritten += output[record.e - 1];
-              lastIndex = record.e;
-            } else {
-              rewritten += output.slice(lastIndex, record.s);
-              rewritten += replacement2;
-              lastIndex = record.e;
-            }
-            continue;
-          }
-          if (kind === "Builtin" || kind === "Virtual") {
-            continue;
-          }
-        }
-        const resolved = resolveImport(pathPart, filePath);
-        if (!resolved) {
-          if (rewriteDebug) {
-            console.warn(
-              `[Ionify][rewrite] FAILED to resolve '${pathPart}' from '${filePath}'`
-            );
-          }
-          continue;
-        }
-        const resolvedExt = resolved.slice(resolved.lastIndexOf("."));
-        let augmentedSuffix = suffix;
-        const requiredCompiler = requiredSourceCompiler(`${resolved}${suffix}`);
-        if (requiredCompiler && !sourceCompilerProvided(resolved)) {
-          throw new SourceCompilerRequiredError(
-            sourceCompilerRequiredMessage({
-              sourceClass: requiredCompiler,
-              source: path5.relative(rootDir, resolved) || resolved,
-              specifier: spec,
-              importer: path5.relative(rootDir, filePath) || filePath
-            })
-          );
-        }
-        if (isCssLikeExt(resolvedExt) && !suffix) {
-          augmentedSuffix = "?inline";
-        }
-        const assetExts = [
-          ".png",
-          ".jpg",
-          ".jpeg",
-          ".gif",
-          ".svg",
-          ".ico",
-          ".webp",
-          ".avif",
-          ".woff",
-          ".woff2",
-          ".ttf",
-          ".otf",
-          ".eot"
-        ];
-        if (assetExts.includes(resolvedExt) && !suffix) {
-          augmentedSuffix = "?import";
-        }
-        if (resolvedExt.toLowerCase() === ".json") {
-          const params = new URLSearchParams(suffix.startsWith("?") ? suffix.slice(1) : "");
-          if (!suffix || suffix.startsWith("#")) {
-            augmentedSuffix = `?import${suffix}`;
-          } else if (!params.has("raw") && !params.has("url") && !params.has("import")) {
-            augmentedSuffix = `${suffix}&import`;
-          }
-        }
-        const replacementPath = publicPathForFile(rootDir, resolved);
-        const replacement = replacementPath + augmentedSuffix;
-        if (replacement === spec) continue;
-        if (!mutated) {
-          mutated = true;
-        }
-        if (record.t === 2) {
-          rewritten += output.slice(lastIndex, record.s + 1);
-          rewritten += replacement;
-          rewritten += output[record.e - 1];
-          lastIndex = record.e;
-        } else {
-          rewritten += output.slice(lastIndex, record.s);
-          rewritten += replacement;
-          lastIndex = record.e;
-        }
-      }
-      if (mutated) {
-        rewritten += output.slice(lastIndex);
-        output = rewritten;
-      } else if (rewriteDebug && isNodeModules) {
-        const sample = imports.slice(0, 8).map((r) => r.n).filter(Boolean).join(", ");
-        console.warn(
-          `[Ionify][rewrite] no rewrites applied for ${filePath}; first imports: ${sample}`
-        );
-      }
-    }
-    const vendorPacks = config?.optimizeDeps?.vendorPacks;
-    const vendorPackV2Enabled = vendorPacks === "auto" || !!vendorPacks && typeof vendorPacks === "object";
-    if (vendorPackV2Enabled) {
-      output = rewriteVendorPackV2Imports(output, rootDir);
-    }
-    return {
-      code: output,
-      dependencyEntries: Array.from(dependencyEntries.values()).sort(
-        (a, b) => a.fileName.localeCompare(b.fileName)
-      ),
-      runtimeDependencies
-    };
-  }
-};
+// src/cli/commands/dev.ts
+import { init as initModuleLexer } from "es-module-lexer";
 
 // src/core/loaders/registry.ts
+init_esm_shims();
 function declareLoaderCapability(loader) {
   declareSourceCompilerProvider((filePath) => loaderAcceptsFile(loader, filePath));
 }
@@ -2824,7 +2892,112 @@ registerLoader((engine) => {
 // src/cli/commands/dev.ts
 import os from "os";
 
+// src/core/deps/worker-realm.ts
+init_esm_shims();
+import { parse as parse3 } from "es-module-lexer";
+var REALM_PREFIX = "/@realm/";
+var REALM_PATH = /^\/@realm\/([0-9a-z.]+)(\/.*)$/s;
+var REALM_REFERER = /^https?:\/\/[^/]+\/@realm\/([0-9a-z.]+)\//;
+function readWorkerRequest(url2, fetchDest, fetchMode, referer) {
+  const realm = REALM_PATH.exec(url2);
+  if (realm) return { url: realm[2], context: realm[1], starts: false, unbound: false };
+  const context = REALM_REFERER.exec(referer)?.[1] ?? null;
+  if (fetchDest === "script") return context ? { url: url2, context, starts: false, unbound: false } : null;
+  if (!/^(?:shared|service)?worker$/.test(fetchDest)) return null;
+  const starts = fetchMode === "same-origin";
+  return { url: url2, context, starts, unbound: !starts && context === null };
+}
+function withoutRealm(referer) {
+  return referer.replace(/\/@realm\/[0-9a-z.]+(?=\/)/, "");
+}
+function realmUrl(context, url2) {
+  return `${REALM_PREFIX}${context}${url2}`;
+}
+function inRealm(code, url2, context) {
+  const edits = [];
+  for (const { n: name, s, e, d } of parse3(code)[0]) {
+    if (d === -2) continue;
+    if (name === void 0) {
+      edits.push({ at: s, end: s, text: `${computedSpecifier(url2, context)}(` }, { at: e, end: e, text: ")" });
+      continue;
+    }
+    const target = realmSpecifier(name, url2, context);
+    if (target === name) continue;
+    const literal = JSON.stringify(target);
+    edits.push({ at: s, end: e, text: d === -1 ? literal.slice(1, -1).replace(/'/g, "%27") : literal });
+  }
+  if (/\b(?:Shared)?Worker\b|\bimportScripts\b/.test(code)) {
+    const at = DIRECTIVE.exec(code)?.[0].length ?? 0;
+    edits.push({ at, end: at, text: `${at > 0 ? ";" : ""}${realmLoaders(context)}` });
+  }
+  if (edits.length === 0) return code;
+  edits.sort((a, b) => a.at - b.at);
+  let out = "";
+  let last = 0;
+  for (const edit of edits) {
+    out += code.slice(last, edit.at) + edit.text;
+    last = edit.end;
+  }
+  return out + code.slice(last);
+}
+function workerEntry(code, url2, context) {
+  const [, , , isModule] = parse3(code);
+  return isModule ? `import ${JSON.stringify(realmUrl(context, url2))};
+` : inRealm(code, url2, context);
+}
+function realmSpecifier(name, url2, context) {
+  if (name.startsWith("/")) return name.startsWith("//") || name.startsWith(REALM_PREFIX) ? name : realmUrl(context, name);
+  if (!name.startsWith("./") && !name.startsWith("../")) return name;
+  const target = new URL(name, `http://ionify${url2}`);
+  return realmUrl(context, target.pathname + target.search + target.hash);
+}
+var DIRECTIVE = /^(?:\s|\/\/[^\n]*\n|\/\*[^]*?\*\/)*(["'])use strict\1;?/;
+function realmLoaders(context) {
+  return `self.__ionifyRealm||(()=>{const c=self.__ionifyRealm=${JSON.stringify(realmUrl(context, ""))};const at=(s)=>{if(typeof s!=="string"&&!(s instanceof URL))return s;let u;try{u=new URL(s,self.location.href)}catch{return s}return u.origin!==self.location.origin||!/^https?:$/.test(u.protocol)||u.pathname.startsWith("${REALM_PREFIX}")?s:u.origin+c+u.pathname+u.search+u.hash};for(const name of["Worker","SharedWorker"])if(self[name])self[name]=new Proxy(self[name],{construct:(of,args,as)=>Reflect.construct(of,args.length?[at(args[0]),...args.slice(1)]:args,as)});const load=self.importScripts;if(load)self.importScripts=(...urls)=>load.apply(self,urls.map(at))})();`;
+}
+function computedSpecifier(url2, context) {
+  return `((s)=>{s=String(s);if(!/^(?:\\.{0,2}\\/|https?:)/.test(s))return s;const u=new URL(s,self.location.origin+${JSON.stringify(url2)});return u.origin!==self.location.origin||u.pathname.startsWith("${REALM_PREFIX}")?u.href:${JSON.stringify(realmUrl(context, ""))}+u.pathname+u.search+u.hash})`;
+}
+function holdJavaScript(res, send) {
+  const held = [];
+  const release = () => {
+    delete res.writeHead;
+    delete res.write;
+    delete res.end;
+  };
+  const holds = () => held.length > 0 || res.statusCode === 200 && /javascript/i.test(String(res.getHeader("Content-Type") ?? ""));
+  const keep = (chunk, encoding) => {
+    if (typeof chunk === "string") held.push(Buffer.from(chunk, typeof encoding === "string" ? encoding : "utf8"));
+    else if (chunk && typeof chunk !== "function") held.push(Buffer.from(chunk));
+  };
+  res.writeHead = (status, ...rest) => {
+    res.statusCode = status;
+    const headers = rest.find((value) => typeof value === "object" && value !== null);
+    for (const [name, value] of Object.entries(headers ?? {})) res.setHeader(name, value);
+    return res;
+  };
+  res.write = (chunk, ...rest) => {
+    if (!holds()) {
+      release();
+      return res.write(chunk, ...rest);
+    }
+    keep(chunk, rest[0]);
+    return true;
+  };
+  res.end = (chunk, ...rest) => {
+    const javaScript = holds();
+    release();
+    if (!javaScript) return res.end(chunk, ...rest);
+    keep(chunk, rest[0]);
+    const contentType = String(res.getHeader("Content-Type"));
+    for (const name of ["Content-Length", "Content-Encoding", "ETag"]) res.removeHeader(name);
+    send(contentType, Buffer.concat(held).toString("utf8"));
+    return res;
+  };
+}
+
 // src/core/deps/dep-leaf-entry-index.ts
+init_esm_shims();
 function createDepLeafEntryIndex(manifestEntries, canonicalPathOf) {
   let byCanonicalPath = null;
   return {
@@ -2846,6 +3019,7 @@ function createDepLeafEntryIndex(manifestEntries, canonicalPathOf) {
 }
 
 // src/core/deps/pack-entry-observations.ts
+init_esm_shims();
 function createPathObservations(observePath) {
   const remembered = /* @__PURE__ */ new Map();
   const observe = (filePath) => {
@@ -2875,6 +3049,7 @@ function recordObservedPackEntry(groupMap, entry, canonicalPaths) {
 }
 
 // src/core/http-cache.ts
+init_esm_shims();
 function normalizeEtag(tag) {
   return tag.trim().replace(/^W\//, "");
 }
@@ -2901,18 +3076,19 @@ import crypto2 from "crypto";
 import zlib from "zlib";
 
 // src/core/deps/dependency-environment.ts
+init_esm_shims();
 import crypto from "crypto";
-import fs7 from "fs";
-import path6 from "path";
+import fs6 from "fs";
+import path4 from "path";
 function uniqueRoots(workspaceRoot, projectRoot) {
-  return Array.from(new Set([workspaceRoot, projectRoot].map((root) => path6.resolve(root))));
+  return Array.from(new Set([workspaceRoot, projectRoot].map((root) => path4.resolve(root))));
 }
 function dependencyEnvironmentWatchPaths(workspaceRoot, projectRoot) {
   const paths = /* @__PURE__ */ new Set();
   for (const root of uniqueRoots(workspaceRoot, projectRoot)) {
-    paths.add(path6.join(root, "package.json"));
+    paths.add(path4.join(root, "package.json"));
     for (const lockfileName of LOCKFILE_ORDER) {
-      paths.add(path6.join(root, lockfileName));
+      paths.add(path4.join(root, lockfileName));
     }
   }
   return Array.from(paths).sort();
@@ -2921,27 +3097,28 @@ function validateJsonFile(filePath, contents) {
   try {
     const parsed = JSON.parse(contents.toString("utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return `${path6.basename(filePath)} must contain a JSON object`;
+      return `${path4.basename(filePath)} must contain a JSON object`;
     }
     return null;
   } catch {
-    return `${path6.basename(filePath)} is not stable valid JSON`;
+    return `${path4.basename(filePath)} is not stable valid JSON`;
   }
+}
+function validateLockfileMember(member) {
+  if (member.name === "package-lock.json" || member.name === "npm-shrinkwrap.json") {
+    return validateJsonFile(member.path, member.contents);
+  }
+  if (member.name === "pnpm-lock.yaml") {
+    const text = member.contents.toString("utf8");
+    return /^lockfileVersion\s*:/m.test(text) ? null : "pnpm-lock.yaml has no lockfileVersion";
+  }
+  return member.contents.length > 0 ? null : `${member.name} is empty`;
 }
 function validateLockfile(lockfile) {
   if (!lockfile) return null;
-  if (lockfile.name === "package-lock.json") {
-    return validateJsonFile(lockfile.path, lockfile.contents);
-  }
-  if (lockfile.name === "pnpm-lock.yaml") {
-    const text = lockfile.contents.toString("utf8");
-    return /^lockfileVersion\s*:/m.test(text) ? null : "pnpm-lock.yaml has no lockfileVersion";
-  }
-  if (lockfile.name === "yarn.lock") {
-    return lockfile.contents.length > 0 ? null : "yarn.lock is empty";
-  }
-  if (lockfile.name === "bun.lockb") {
-    return lockfile.contents.length > 0 ? null : "bun.lockb is empty";
+  for (const member of lockfile.members) {
+    const invalid = validateLockfileMember(member);
+    if (invalid) return invalid;
   }
   return null;
 }
@@ -2949,11 +3126,11 @@ function readDependencyEnvironmentSnapshot(workspaceRoot, projectRoot) {
   const watchedPaths = dependencyEnvironmentWatchPaths(workspaceRoot, projectRoot);
   const hash = crypto.createHash("sha256");
   for (const root of uniqueRoots(workspaceRoot, projectRoot)) {
-    const packagePath = path6.join(root, "package.json");
-    if (!fs7.existsSync(packagePath)) continue;
+    const packagePath = path4.join(root, "package.json");
+    if (!fs6.existsSync(packagePath)) continue;
     let contents;
     try {
-      contents = fs7.readFileSync(packagePath);
+      contents = fs6.readFileSync(packagePath);
     } catch {
       return { ok: false, reason: `${packagePath} could not be read`, watchedPaths };
     }
@@ -3050,14 +3227,27 @@ var DependencyEnvironmentSettler = class {
 };
 
 // src/cli/commands/dev.ts
+function classifyImportSpecifiersForGraph2(specs, importerAbs, externalSpecifiers) {
+  const classified = classifyImportSpecifiersForGraph(specs, importerAbs, externalSpecifiers);
+  let changed = false;
+  const localDeps = classified.localDeps.map((dep) => {
+    const linked = linkedSourceModulePath(dep);
+    if (linked && linked !== dep) {
+      changed = true;
+      return linked;
+    }
+    return dep;
+  });
+  return changed ? { ...classified, localDeps: Array.from(new Set(localDeps)) } : classified;
+}
 var IONIFY_CSS_JS_MARKER = "// ionify:css";
 var IONIFY_VENDOR_PACK_MARKER = "// ionify:vendor-pack";
 var DEPS_OPTIMIZER_OUTPUT_VERSION = getDepsOptimizerOutputVersion();
 var VENDOR_PACK_V2_REWRITE_POLICY_VERSION = 2;
 var __filename2 = fileURLToPath(import.meta.url);
-var __dirname2 = path7.dirname(__filename2);
-var CLIENT_DIR = path7.resolve(__dirname2, "../client");
-var CLIENT_FALLBACK_DIR = path7.resolve(process.cwd(), "src/client");
+var __dirname2 = path5.dirname(__filename2);
+var CLIENT_DIR = path5.resolve(__dirname2, "../client");
+var CLIENT_FALLBACK_DIR = path5.resolve(process.cwd(), "src/client");
 var DEPS_PREFIX = "/@deps/";
 function syncFederationGraphNodes(graph, nodes) {
   const nextIds = new Set(nodes.map((node) => node.id));
@@ -3075,18 +3265,35 @@ function dplEntrySourcesCurrent(entryPath, sourceProof, groupSources) {
     return false;
   }
 }
+function dplEntriesSourcesCurrent(entries) {
+  if (entries.length > 1 && native?.depsEntriesSourcesCurrent) {
+    try {
+      const answers = native.depsEntriesSourcesCurrent(
+        // An absent proof or group table is left out: the native object takes a string or nothing, never null.
+        entries.map(({ entryPath, sourceProof, groupSources }) => ({
+          entryPath,
+          sourceProof: sourceProof ?? void 0,
+          groupSources: groupSources ?? void 0
+        }))
+      );
+      if (Array.isArray(answers) && answers.length === entries.length) return answers.map((answer) => answer !== false);
+    } catch {
+    }
+  }
+  return entries.map((entry) => dplEntrySourcesCurrent(entry.entryPath, entry.sourceProof, entry.groupSources));
+}
 function resolvePublicDir2(rootDir, value) {
   if (value === false) return null;
   const dir = typeof value === "string" && value.trim().length > 0 ? value.trim() : "public";
-  return path7.isAbsolute(dir) ? dir : path7.resolve(rootDir, dir);
+  return path5.isAbsolute(dir) ? dir : path5.resolve(rootDir, dir);
 }
 function decodePublicDirPath(publicDirAbs, urlPath) {
   if (!urlPath.startsWith("/")) return null;
-  const normalizedRoot = path7.resolve(publicDirAbs);
-  const joined = path7.resolve(normalizedRoot, "." + urlPath);
-  if (!joined.startsWith(normalizedRoot + path7.sep) && joined !== normalizedRoot) return null;
+  const normalizedRoot = path5.resolve(publicDirAbs);
+  const joined = path5.resolve(normalizedRoot, "." + urlPath);
+  if (!joined.startsWith(normalizedRoot + path5.sep) && joined !== normalizedRoot) return null;
   if (isForbiddenFsPath(joined)) return null;
-  if (isOsMetadataName(path7.basename(joined))) return null;
+  if (isOsMetadataName(path5.basename(joined))) return null;
   return joined;
 }
 function shouldTryPublicDir(reqPath) {
@@ -3100,9 +3307,9 @@ function resolveSpaFallbackPolicy(rootDir, rawValue) {
   const rawEnabled = objectValue ? objectValue.enabled : rawValue;
   const mode = rawEnabled === void 0 ? "auto" : rawEnabled === true || rawEnabled === false ? rawEnabled : rawEnabled === "auto" ? "auto" : "auto";
   const entryRaw = objectValue && typeof objectValue.entry === "string" && objectValue.entry.trim().length > 0 ? objectValue.entry.trim() : "/index.html";
-  const entryFilePath = entryRaw.startsWith("/") ? path7.join(rootDir, entryRaw) : path7.resolve(rootDir, entryRaw);
+  const entryFilePath = entryRaw.startsWith("/") ? path5.join(rootDir, entryRaw) : path5.resolve(rootDir, entryRaw);
   const disableDotRule = objectValue?.disableDotRule === true;
-  const entryExists = fs8.existsSync(entryFilePath) && fs8.statSync(entryFilePath).isFile();
+  const entryExists = fs7.existsSync(entryFilePath) && fs7.statSync(entryFilePath).isFile();
   const enabled = mode === "auto" ? entryExists : mode === true ? entryExists : false;
   return {
     enabled,
@@ -3115,7 +3322,7 @@ function headerValue(value) {
   if (Array.isArray(value)) return value.join(", ");
   return typeof value === "string" ? value : "";
 }
-var RAW_EXCLUDED_SCRIPT_EXTS = /* @__PURE__ */ new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]);
+var SCRIPT_EXTS = /* @__PURE__ */ new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]);
 function isHtmlNavigationRequest(req, reqPath, query, policy) {
   if (!policy.enabled || !policy.entryFilePath) return false;
   const method = (req.method ?? "GET").toUpperCase();
@@ -3125,7 +3332,7 @@ function isHtmlNavigationRequest(req, reqPath, query, policy) {
   if ("import" in query || "inline" in query || "raw" in query || "module" in query || "url" in query) {
     return false;
   }
-  const baseName = path7.posix.basename(reqPath);
+  const baseName = path5.posix.basename(reqPath);
   if (!policy.disableDotRule && baseName.includes(".")) {
     return false;
   }
@@ -3137,7 +3344,7 @@ function isHtmlNavigationRequest(req, reqPath, query, policy) {
   return accept.includes("text/html");
 }
 function normalizeGraphDepForClient(rootDir, dep) {
-  return dep.startsWith("http://") || dep.startsWith("https://") ? dep : path7.isAbsolute(dep) ? normalizeUrlFromFs(rootDir, dep) : dep;
+  return dep.startsWith("http://") || dep.startsWith("https://") ? dep : path5.isAbsolute(dep) ? normalizeUrlFromFs(rootDir, dep) : dep;
 }
 function rewriteCssImportSpecifiers(cssText, filePath, rootDir, moduleResolver) {
   const importRe = /@import\s+(?:url\(\s*)?(?:'([^']+)'|"([^"]+)"|([^'"\s)]+))\s*\)?[^;]*;/gi;
@@ -3170,13 +3377,13 @@ function rewriteCssImportSpecifiers(cssText, filePath, rootDir, moduleResolver) 
   return rewritten;
 }
 function readClientAssetFile(fileName) {
-  const primary = path7.join(CLIENT_DIR, fileName);
-  if (fs8.existsSync(primary)) {
-    return { filePath: primary, code: fs8.readFileSync(primary, "utf8") };
+  const primary = path5.join(CLIENT_DIR, fileName);
+  if (fs7.existsSync(primary)) {
+    return { filePath: primary, code: fs7.readFileSync(primary, "utf8") };
   }
-  const fallback = path7.join(CLIENT_FALLBACK_DIR, fileName);
-  if (fs8.existsSync(fallback)) {
-    return { filePath: fallback, code: fs8.readFileSync(fallback, "utf8") };
+  const fallback = path5.join(CLIENT_FALLBACK_DIR, fileName);
+  if (fs7.existsSync(fallback)) {
+    return { filePath: fallback, code: fs7.readFileSync(fallback, "utf8") };
   }
   throw new Error(`Missing Ionify client asset: ${fileName}`);
 }
@@ -3188,9 +3395,9 @@ function resolveHttpsMaterial(rootDir, rawValue) {
   const trimmed = rawValue.trim();
   if (!trimmed) return void 0;
   if (trimmed.includes("BEGIN ")) return trimmed;
-  const candidate = path7.isAbsolute(trimmed) ? trimmed : path7.resolve(rootDir, trimmed);
-  if (!fs8.existsSync(candidate)) return void 0;
-  return fs8.readFileSync(candidate);
+  const candidate = path5.isAbsolute(trimmed) ? trimmed : path5.resolve(rootDir, trimmed);
+  if (!fs7.existsSync(candidate)) return void 0;
+  return fs7.readFileSync(candidate);
 }
 function ensureDevHttpsOptions(httpsConfig, rootDir, ionifyDir) {
   if (!httpsConfig) return null;
@@ -3206,11 +3413,11 @@ function ensureDevHttpsOptions(httpsConfig, rootDir, ionifyDir) {
       };
     }
   }
-  const certDir = path7.join(ionifyDir, "certs");
-  const keyPath = path7.join(certDir, "dev-server.key");
-  const certPath = path7.join(certDir, "dev-server.crt");
-  if (!fs8.existsSync(keyPath) || !fs8.existsSync(certPath)) {
-    fs8.mkdirSync(certDir, { recursive: true });
+  const certDir = path5.join(ionifyDir, "certs");
+  const keyPath = path5.join(certDir, "dev-server.key");
+  const certPath = path5.join(certDir, "dev-server.crt");
+  if (!fs7.existsSync(keyPath) || !fs7.existsSync(certPath)) {
+    fs7.mkdirSync(certDir, { recursive: true });
     const generated = loadSelfsigned().generate(
       [
         { name: "commonName", value: "localhost" },
@@ -3232,29 +3439,28 @@ function ensureDevHttpsOptions(httpsConfig, rootDir, ionifyDir) {
         ]
       }
     );
-    fs8.writeFileSync(keyPath, generated.private, "utf8");
-    fs8.writeFileSync(certPath, generated.cert, "utf8");
+    fs7.writeFileSync(keyPath, generated.private, "utf8");
+    fs7.writeFileSync(certPath, generated.cert, "utf8");
   }
   return {
-    key: fs8.readFileSync(keyPath),
-    cert: fs8.readFileSync(certPath)
+    key: fs7.readFileSync(keyPath),
+    cert: fs7.readFileSync(certPath)
   };
 }
 function devResponseTakesDefine(filePath) {
   return guessContentType(filePath).startsWith("application/javascript");
 }
 function guessContentType(filePath) {
-  const ext = path7.extname(filePath);
+  const ext = path5.extname(filePath);
   if (ext === ".html") return "text/html; charset=utf-8";
   if (isCssLikeExt(ext)) return "text/css; charset=utf-8";
   if (ext === ".json") return "application/json; charset=utf-8";
-  if ([".mjs", ".js", ".ts", ".tsx", ".jsx", ".cjs", ".mts", ".cts"].includes(ext))
-    return "application/javascript; charset=utf-8";
+  if (SCRIPT_EXTENSIONS.includes(ext)) return "application/javascript; charset=utf-8";
   if ([".wasm"].includes(ext))
     return "application/wasm";
   if ([".map"].includes(ext))
     return "application/json; charset=utf-8";
-  return "text/plain; charset=utf-8";
+  return knownAssetContentType(ext) ?? "text/plain; charset=utf-8";
 }
 function mergeVaryHeader(existing, next) {
   const parts = /* @__PURE__ */ new Set();
@@ -3285,16 +3491,27 @@ function selectPrecompressedVariant(req, baseFilePath) {
   const enc = value.toLowerCase();
   if (enc.includes("br")) {
     const brPath = `${baseFilePath}.br`;
-    if (fs8.existsSync(brPath)) return { filePath: brPath, encoding: "br" };
+    if (fs7.existsSync(brPath)) return { filePath: brPath, encoding: "br" };
   }
   if (enc.includes("gzip")) {
     const gzPath = `${baseFilePath}.gz`;
-    if (fs8.existsSync(gzPath)) return { filePath: gzPath, encoding: "gzip" };
+    if (fs7.existsSync(gzPath)) return { filePath: gzPath, encoding: "gzip" };
   }
   return null;
 }
 function sendPrecompressedFile(req, res, status, contentType, variant, opts) {
-  const stat = fs8.statSync(variant.filePath);
+  const dependencyHook = dependencyModuleHookOf(res, contentType);
+  if (dependencyHook) {
+    delete res[DEPENDENCY_MODULE_HOOK];
+    const raw = fs7.readFileSync(variant.filePath.replace(/\.(?:br|gz)$/, ""));
+    const next = dependencyHook(raw);
+    restoreDependencyConditional(req, res);
+    if (next !== raw) {
+      sendBuffer(req, res, status, contentType, next, { etag: weakEtagFromContent("deps-hmr", next), cacheControl: opts.cacheControl });
+      return;
+    }
+  }
+  const stat = fs7.statSync(variant.filePath);
   const etag = weakEtagFromStat(opts.etagPrefix, stat);
   res.setHeader("Content-Type", contentType);
   res.setHeader("Cache-Control", opts.cacheControl);
@@ -3307,7 +3524,13 @@ function sendPrecompressedFile(req, res, status, contentType, variant, opts) {
     return;
   }
   res.statusCode = status;
-  res.end(fs8.readFileSync(variant.filePath));
+  res.end(fs7.readFileSync(variant.filePath));
+}
+function failedCssInputs(error, filePath) {
+  const { inputs, file } = error ?? {};
+  return (Array.isArray(inputs) ? inputs : [file]).filter(
+    (input) => typeof input === "string" && path5.isAbsolute(input) && path5.resolve(input) !== filePath
+  );
 }
 function looksLikeIonifyCssJsModule(body) {
   const head = body.subarray(0, 96).toString("utf8");
@@ -3317,17 +3540,34 @@ function computeDepsStampHash(depsAbs) {
   if (!depsAbs.length) return "0";
   const entries = [];
   for (const dep of depsAbs) {
-    const abs = path7.resolve(dep);
-    try {
-      entries.push(`${abs}:${getCacheKey(fs8.readFileSync(abs))}`);
-    } catch {
-      entries.push(`${abs}:missing`);
-    }
+    const abs = path5.resolve(dep);
+    entries.push(`${abs}:${currentContentHash(abs) ?? "missing"}`);
   }
   entries.sort();
   return getCacheKey(entries.join("|"));
 }
+var DEPENDENCY_MODULE_HOOK = Symbol("ionify.dependencyModuleHook");
+var DEPENDENCY_CONDITIONAL = Symbol("ionify.dependencyConditional");
+function restoreDependencyConditional(req, res) {
+  const held = res[DEPENDENCY_CONDITIONAL];
+  delete res[DEPENDENCY_CONDITIONAL];
+  if (typeof held === "string") req.headers["if-none-match"] = held;
+}
+function dependencyModuleHookOf(res, contentType) {
+  const hook = res[DEPENDENCY_MODULE_HOOK];
+  return hook && contentType.toLowerCase().includes("javascript") ? hook : void 0;
+}
 function sendBuffer(req, res, status, contentType, body, opts) {
+  const dependencyHook = dependencyModuleHookOf(res, contentType);
+  if (dependencyHook) {
+    delete res[DEPENDENCY_MODULE_HOOK];
+    const next = dependencyHook(body);
+    restoreDependencyConditional(req, res);
+    if (next !== body) {
+      body = next;
+      if (opts?.etag) opts = { ...opts, etag: weakEtagFromContent("deps-hmr", next) };
+    }
+  }
   res.setHeader("Content-Type", contentType);
   res.setHeader("Cache-Control", opts?.cacheControl ?? "no-cache");
   const etag = opts?.etag;
@@ -3351,10 +3591,10 @@ function sendBuffer(req, res, status, contentType, body, opts) {
   res.end(body);
 }
 function readProjectPackageJson(rootDir) {
-  const pkgPath = path7.join(rootDir, "package.json");
-  if (!fs8.existsSync(pkgPath)) return null;
+  const pkgPath = path5.join(rootDir, "package.json");
+  if (!fs7.existsSync(pkgPath)) return null;
   try {
-    return JSON.parse(fs8.readFileSync(pkgPath, "utf8"));
+    return JSON.parse(fs7.readFileSync(pkgPath, "utf8"));
   } catch {
     return null;
   }
@@ -3362,10 +3602,10 @@ function readProjectPackageJson(rootDir) {
 function detectVendorSpecifiers(pkgJson) {
   return detectVendorSpecifiersFor(pkgJson, "dev");
 }
-function computeSubpathForDep2(fsPath, pkg) {
+function computeSubpathForDep(fsPath, pkg) {
   const computed = computeSubpathFromEntryPath(fsPath);
   if (computed) return computed;
-  if (fs8.existsSync(fsPath)) return null;
+  if (fs7.existsSync(fsPath)) return null;
   const raw = pkg?.subpath;
   if (typeof raw === "string") {
     const cleaned = raw.replace(/^\.\//, "").replace(/^\/+/, "");
@@ -3401,7 +3641,7 @@ function resolveVendorDeps(rootDir, specifiers) {
       const pkg = r?.pkg ?? null;
       const packageName = typeof pkg?.name === "string" ? pkg.name : spec;
       const packageVersion = typeof pkg?.version === "string" ? pkg.version : "0.0.0";
-      const subpath = computeSubpathForDep2(fsPath, pkg);
+      const subpath = computeSubpathForDep(fsPath, pkg);
       const entry = registerDepEntry({
         entryPath: fsPath,
         packageName,
@@ -3492,11 +3732,11 @@ function buildRouteHintClientKey(req) {
   return key.length > 2 ? key : null;
 }
 function pruneDepsCache(ionifyDir, depsHash) {
-  const depsRoot = path7.join(ionifyDir, "deps");
-  if (!fs8.existsSync(depsRoot)) return;
-  const entries = fs8.readdirSync(depsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
-    const fullPath = path7.join(depsRoot, entry.name);
-    const stat = fs8.statSync(fullPath);
+  const depsRoot = path5.join(ionifyDir, "deps");
+  if (!fs7.existsSync(depsRoot)) return;
+  const entries = fs7.readdirSync(depsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
+    const fullPath = path5.join(depsRoot, entry.name);
+    const stat = fs7.statSync(fullPath);
     return { name: entry.name, path: fullPath, mtimeMs: stat.mtimeMs };
   }).sort((a, b) => b.mtimeMs - a.mtimeMs);
   const keep = /* @__PURE__ */ new Set();
@@ -3506,13 +3746,19 @@ function pruneDepsCache(ionifyDir, depsHash) {
   }
   for (const entry of entries) {
     if (!keep.has(entry.name)) {
-      fs8.rmSync(entry.path, { recursive: true, force: true });
+      fs7.rmSync(entry.path, { recursive: true, force: true });
     }
   }
 }
 function dplImportersOfRetiredRoutes(depsRoot) {
   try {
-    const parsed = JSON.parse(fs8.readFileSync(path7.join(depsRoot, "manifest.json"), "utf8"));
+    return importersOfRetiredRoutes(parseDepsManifest(fs7.readFileSync(path5.join(depsRoot, "manifest.json"), "utf8")));
+  } catch {
+    return [];
+  }
+}
+function importersOfRetiredRoutes(parsed) {
+  try {
     const retired = new Set(Array.isArray(parsed?.retiredRouteKeys) ? parsed.retiredRouteKeys : []);
     if (retired.size === 0) return [];
     const entries = parsed?.entries ?? {};
@@ -3535,14 +3781,27 @@ function dplImportersOfRetiredRoutes(depsRoot) {
     return [];
   }
 }
+var depsIndexRetiredImporters = /* @__PURE__ */ new WeakMap();
 function loadDepsManifestIndex(depsRoot) {
-  const manifestPath = path7.join(depsRoot, "manifest.json");
-  if (!fs8.existsSync(manifestPath)) return /* @__PURE__ */ new Map();
+  const manifestPath = path5.join(depsRoot, "manifest.json");
+  if (!fs7.existsSync(manifestPath)) return /* @__PURE__ */ new Map();
   try {
-    const raw = fs8.readFileSync(manifestPath, "utf8");
-    const parsed = JSON.parse(raw);
+    const raw = fs7.readFileSync(manifestPath, "utf8");
+    const parsed = parseDepsManifest(raw);
+    const retiredImporters = importersOfRetiredRoutes(parsed);
     const entries = parsed?.entries ?? {};
+    const fileNames = perList(
+      (list) => list.filter((v) => typeof v === "string" && v.length > 0)
+    );
     const groupSources = parsed?.linkedGroupSources ?? {};
+    const groupSourcesText = /* @__PURE__ */ new Map();
+    const groupSourcesOf = (group) => {
+      if (!group) return null;
+      if (!groupSourcesText.has(group)) {
+        groupSourcesText.set(group, groupSources[group] ? JSON.stringify(groupSources[group]) : null);
+      }
+      return groupSourcesText.get(group);
+    };
     const routes = parsed?.activeEntries ?? {};
     const routeKeys = new Set(
       Object.values(routes).filter((key) => typeof key === "string")
@@ -3561,7 +3820,7 @@ function loadDepsManifestIndex(depsRoot) {
       const chunkGroup = typeof entry.chunkGroup === "string" ? entry.chunkGroup : typeof entry.chunk_group === "string" ? entry.chunk_group : null;
       const outputVersion = typeof entry.outputVersion === "number" ? entry.outputVersion : typeof entry.output_version === "number" ? entry.output_version : 0;
       const chunkFilesRaw = Array.isArray(entry.chunkFiles) ? entry.chunkFiles : Array.isArray(entry.chunk_files) ? entry.chunk_files : [];
-      const chunkFiles = (Array.isArray(chunkFilesRaw) ? chunkFilesRaw : []).map((v) => typeof v === "string" ? v : null).filter((v) => typeof v === "string" && v.length > 0);
+      const chunkFiles = fileNames(chunkFilesRaw);
       map.set(entry.outFile, {
         entryPath,
         artifactHash,
@@ -3575,26 +3834,29 @@ function loadDepsManifestIndex(depsRoot) {
         chunkGroup,
         chunkFiles,
         sourceProof: entry.sourceProof ? JSON.stringify(entry.sourceProof) : null,
-        groupSources: chunkGroup && groupSources[chunkGroup] ? JSON.stringify(groupSources[chunkGroup]) : null,
+        get groupSources() {
+          return groupSourcesOf(chunkGroup);
+        },
         routeActive
       });
     }
+    depsIndexRetiredImporters.set(map, retiredImporters);
     return map;
   } catch {
     return /* @__PURE__ */ new Map();
   }
 }
 function readJsonFile3(filePath) {
-  if (!fs8.existsSync(filePath)) return null;
+  if (!fs7.existsSync(filePath)) return null;
   try {
-    return JSON.parse(fs8.readFileSync(filePath, "utf8"));
+    return JSON.parse(fs7.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 function writeJsonFile3(filePath, data) {
   try {
-    fs8.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
+    fs7.writeFileSync(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
   } catch {
   }
 }
@@ -3602,11 +3864,11 @@ function normalizeAbsList(values) {
   if (!Array.isArray(values)) return [];
   return Array.from(
     new Set(
-      values.filter((value) => typeof value === "string" && value.length > 0).map((value) => path7.resolve(value))
+      values.filter((value) => typeof value === "string" && value.length > 0).map((value) => path5.resolve(value))
     )
   ).sort();
 }
-var DEV_CSS_META_VERSION = 2;
+var DEV_CSS_META_VERSION = 3;
 function metaTailwindStampForRecipe(meta) {
   return meta?.tailwindGraphContent?.enabled === true && typeof meta.tailwindGraphContent.stamp === "string" && meta.tailwindGraphContent.stamp.length > 0 ? meta.tailwindGraphContent.stamp : "none";
 }
@@ -3614,7 +3876,127 @@ function compileTailwindStampForRecipe(tailwindGraphContent) {
   return tailwindGraphContent?.enabled === true && typeof tailwindGraphContent.stamp === "string" && tailwindGraphContent.stamp.length > 0 ? tailwindGraphContent.stamp : "none";
 }
 function devCssConfigEffect(rootDir) {
-  return cssConfigEffect(rootDir, process.env.IONIFY_STATE_DIR || path7.join(rootDir, ".ionify"));
+  return cssConfigEffect(rootDir, process.env.IONIFY_STATE_DIR || path5.join(rootDir, ".ionify"));
+}
+var loadedPostcssChainIdentity = /* @__PURE__ */ new Map();
+var reportedStalePostcssChains = /* @__PURE__ */ new Set();
+var postcssChainKey = (rootDir, configFile) => `${path5.resolve(rootDir)}\0${configFile ?? ""}`;
+var devCssCompiler = null;
+async function proveDevCssCompilerChain(rootDir, compiler, measurement) {
+  const [loaded, measured] = await Promise.all([compiler.chain, measurement]);
+  if (!loaded) return;
+  let proof = measured;
+  try {
+    proof ??= measurePostcssChain(rootDir, null);
+  } catch {
+  }
+  loadedPostcssChainIdentity.set(
+    postcssChainKey(rootDir, loaded.configFile),
+    proof && loaded.agree && loaded.loads.every((load) => postcssChainLoadedUnder(load, proof)) ? proof.identity : `unproven:${crypto2.randomUUID()}`
+  );
+}
+function startDevCssCompile(options) {
+  if (!devCssCompiler) return null;
+  const compile = {
+    code: options.code,
+    modules: options.modules === true,
+    started: Date.now(),
+    running: true,
+    // A failure is reported by the compile that follows it.
+    compiled: devCssCompiler.compile(options).catch(() => null).finally(() => {
+      compile.running = false;
+    })
+  };
+  return compile;
+}
+var devSourceChangedThisSession = false;
+var devTailwindStores = [];
+function noteDevSourceChange(file, status) {
+  if (devSourceChangedThisSession || status === "added" || isCssLikeExt(path5.extname(file).toLowerCase())) return;
+  devSourceChangedThisSession = true;
+  const stat = fs7.statSync(file, { throwIfNoEntry: false }) ?? fs7.statSync(path5.dirname(file), { throwIfNoEntry: false });
+  const changedAt = stat ? Math.min(stat.ctimeMs, stat.mtimeMs) - 1e3 : -Infinity;
+  for (const store of devTailwindStores.splice(0)) {
+    if (store.finishedAt < changedAt) continue;
+    const dir = path5.resolve(store.dir);
+    if (!dir.startsWith(path5.resolve(store.root) + path5.sep)) continue;
+    try {
+      fs7.rmSync(dir, { recursive: true, force: true });
+    } catch {
+    }
+  }
+}
+async function runDevCssCompile(options) {
+  if (devCssCompiler) {
+    const compiled = await devCssCompiler.compile(options);
+    if (compiled) return compiled;
+    if (!containsCallable(options)) void devCssCompiler.stop();
+    devCssCompiler = null;
+    loadedPostcssChainIdentity.clear();
+  }
+  return compileCss(options);
+}
+async function compileDevCss(options, ahead = null) {
+  const effect = devCssConfigEffect(options.rootDir);
+  const before = effect.identity;
+  const started = await ahead?.compiled;
+  let since = ahead?.started ?? 0;
+  let compiled;
+  if (started && inputsUnchangedSince(effect.inputs, since)) {
+    compiled = started;
+  } else {
+    since = readSnapshotStart();
+    compiled = await runDevCssCompile(options);
+  }
+  let snapshotProven = true;
+  let dirProofs = [];
+  for (let attempt = 0; ; attempt++) {
+    const read = [...compiled.deps, ...compiled.urlDeps].map((dep) => dep.filePath).filter(Boolean);
+    dirProofs = buildCssCasDepProof([], /* @__PURE__ */ new Map(), options.rootDir, compiled.dirDeps ?? null);
+    if (readFilesUnchangedSince(read, since) && readFilesUnchangedSince([options.filePath], since) && dirProofsHeldSince(dirProofs, since)) break;
+    if (attempt === 2 || !readFilesUnchangedSince([options.filePath], since)) {
+      snapshotProven = false;
+      break;
+    }
+    since = readSnapshotStart();
+    compiled = await runDevCssCompile(options);
+  }
+  const chain = postcssChainKey(options.rootDir, compiled.postcssConfigFile);
+  const current = devCssConfigEffect(options.rootDir);
+  const measured = current.identity;
+  cssConfigEffectIdentity(current, false, compiled.configEnvironment);
+  if (!loadedPostcssChainIdentity.has(chain)) {
+    loadedPostcssChainIdentity.set(chain, before === measured ? current.identity : `unproven:${crypto2.randomUUID()}`);
+  } else if (current.identity !== measured && loadedPostcssChainIdentity.get(chain) === measured) {
+    loadedPostcssChainIdentity.set(chain, current.identity);
+  }
+  const loaded = loadedPostcssChainIdentity.get(chain);
+  const chainCurrent = current.identity === loaded;
+  if (!chainCurrent && !reportedStalePostcssChains.has(current.identity)) {
+    reportedStalePostcssChains.add(current.identity);
+    logWarn(
+      "[CSS] The PostCSS configuration or an installed plugin it uses changed after this session loaded it. Restart `ionify dev` to apply the change."
+    );
+  }
+  const tailwindCompiled = cssMetaTailwindCompiled(compiled.tailwindGraphContent) || (compiled.tailwind4ScanDeps?.length ?? 0) > 0 || (compiled.dirDeps ?? []).some((dependency) => dependency.tailwind4 === true);
+  if (devSourceChangedThisSession && tailwindCompiled) snapshotProven = false;
+  const finishedAt = Date.now();
+  const storedUnder = (dir, root) => {
+    if (tailwindCompiled && !devSourceChangedThisSession) devTailwindStores.push({ finishedAt, dir, root });
+  };
+  return {
+    ...compiled,
+    chainCurrent,
+    snapshotProven,
+    storedUnder,
+    dirProofs,
+    configEffect: { ...current, identity: loaded }
+  };
+}
+function devCssResponseHash(input) {
+  return getCacheKey(
+    `css:v4:${input.filePath}:${input.contentHash}:${input.mode}${input.mode === "css:inline" || input.mode === "css:module" ? `:${CSS_INJECTOR_VERSION}` : ""}:${input.depsStampHash}:${input.tailwindStamp}:${input.configEffect}`
+  );
 }
 function devCssMetaIsCurrent(meta, contentHash, modules, rootDir, filePath, modulesOptions) {
   if (!meta || typeof meta !== "object") return false;
@@ -3629,6 +4011,9 @@ function devCssMetaIsCurrent(meta, contentHash, modules, rootDir, filePath, modu
   const deps = normalizeAbsList([...Array.isArray(meta.deps) ? meta.deps : [], ...Array.isArray(meta.urlDeps) ? meta.urlDeps : []]);
   const currentStamp = computeDepsStampHash(deps);
   if (currentStamp !== meta.depsStampHash) return false;
+  if (!Array.isArray(meta.dirProofs) || !meta.dirProofs.every((proof) => isCssCasDirProof(proof) && cssDirProofCurrent(proof))) {
+    return false;
+  }
   if (meta.tailwindGraphContent?.enabled === true && Number(meta.tailwindGraphContent?.files ?? 0) > 0) {
     if (typeof meta.tailwindGraphContent.stamp !== "string" || meta.tailwindGraphContent.stamp.length === 0) {
       return false;
@@ -3639,7 +4024,7 @@ function devCssMetaIsCurrent(meta, contentHash, modules, rootDir, filePath, modu
   return true;
 }
 function buildDevCssMeta(options) {
-  const configEffect = devCssConfigEffect(options.rootDir);
+  const configEffect = options.configEffect;
   const deps = normalizeAbsList(cssArtifactProofDeps(options.depsAbs, configEffect.inputs));
   const urlDeps = normalizeAbsList(options.urlDepsAbs);
   const tw = options.tailwindGraphContent;
@@ -3652,6 +4037,7 @@ function buildDevCssMeta(options) {
     depsStampHash: computeDepsStampHash([...deps, ...urlDeps]),
     deps,
     urlDeps,
+    dirProofs: options.dirProofs,
     configEffect: cssConfigEffectIdentity(configEffect, cssMetaTailwindCompiled(tw)),
     modules: options.modules,
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -3737,7 +4123,7 @@ function buildVendorPackPlan(options) {
     if (seen.has(candidate.fileName)) continue;
     const sizeBytes = candidate.signals.sizeBytes ?? 0;
     if (totalBytes + sizeBytes > maxBytes) continue;
-    if (!candidate.entryPath || !fs8.existsSync(candidate.entryPath)) continue;
+    if (!candidate.entryPath || !fs7.existsSync(candidate.entryPath)) continue;
     seen.add(candidate.fileName);
     totalBytes += sizeBytes;
     selected.push(candidate);
@@ -3778,7 +4164,7 @@ async function startDevServer({
   process.env.MODE = envMode;
   const userConfig = await loadIonifyConfig(process.cwd(), envMode);
   const configuredExternalSpecifiers = collectConfiguredExternalSpecifiers(userConfig);
-  const projectRootOverride = userConfig?.root ? path7.resolve(userConfig.root) : null;
+  const projectRootOverride = userConfig?.root ? path5.resolve(userConfig.root) : null;
   const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), {
     projectRootOverride
   });
@@ -3793,12 +4179,45 @@ async function startDevServer({
     );
   }
   process.env.IONIFY_PROJECT_ROOT = rootDir;
+  process.env.IONIFY_DEV_SERVER = "1";
   process.env.IONIFY_WORKSPACE_ROOT = workspace.workspaceRoot;
   process.env.IONIFY_STATE_DIR = ionifyDir;
   publishBuildOutDirForCss({ config: userConfig, cwd: process.cwd(), projectRoot: rootDir });
   process.env.IONIFY_WORKSPACE_ID = workspace.workspaceId;
   process.env.IONIFY_PROJECT_ID = workspace.projectId;
   process.env.IONIFY_MODE = envMode;
+  const earlyCssConfigEffect = !fs7.existsSync(path5.join(ionifyDir, CONFIG_EFFECTS_STATE_ENTRY)) && postcssConfigDiscovery(rootDir).selected ? measureCssConfigEffectInWorker(rootDir, ionifyDir) : null;
+  const devCssCompileOptions = (code, filePath, modules) => ({
+    code,
+    filePath,
+    rootDir,
+    modules,
+    preprocessorOptions: userConfig?.css?.preprocessorOptions,
+    // R1 (Completeness law): dev's live graph is request-shaped and cannot be proven complete for the first document,
+    // so Tailwind content must fail closed to the config globs — never narrow.
+    tailwindContentAuthority: { mode: "config-globs" },
+    cssDemandPass: "deferred"
+  });
+  const stylesheetsCompiledAhead = /* @__PURE__ */ new Map();
+  const stylesheetsAheadSeen = /* @__PURE__ */ new Set();
+  const compileStylesheetAhead = (file) => {
+    if (!devCssCompiler || stylesheetsAheadSeen.has(file)) return;
+    stylesheetsAheadSeen.add(file);
+    try {
+      const compile = startDevCssCompile(
+        devCssCompileOptions(fs7.readFileSync(file, "utf8"), file, isCssModuleLikePath(file))
+      );
+      if (compile) stylesheetsCompiledAhead.set(file, compile);
+    } catch {
+    }
+  };
+  let earlyCssConfigEffectPending = earlyCssConfigEffect !== null;
+  void earlyCssConfigEffect?.settled.then(() => earlyCssConfigEffectPending = false);
+  let devCssChainProven;
+  if (earlyCssConfigEffect) {
+    devCssCompiler = startDevCssCompiler(rootDir);
+    if (devCssCompiler) devCssChainProven = proveDevCssCompilerChain(rootDir, devCssCompiler, earlyCssConfigEffect.chain);
+  }
   const configuredServer = userConfig?.server ?? {};
   const resolvedPort = port ?? configuredServer.port ?? 5173;
   const resolvedHost = host ?? configuredServer.host ?? process.env.IONIFY_HOST ?? "127.0.0.1";
@@ -3822,7 +4241,7 @@ async function startDevServer({
     combineEnv: process.env.IONIFY_SCOPE_HOIST_COMBINE
   });
   const resolvedEntries = userConfig?.entry ? (Array.isArray(userConfig.entry) ? userConfig.entry : [userConfig.entry]).map(
-    (entry) => entry.startsWith("/") ? path7.join(rootDir, entry) : path7.resolve(rootDir, entry)
+    (entry) => entry.startsWith("/") ? path5.join(rootDir, entry) : path5.resolve(rootDir, entry)
   ) : void 0;
   const pluginNames = Array.isArray(userConfig?.plugins) ? userConfig.plugins.map((p) => typeof p === "string" ? p : p?.name).filter((name) => typeof name === "string" && name.length > 0) : void 0;
   const rawVersionInputs = {
@@ -3835,6 +4254,8 @@ async function startDevServer({
     resolveOptions: {
       alias: userConfig?.resolve?.alias,
       tsconfigPaths: tsconfigPathsIdentity(getResolutionContext()),
+      typeScriptImports: typeScriptImportsIdentity(getResolutionContext()),
+      aliasChoices: aliasChoicesIdentity(getResolutionContext()),
       builtinFallback: userConfig?.resolve?.builtinFallback,
       runtimeGlobals: userConfig?.resolve?.runtimeGlobals,
       extensions: userConfig?.resolve?.extensions,
@@ -3852,11 +4273,11 @@ async function startDevServer({
   const configHash = computeGraphVersion(rawVersionInputs);
   logInfo(`[Dev] Version hash: ${configHash}`);
   process.env.IONIFY_CONFIG_HASH = configHash;
-  const casRoot = path7.join(ionifyDir, "cas");
+  const casRoot = path5.join(ionifyDir, "cas");
   const lockfile = readLockfile(workspace.workspaceRoot, rootDir);
   if (lockfile) {
     const countLabel = lockfile.packageCount === null ? "unknown" : lockfile.packageCount;
-    logInfo(`[deps] SCAN lockfile: ${lockfile.name} (${countLabel} packages)`);
+    logInfo(`[deps] SCAN lockfile: ${describeLockfileContext(lockfile)} (${countLabel} packages)`);
   }
   const depsSourcemapEnabled = userConfig?.optimizeDeps?.sourcemap === true;
   const depsBundleEsmEnabled = userConfig?.optimizeDeps?.bundleEsm !== false;
@@ -3870,49 +4291,137 @@ async function startDevServer({
     bundleEsm: depsBundleEsmEnabled,
     sharedChunks: depsSharedChunksMode,
     outputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION,
-    optimizeDeps: userConfig?.optimizeDeps
+    optimizeDeps: userConfig?.optimizeDeps,
+    devLinkedSource: linkedSourceServingEnabled()
   });
-  logInfo(`[deps] depsHash: ${depsHash} from ${lockfile?.name ?? "config"}`);
+  logInfo(`[deps] depsHash: ${depsHash} from ${lockfile ? describeLockfileContext(lockfile) : "config"}`);
   process.env.IONIFY_DEPS_HASH = depsHash;
-  const depsRuntimeUrl2 = (fileName) => formatDepsRuntimeUrl(fileName, depsHash);
-  let depsRoot = path7.join(ionifyDir, "deps", depsHash);
-  fs8.mkdirSync(depsRoot, { recursive: true });
+  const depsRuntimeUrl = (fileName) => formatDepsRuntimeUrl(fileName, depsHash);
+  let depsRoot = path5.join(ionifyDir, "deps", depsHash);
+  fs7.mkdirSync(depsRoot, { recursive: true });
+  let depPublicationRunning = false;
+  let depPublicationCallEnd = Promise.resolve();
+  const depPublicationPaused = async () => {
+    while (depPublicationRunning) await depPublicationCallEnd;
+  };
+  const depCallWaitingRoutes = /* @__PURE__ */ new Set();
+  let depCallEndProofs = null;
+  const proveWaitingRoutes = () => {
+    depCallEndProofs = null;
+    const waiting = Array.from(depCallWaitingRoutes);
+    depCallWaitingRoutes.clear();
+    if (waiting.length < 2) return;
+    try {
+      const rows = /* @__PURE__ */ new Map();
+      for (const row of dplRouteTable()) if (!rows.has(row.routeKey)) rows.set(row.routeKey, row);
+      const asked = [];
+      for (const routeKey of waiting) {
+        const route = rows.get(routeKey);
+        const routed = route ? depsManifestIndex.get(route.outFile) : void 0;
+        if (!route || !routed || routed.outputVersion !== DEPS_OPTIMIZER_OUTPUT_VERSION || !routed.sourceProof) continue;
+        asked.push({ routeKey, entryPath: route.entryPath, sourceProof: routed.sourceProof, groupSources: routed.groupSources });
+      }
+      if (asked.length < 2) return;
+      const answers = dplEntriesSourcesCurrent(asked);
+      const proofs = /* @__PURE__ */ new Map();
+      asked.forEach(
+        ({ routeKey, entryPath, sourceProof, groupSources }, index) => proofs.set(routeKey, { entryPath, sourceProof, groupSources, current: answers[index] === true })
+      );
+      depCallEndProofs = proofs;
+      setImmediate(() => {
+        if (depCallEndProofs === proofs) depCallEndProofs = null;
+      });
+    } catch {
+      depCallEndProofs = null;
+    }
+  };
+  const waitedRouteSourcesCurrent = (routeKey, entryPath, sourceProof, groupSources) => {
+    const taken = depCallEndProofs?.get(routeKey);
+    return taken && taken.entryPath === entryPath && taken.sourceProof === sourceProof && taken.groupSources === groupSources ? taken.current : dplEntrySourcesCurrent(entryPath, sourceProof, groupSources);
+  };
+  let admittedManifestKey = null;
+  const manifestStatKey = () => {
+    try {
+      const stat = fs7.statSync(path5.join(depsRoot, "manifest.json"));
+      return `${depsRoot}|${stat.size}|${stat.mtimeMs}`;
+    } catch {
+      return null;
+    }
+  };
+  const manifestStateKey = () => depPublicationRunning ? admittedManifestKey : manifestStatKey();
   let dplRouteTableCache = null;
   const dplRouteTable = () => {
-    let key;
-    try {
-      const stat = fs8.statSync(path7.join(depsRoot, "manifest.json"));
-      key = `${depsRoot}|${stat.size}|${stat.mtimeMs}`;
-    } catch {
-      return [];
-    }
+    const key = manifestStateKey();
+    if (key === null) return [];
     if (dplRouteTableCache?.key === key) return dplRouteTableCache.routes;
+    if (depPublicationRunning) return [];
     const routes = native?.depsRouteTable?.(depsRoot) ?? [];
     dplRouteTableCache = { key, routes };
     return routes;
   };
+  const noRouteModules = /* @__PURE__ */ new Map();
+  let dplRouteModulesCache = null;
+  const dplRouteModulesAdmitted = () => {
+    const key = manifestStateKey();
+    return key !== null && dplRouteModulesCache?.key === key ? dplRouteModulesCache.modules : noRouteModules;
+  };
   let dplStoredRouteSetCache = null;
   const dplStoredRouteSet = () => {
-    let key;
-    try {
-      const stat = fs8.statSync(path7.join(depsRoot, "manifest.json"));
-      key = `${depsRoot}|${stat.size}|${stat.mtimeMs}`;
-    } catch {
-      return null;
-    }
+    const key = manifestStateKey();
+    if (key === null) return null;
     if (dplStoredRouteSetCache?.key === key) return dplStoredRouteSetCache;
+    if (depPublicationRunning) return null;
     const stored = native?.depsStoreRouteSet?.(depsRoot) ?? null;
     if (!stored) return null;
-    dplStoredRouteSetCache = { key, hash: stored.hash, routes: stored.routes };
+    dplStoredRouteSetCache = { key, hash: stored.hash, routes: stored.routes, references: stored.references ?? [] };
     return dplStoredRouteSetCache;
   };
-  const dplImportMapTag = () => {
+  const routesByName = (routes) => routes.map(({ routeKey, outFile, hasDefault }) => ({ name: routeKey, outFile, hasDefault }));
+  const dplSourcesCurrent = (outFile) => {
+    let entry = depsManifestIndex.get(outFile);
+    if (!entry) {
+      refreshDepsManifestIndex();
+      entry = depsManifestIndex.get(outFile);
+    }
+    return !entry?.sourceProof || dplEntrySourcesCurrent(entry.entryPath, entry.sourceProof, entry.groupSources);
+  };
+  const dplReferences = new DplReferenceContexts({
+    stored: (hash) => {
+      try {
+        const references = native?.depsRouteSetReferences?.(depsRoot, hash);
+        return references ? { references, routes: routesByName(native?.depsRouteSet?.(depsRoot, hash) ?? []) } : null;
+      } catch {
+        return null;
+      }
+    },
+    current: () => {
+      const stored = dplStoredRouteSet();
+      return { references: stored?.references ?? [], routes: routesByName(stored?.routes ?? []) };
+    },
+    sourcesCurrent: dplSourcesCurrent,
+    depsHash: () => depsHash
+  });
+  const importMapTag = (imports, routeSet) => `<script type="importmap"${routeSet ? ` data-ionify-route-set="${routeSet}"` : ""}>${JSON.stringify({ imports }).replace(/</g, "\\u003c")}</script>`;
+  const provenRouteSet = () => {
     const stored = dplStoredRouteSet();
-    if (!stored) return "";
+    if (!stored) return null;
+    const proven = [];
+    for (const route of stored.routes) {
+      let entry = depsManifestIndex.get(route.outFile);
+      if (!entry) {
+        refreshDepsManifestIndex();
+        entry = depsManifestIndex.get(route.outFile);
+      }
+      if (entry?.sourceProof) proven.push({ entryPath: entry.entryPath, sourceProof: entry.sourceProof, groupSources: entry.groupSources });
+    }
+    return dplEntriesSourcesCurrent(proven).every((current) => current) ? stored : null;
+  };
+  const dplImportMapTag = () => {
+    const routeSet = provenRouteSet();
     const imports = {};
-    for (const route of stored.routes) imports[depsRuntimeUrl2(route.routeKey)] = depsRuntimeUrl2(route.outFile);
-    if (Object.keys(imports).length === 0) return "";
-    return `<script type="importmap" data-ionify-route-set="${stored.hash}">${JSON.stringify({ imports }).replace(/</g, "\\u003c")}</script>`;
+    for (const route of routeSet?.routes ?? []) imports[depsRuntimeUrl(route.routeKey)] = depsRuntimeUrl(route.outFile);
+    Object.assign(imports, dplReferenceImports(dplReferences.start(routeSet?.hash ?? null), routeSet?.references ?? [], depsHash));
+    return importMapTag(imports, routeSet?.hash ?? null);
   };
   try {
     native?.depsPromoteArtifacts?.(null, depsRoot, depsHash, DEPS_OPTIMIZER_OUTPUT_VERSION, resolveDplTopologyIdentity(userConfig?.optimizeDeps));
@@ -3924,14 +4433,14 @@ async function startDevServer({
   let devStableServedCount = 0;
   const writeDevStableSentinel = () => {
     try {
-      const sentinelPath = path7.join(depsRoot, ".dev-stable");
+      const sentinelPath = path5.join(depsRoot, ".dev-stable");
       const payload = {
         ts: (/* @__PURE__ */ new Date()).toISOString(),
         depsHash,
         nodeEnv: depsNodeEnv,
         servedDepCount: devStableServedCount
       };
-      fs8.writeFileSync(sentinelPath, JSON.stringify(payload));
+      fs7.writeFileSync(sentinelPath, JSON.stringify(payload));
     } catch {
     }
   };
@@ -3941,31 +4450,119 @@ async function startDevServer({
     devStableTimer = setTimeout(writeDevStableSentinel, DEV_STABLE_DEBOUNCE_MS);
     if (devStableTimer.unref) devStableTimer.unref();
   };
+  let depsManifestIndexKey = manifestStatKey();
   const depsManifestIndex = loadDepsManifestIndex(depsRoot);
+  const depStoreNewAtStart = depsManifestIndex.size === 0;
   const depLeafEntryIndex = createDepLeafEntryIndex(
     () => depsManifestIndex.values(),
     (filePath) => realpathOrSelf(filePath)
   );
   const routeSelectedDepFiles = () => Array.from(depsManifestIndex).filter(([, entry]) => entry.routeActive).map(([fileName, entry]) => ({ fileName, entryPath: entry.entryPath }));
   let depsManifestCanonicalFileNames = buildCanonicalDepFileNameIndex(routeSelectedDepFiles());
+  let depsManifestRead = null;
+  const readDepsManifestIndex = (stateKey) => {
+    if (stateKey !== null && depsManifestRead?.key === stateKey) return depsManifestRead.index;
+    const index = loadDepsManifestIndex(depsRoot);
+    depsManifestRead = stateKey !== null && manifestStatKey() === stateKey ? { key: stateKey, index } : null;
+    return index;
+  };
+  let depsIndexRefreshed = null;
   const refreshDepsManifestIndex = () => {
-    const refreshed = loadDepsManifestIndex(depsRoot);
+    if (depPublicationRunning) return;
+    const stateKey = manifestStatKey();
+    const refreshed = readDepsManifestIndex(stateKey);
     depsManifestIndex.clear();
     refreshed.forEach((value, key) => depsManifestIndex.set(key, value));
     depLeafEntryIndex.invalidate();
     depsManifestCanonicalFileNames = buildCanonicalDepFileNameIndex(routeSelectedDepFiles());
+    depsManifestIndexKey = stateKey;
+    depsIndexRefreshed?.();
+  };
+  const admitManifestState = () => {
+    const key = manifestStatKey();
+    try {
+      if (depsManifestIndexKey !== key) refreshDepsManifestIndex();
+    } catch {
+    }
+    admittedManifestKey = key;
+    try {
+      dplRouteTable();
+    } catch {
+    }
+    if (key === null) {
+      dplRouteModulesCache = null;
+    } else if (dplRouteModulesCache?.key !== key) {
+      const modules = /* @__PURE__ */ new Map();
+      try {
+        for (const row of native?.depsRouteModules?.(depsRoot, depsHash) ?? []) modules.set(row.routeKey, row);
+      } catch {
+        modules.clear();
+      }
+      dplRouteModulesCache = { key, modules };
+    }
+    try {
+      if (dplStoredRouteSetCache) dplStoredRouteSet();
+    } catch {
+    }
   };
   const canonicalFileNameForEntry = (fileName, entryPath) => {
     return canonicalizeDepFileName(fileName, entryPath, depsManifestCanonicalFileNames);
   };
   const servedDepRoutes = /* @__PURE__ */ new Map();
+  const servedDepRoutesLive = /* @__PURE__ */ new Set();
   let servedDepRouteReloadTimer = null;
   const noteServedDepRoute = (entryPath, outFile) => {
-    if (entryPath) servedDepRoutes.set(entryPath, outFile);
+    if (!entryPath) return;
+    servedDepRoutesLive.add(entryPath);
+    if (servedDepRoutes.get(entryPath) === outFile) return;
+    servedDepRoutes.set(entryPath, outFile);
+    scheduleLinkedSourceWatch();
+  };
+  const linkedSourcePaths = /* @__PURE__ */ new Set();
+  let linkedSourceWatchTimer = null;
+  const refreshLinkedSourceWatch = () => {
+    const read = native?.depsLinkedSourcePaths;
+    if (!read || shuttingDown) return;
+    if (depPublicationRunning) {
+      void depPublicationPaused().then(() => scheduleLinkedSourceWatch());
+      return;
+    }
+    let found;
+    try {
+      found = read(depsRoot, [...new Set(servedDepRoutes.values())]);
+    } catch {
+      return;
+    }
+    const next = /* @__PURE__ */ new Set();
+    for (const file of found.files) {
+      const abs = path5.resolve(file);
+      next.add(abs);
+      watcher.watchFile(abs, { linkedSource: true });
+    }
+    for (const dir of found.dirs) {
+      const abs = path5.resolve(dir);
+      next.add(abs);
+      watcher.watchListing(abs);
+    }
+    for (const old of linkedSourcePaths) {
+      if (next.has(old)) continue;
+      if (watcher.isListingWatched(old)) watcher.unwatchListing(old);
+      else if (!graph.getNode(old)) watcher.unwatchFile(old);
+    }
+    linkedSourcePaths.clear();
+    for (const abs of next) linkedSourcePaths.add(abs);
+  };
+  const scheduleLinkedSourceWatch = () => {
+    if (linkedSourceWatchTimer || shuttingDown) return;
+    linkedSourceWatchTimer = setTimeout(() => {
+      linkedSourceWatchTimer = null;
+      refreshLinkedSourceWatch();
+    }, 250);
+    if (linkedSourceWatchTimer.unref) linkedSourceWatchTimer.unref();
   };
   const realpathOrSelf = (filePath) => {
     try {
-      return fs8.realpathSync(filePath);
+      return fs7.realpathSync(filePath);
     } catch {
       return filePath;
     }
@@ -3976,7 +4573,7 @@ async function startDevServer({
     const seen = /* @__PURE__ */ new Set();
     for (const depAbs of depAbsPaths) {
       if (typeof depAbs !== "string" || depAbs.length === 0) continue;
-      if (!depAbs.includes(`${path7.sep}node_modules${path7.sep}`)) continue;
+      if (!depAbs.includes(`${path5.sep}node_modules${path5.sep}`)) continue;
       const canonical = realpathOrSelf(depAbs);
       if (seen.has(canonical)) continue;
       seen.add(canonical);
@@ -3988,7 +4585,7 @@ async function startDevServer({
       let hash = entry?.artifactHash ?? null;
       if (!hash) {
         try {
-          hash = crypto2.createHash("sha256").update(fs8.readFileSync(canonical)).digest("hex");
+          hash = crypto2.createHash("sha256").update(fs7.readFileSync(canonical)).digest("hex");
         } catch {
           continue;
         }
@@ -4003,20 +4600,20 @@ async function startDevServer({
     let processed = 0;
     while (queue.length && processed < 2e3) {
       const absPath = queue.shift();
-      if (!path7.isAbsolute(absPath)) continue;
+      if (!path5.isAbsolute(absPath)) continue;
       const canonical = realpathOrSelf(absPath);
       if (seen.has(canonical)) continue;
       seen.add(canonical);
-      if (canonical.includes(`${path7.sep}node_modules${path7.sep}`)) {
+      if (canonical.includes(`${path5.sep}node_modules${path5.sep}`)) {
         recordDepLeafGraphNodes([canonical]);
         continue;
       }
       if (graph.getNode(canonical)) continue;
-      if (!fs8.existsSync(canonical)) continue;
-      const extName = path7.extname(canonical).toLowerCase();
+      if (!fs7.existsSync(canonical)) continue;
+      const extName = path5.extname(canonical).toLowerCase();
       if (isAssetExt(extName)) {
         try {
-          const assetHash = crypto2.createHash("sha256").update(fs8.readFileSync(canonical)).digest("hex");
+          const assetHash = crypto2.createHash("sha256").update(fs7.readFileSync(canonical)).digest("hex");
           graph.recordFile(canonical, assetHash, [], [], "asset");
         } catch {
         }
@@ -4025,7 +4622,7 @@ async function startDevServer({
       if (!graphCompletionExts.has(extName)) continue;
       let code;
       try {
-        code = fs8.readFileSync(canonical, "utf8");
+        code = fs7.readFileSync(canonical, "utf8");
       } catch {
         continue;
       }
@@ -4045,7 +4642,7 @@ async function startDevServer({
         hash = getCacheKey(code);
         specs = extractImports(code, canonical);
       }
-      const { localDeps, externalDeps } = classifyImportSpecifiersForGraph(
+      const { localDeps, externalDeps } = classifyImportSpecifiersForGraph2(
         specs,
         canonical,
         configuredExternalSpecifiers
@@ -4062,7 +4659,7 @@ async function startDevServer({
   const pendingGraphCompletionSeeds = /* @__PURE__ */ new Set();
   const enqueueLocalGraphCompletion = (seedAbsPaths) => {
     for (const depAbs of seedAbsPaths) {
-      if (typeof depAbs !== "string" || depAbs.length === 0 || !path7.isAbsolute(depAbs)) continue;
+      if (typeof depAbs !== "string" || depAbs.length === 0 || !path5.isAbsolute(depAbs)) continue;
       pendingGraphCompletionSeeds.add(depAbs);
     }
   };
@@ -4082,8 +4679,8 @@ async function startDevServer({
     packEntryFileNameKeys.observe(entry.entryPath);
     return recordObservedPackEntry(groupMap, entry, packEntryCanonicalPaths);
   };
-  const depUsageStatePath = () => path7.join(depsRoot, "deps-usage.v2.json");
-  const legacyDepUsageStatePath = () => path7.join(depsRoot, "deps-usage.v1.json");
+  const depUsageStatePath = () => path5.join(depsRoot, "deps-usage.v2.json");
+  const legacyDepUsageStatePath = () => path5.join(depsRoot, "deps-usage.v1.json");
   const directDepUsageFileNames = /* @__PURE__ */ new Set();
   const setDirectDepUsageFileNames = (index) => {
     directDepUsageFileNames.clear();
@@ -4216,8 +4813,8 @@ async function startDevServer({
   const vendorPacksMode = vendorPacksForce ? "force" : "auto";
   const vendorPackMaxBytes = typeof userConfig?.optimizeDeps?.vendorPackMaxBytes === "number" && userConfig.optimizeDeps.vendorPackMaxBytes > 0 ? Math.floor(userConfig.optimizeDeps.vendorPackMaxBytes) : 600 * 1024;
   const vendorPackMaxMembers = typeof userConfig?.optimizeDeps?.vendorPackMaxMembers === "number" && userConfig.optimizeDeps.vendorPackMaxMembers > 0 ? Math.floor(userConfig.optimizeDeps.vendorPackMaxMembers) : 25;
-  const vendorPackPlanPath = () => path7.join(depsRoot, "vendor-pack.app.json");
-  const vendorPackRequestsPath = () => path7.join(depsRoot, "deps-requests.json");
+  const vendorPackPlanPath = () => path5.join(depsRoot, "vendor-pack.app.json");
+  const vendorPackRequestsPath = () => path5.join(depsRoot, "deps-requests.json");
   let vendorPackLastRequestCounts = vendorPacksEnabled ? loadDepRequestCounts(vendorPackRequestsPath()) : /* @__PURE__ */ new Map();
   const vendorPackPlanFromDisk = vendorPacksForce ? readJsonFile3(vendorPackPlanPath()) : null;
   const vendorPackPlanFromDiskValid = vendorPacksForce && vendorPackPlanFromDisk && typeof vendorPackPlanFromDisk?.depsHash === "string" && vendorPackPlanFromDisk.depsHash === depsHash && Array.isArray(vendorPackPlanFromDisk?.members) ? vendorPackPlanFromDisk : null;
@@ -4244,7 +4841,7 @@ async function startDevServer({
   }
   for (const member of vendorPackMembers) {
     if (!member?.fileName || !member?.entryPath) continue;
-    if (!fs8.existsSync(member.entryPath)) continue;
+    if (!fs7.existsSync(member.entryPath)) continue;
     if (vendorPackFileNameSet.has(member.fileName)) continue;
     vendorPackFileNameSet.add(member.fileName);
     vendorPackEntries.push({
@@ -4268,7 +4865,7 @@ async function startDevServer({
   }
   const vendorPackChunkGroupId = canChunkVendorPacks ? computeChunkGroupIdFromStableIds(vendorPackEntries.map((d) => d.fileName)) : null;
   const vendorPackSharedFileName = vendorPackChunkGroupId ? `shared.${vendorPackChunkGroupId}.js` : null;
-  const vendorPackSharedUrl = vendorPackSharedFileName ? depsRuntimeUrl2(vendorPackSharedFileName) : null;
+  const vendorPackSharedUrl = vendorPackSharedFileName ? depsRuntimeUrl(vendorPackSharedFileName) : null;
   const vendorPackSessionRequestCounts = vendorPacksEnabled ? /* @__PURE__ */ new Map() : null;
   let vendorPackRequestCountsDirty = false;
   let vendorPackRequestCountsLastFlush = 0;
@@ -4289,14 +4886,14 @@ async function startDevServer({
   const getVendorPackFileName = () => vendorDeps.length > 0 ? `vendor.${depsHash}.js` : null;
   const getVendorPackUrl = () => {
     const fileName = getVendorPackFileName();
-    return fileName ? depsRuntimeUrl2(fileName) : null;
+    return fileName ? depsRuntimeUrl(fileName) : null;
   };
   const vendorDepFileNames = new Set(vendorDeps.map((d) => d.fileName));
   const canChunkVendorCore = depsSharedChunksEnabled && vendorDeps.length > 1 && !!native?.optimizeDependenciesChunked && !depsSourcemapEnabled && depsBundleEsmEnabled && // Avoid conflicting chunk groups when `vendorPacks: true` is active and chunked.
   !canChunkVendorPacks;
   const vendorCoreChunkGroupId = canChunkVendorCore ? computeChunkGroupIdFromStableIds(vendorDeps.map((d) => d.fileName)) : null;
   const vendorCoreSharedFileName = vendorCoreChunkGroupId ? `shared.${vendorCoreChunkGroupId}.js` : null;
-  const vendorCoreSharedUrl = vendorCoreSharedFileName ? depsRuntimeUrl2(vendorCoreSharedFileName) : null;
+  const vendorCoreSharedUrl = vendorCoreSharedFileName ? depsRuntimeUrl(vendorCoreSharedFileName) : null;
   const ensureVendorPackFile = () => {
     const vendorPackFileName = getVendorPackFileName();
     const vendorPackUrl = getVendorPackUrl();
@@ -4304,26 +4901,26 @@ async function startDevServer({
     const vendorKey = getCacheKey(
       `vendor:v1:${vendorDeps.map((d) => `${d.specifier}:${d.fileName}`).sort().join("|")}`
     );
-    const filePath = path7.join(depsRoot, vendorPackFileName);
-    if (fs8.existsSync(filePath)) {
+    const filePath = path5.join(depsRoot, vendorPackFileName);
+    if (fs7.existsSync(filePath)) {
       try {
-        const head = fs8.readFileSync(filePath, "utf8").slice(0, 256);
+        const head = fs7.readFileSync(filePath, "utf8").slice(0, 256);
         if (head.includes(`${IONIFY_VENDOR_PACK_MARKER} ${vendorKey}`)) return;
       } catch {
       }
     }
-    const imports = vendorDeps.slice().sort((a, b) => a.specifier.localeCompare(b.specifier)).map((d) => `import "${depsRuntimeUrl2(d.fileName)}";`).join("\n");
+    const imports = vendorDeps.slice().sort((a, b) => a.specifier.localeCompare(b.specifier)).map((d) => `import "${depsRuntimeUrl(d.fileName)}";`).join("\n");
     const body = `${IONIFY_VENDOR_PACK_MARKER} ${vendorKey}
 // depsHash: ${depsHash}
 // vendor: ${vendorDeps.map((d) => d.specifier).join(", ")}
 ${imports}
 `;
     try {
-      fs8.writeFileSync(filePath, body, "utf8");
+      fs7.writeFileSync(filePath, body, "utf8");
     } catch {
     }
   };
-  const vendorPackV2IndexPath = () => path7.join(depsRoot, "vendor-pack.v2.index.json");
+  const vendorPackV2IndexPath = () => path5.join(depsRoot, "vendor-pack.v2.index.json");
   const vendorPackV2AllowedPrefix = vendorPacksManual ? "vendor-pack.manual." : vendorPacksProgressive ? "vendor-pack.feature." : null;
   let vendorPackV2 = new VendorPackV2IndexManager({
     depsRoot,
@@ -4332,8 +4929,8 @@ ${imports}
     allowPackFilePrefix: vendorPackV2AllowedPrefix,
     log: { info: logInfo, warn: logWarn }
   });
-  vendorPackV2.loadFromDisk();
-  const routeHintStatePath = path7.join(ionifyDir, "route-hints.v1.json");
+  vendorPackV2.loadFromDisk({ admitMembers: true });
+  const routeHintStatePath = path5.join(ionifyDir, "route-hints.v1.json");
   const routeHints = new RouteHintIndex(routeHintStatePath);
   const startupPolicyRaw = userConfig?.startupPolicy;
   const startupPolicyObject = startupPolicyRaw && typeof startupPolicyRaw === "object" && !Array.isArray(startupPolicyRaw) ? startupPolicyRaw : {};
@@ -4352,8 +4949,8 @@ ${imports}
     maxEagerSourceBytes: typeof startupPolicyObject.maxEagerSourceBytes === "number" ? startupPolicyObject.maxEagerSourceBytes : 128 * 1024,
     maxEagerTotalBytes: typeof startupPolicyObject.maxEagerTotalBytes === "number" ? startupPolicyObject.maxEagerTotalBytes : 384 * 1024
   };
-  const startupObservationStatePath = path7.join(ionifyDir, "startup-observations.v1.json");
-  const startupPolicyStatePath = path7.join(ionifyDir, "startup-policy.v1.json");
+  const startupObservationStatePath = path5.join(ionifyDir, "startup-observations.v1.json");
+  const startupPolicyStatePath = path5.join(ionifyDir, "startup-policy.v1.json");
   const startupObservations = new StartupObservationIndex(startupObservationStatePath);
   let startupPolicySnapshot = loadStartupPolicySnapshot(startupPolicyStatePath);
   const startupInstrumentJavaScriptBuffer = (buffer) => instrumentJavaScriptBuffer(buffer, startupPolicyObserveEvaluations);
@@ -4362,10 +4959,10 @@ ${imports}
   const resolveBootstrapEntryFile = (rawEntryPath) => {
     const raw = String(rawEntryPath || "").trim();
     if (!raw) return null;
-    const candidates = path7.isAbsolute(raw) ? [raw, path7.join(rootDir, raw.replace(/^\/+/, ""))] : [path7.resolve(rootDir, raw)];
+    const candidates = path5.isAbsolute(raw) ? [raw, path5.join(rootDir, raw.replace(/^\/+/, ""))] : [path5.resolve(rootDir, raw)];
     for (const candidate of candidates) {
       if (!candidate) continue;
-      if (fs8.existsSync(candidate)) return candidate;
+      if (fs7.existsSync(candidate)) return candidate;
     }
     return null;
   };
@@ -4375,21 +4972,35 @@ ${imports}
     }
     const entries = [];
     for (const candidate of [
-      path7.join(rootDir, "src", "main.tsx"),
-      path7.join(rootDir, "src", "main.ts"),
-      path7.join(rootDir, "src", "index.tsx"),
-      path7.join(rootDir, "src", "index.ts")
+      path5.join(rootDir, "src", "main.tsx"),
+      path5.join(rootDir, "src", "main.ts"),
+      path5.join(rootDir, "src", "index.tsx"),
+      path5.join(rootDir, "src", "index.ts")
     ]) {
-      if (fs8.existsSync(candidate)) entries.push(candidate);
+      if (fs7.existsSync(candidate)) entries.push(candidate);
     }
     return entries;
   })();
+  if (devCssCompiler) {
+    for (const entryFile of bootstrapEntryFiles) {
+      try {
+        const imports = native?.parseModuleMetadata?.(fs7.readFileSync(entryFile, "utf8"), entryFile)?.imports ?? [];
+        for (const specifier of imports) {
+          if (typeof specifier !== "string" || !specifier.startsWith(".") || specifier.includes("?")) continue;
+          if (!isCssLikeExt(path5.extname(specifier).toLowerCase())) continue;
+          const stylesheet = path5.resolve(path5.dirname(entryFile), specifier);
+          if (fs7.existsSync(stylesheet)) compileStylesheetAhead(stylesheet);
+        }
+      } catch {
+      }
+    }
+  }
   const resolveAuthoritativeDepPreloadUrls = (hintUrl) => {
     const fileName = depsFileNameFromRuntimeUrl(hintUrl);
     if (!fileName) return [];
     const fileNames = resolveAuthoritativeDepPreloadFiles({
       fileName,
-      fileExists: (candidateFileName) => fs8.existsSync(path7.join(depsRoot, candidateFileName)),
+      fileExists: (candidateFileName) => fs7.existsSync(path5.join(depsRoot, candidateFileName)),
       fileNameToPackFile: vendorPackV2.fileNameToPackFile,
       packFileToChunkFiles: vendorPackV2.packFileToChunkFiles,
       packFileToSharedFile: vendorPackV2.packFileToSharedFile,
@@ -4397,7 +5008,7 @@ ${imports}
         (value) => typeof value === "string" && value.endsWith(".js")
       )
     });
-    return fileNames.map((candidateFileName) => depsRuntimeUrl2(candidateFileName));
+    return fileNames.map((candidateFileName) => depsRuntimeUrl(candidateFileName));
   };
   const isRouteHintPreloadValid = (hintUrl, kind) => {
     if (kind === "dep") {
@@ -4412,15 +5023,15 @@ ${imports}
       allowedRoots,
       workspaceRoot: workspace.workspaceRoot
     });
-    if (!resolved || !fs8.existsSync(resolved)) return false;
-    const stat = fs8.statSync(resolved);
+    if (!resolved || !fs7.existsSync(resolved)) return false;
+    const stat = fs7.statSync(resolved);
     if (stat.isDirectory()) return false;
-    const ext = path7.extname(resolved).toLowerCase();
+    const ext = path5.extname(resolved).toLowerCase();
     if (ext === ".json") {
       const query = new URLSearchParams(parsedHint.query || "");
       return query.has("import") || query.has("raw");
     }
-    return ext !== ".html" && !isAssetExt(ext);
+    return ext !== ".html" && (!isAssetModuleExt(ext) || sourceCompilerProvided(resolved));
   };
   const expandRouteHintPreloadUrls = (hintUrl, kind) => {
     if (kind !== "dep" || !hintUrl.startsWith(DEPS_PREFIX)) return [hintUrl];
@@ -4431,10 +5042,10 @@ ${imports}
     const parsed = url.parse(assetUrl);
     const pathname = parsed.pathname || "";
     if (!pathname) return null;
-    const candidatePath = kind === "dep" && pathname.startsWith(DEPS_PREFIX) ? path7.join(depsRoot, pathname.slice(DEPS_PREFIX.length)) : decodePublicPath(rootDir, pathname, { allowedRoots, workspaceRoot: workspace.workspaceRoot });
-    if (!candidatePath || !fs8.existsSync(candidatePath)) return null;
+    const candidatePath = kind === "dep" && pathname.startsWith(DEPS_PREFIX) ? path5.join(depsRoot, pathname.slice(DEPS_PREFIX.length)) : decodePublicPath(rootDir, pathname, { allowedRoots, workspaceRoot: workspace.workspaceRoot });
+    if (!candidatePath || !fs7.existsSync(candidatePath)) return null;
     try {
-      const stat = fs8.statSync(candidatePath);
+      const stat = fs7.statSync(candidatePath);
       return stat.isFile() ? stat.size : null;
     } catch {
       return null;
@@ -4493,20 +5104,20 @@ ${imports}
     const maxSourceFiles = 32;
     while (queue.length > 0 && visited.size < maxSourceFiles) {
       const nextPath = queue.shift();
-      if (!nextPath || !fs8.existsSync(nextPath)) continue;
+      if (!nextPath || !fs7.existsSync(nextPath)) continue;
       const canonicalPath = (() => {
         try {
-          return fs8.realpathSync(nextPath);
+          return fs7.realpathSync(nextPath);
         } catch {
           return nextPath;
         }
       })();
       if (visited.has(canonicalPath)) continue;
       visited.add(canonicalPath);
-      if (!bootstrapSourceExts.has(path7.extname(canonicalPath).toLowerCase())) continue;
+      if (!bootstrapSourceExts.has(path5.extname(canonicalPath).toLowerCase())) continue;
       let code = "";
       try {
-        code = fs8.readFileSync(canonicalPath, "utf8");
+        code = fs7.readFileSync(canonicalPath, "utf8");
       } catch {
         continue;
       }
@@ -4525,16 +5136,16 @@ ${imports}
         const packageRoot = extractBarePackageRoot(spec);
         if (packageRoot) observedBarePackageRoots.add(packageRoot);
       }
-      const { localDeps, externalDeps } = classifyImportSpecifiersForGraph(
+      const { localDeps, externalDeps } = classifyImportSpecifiersForGraph2(
         specs,
         canonicalPath,
         configuredExternalSpecifiers
       );
       for (const localDep of localDeps) {
-        if (!path7.isAbsolute(localDep)) continue;
-        if (!fs8.existsSync(localDep)) continue;
-        if (localDep.includes(`${path7.sep}node_modules${path7.sep}`)) continue;
-        if (!bootstrapSourceExts.has(path7.extname(localDep).toLowerCase())) continue;
+        if (!path5.isAbsolute(localDep)) continue;
+        if (!fs7.existsSync(localDep)) continue;
+        if (localDep.includes(`${path5.sep}node_modules${path5.sep}`)) continue;
+        if (!bootstrapSourceExts.has(path5.extname(localDep).toLowerCase())) continue;
         queue.push(localDep);
       }
       for (const externalDep of externalDeps) {
@@ -4547,7 +5158,7 @@ ${imports}
           const pkg = resolved?.pkg ?? null;
           const packageName = typeof pkg?.name === "string" ? pkg.name : externalDep;
           const packageVersion = typeof pkg?.version === "string" ? pkg.version : "0.0.0";
-          const subpath = computeSubpathForDep2(fsPath, pkg);
+          const subpath = computeSubpathForDep(fsPath, pkg);
           const entry = registerDepEntry({
             entryPath: fsPath,
             packageName,
@@ -4568,7 +5179,7 @@ ${imports}
       }
     }
     for (const depFileName of Array.from(resolvedDepFiles).sort()) {
-      for (const preloadUrl of resolveAuthoritativeDepPreloadUrls(depsRuntimeUrl2(depFileName))) {
+      for (const preloadUrl of resolveAuthoritativeDepPreloadUrls(depsRuntimeUrl(depFileName))) {
         routedPreloads.add(preloadUrl);
       }
     }
@@ -4589,14 +5200,14 @@ ${imports}
       `[deps] vendorPacks:auto enabled but feature packs are unavailable (${reasons.join(", ")}). Falling back to per-entry deps.`
     );
   }
-  const featurePackIndexPath = () => path7.join(depsRoot, "vendor-pack.feature.index.json");
-  const featurePackStatePathFor = (group) => path7.join(depsRoot, `vendor-pack.feature.${group}.json`);
-  const featurePackSlimStatePathFor = (group) => path7.join(depsRoot, `vendor-pack.feature.${group}.slim.json`);
+  const featurePackIndexPath = () => path5.join(depsRoot, "vendor-pack.feature.index.json");
+  const featurePackStatePathFor = (group) => path5.join(depsRoot, `vendor-pack.feature.${group}.json`);
+  const featurePackSlimStatePathFor = (group) => path5.join(depsRoot, `vendor-pack.feature.${group}.slim.json`);
   const discoverFeaturePackGroupsFromDisk = () => {
     if (!featurePacksEnabled) return [];
     let names = [];
     try {
-      names = fs8.readdirSync(depsRoot);
+      names = fs7.readdirSync(depsRoot);
     } catch {
       return [];
     }
@@ -4628,9 +5239,9 @@ ${imports}
       if (typeof fileName !== "string" || typeof chunkGroupId !== "string") continue;
       if (!fileName.endsWith(".js")) continue;
       rawCount += 1;
-      const shared = path7.join(depsRoot, `shared.${chunkGroupId}.js`);
-      const wrapper = path7.join(depsRoot, fileName);
-      if (!fs8.existsSync(shared) || !fs8.existsSync(wrapper)) continue;
+      const shared = path5.join(depsRoot, `shared.${chunkGroupId}.js`);
+      const wrapper = path5.join(depsRoot, fileName);
+      if (!fs7.existsSync(shared) || !fs7.existsSync(wrapper)) continue;
       featurePackFileNameToChunkGroup.set(fileName, chunkGroupId);
     }
     if (rawCount > 0 && featurePackFileNameToChunkGroup.size !== rawCount) {
@@ -4678,8 +5289,8 @@ ${imports}
     manualObserved.set(def.group, /* @__PURE__ */ new Map());
   }
   const manualHasCore = manualObserved.has("core");
-  const manualPackStatePathFor = (group) => path7.join(depsRoot, `vendor-pack.manual.${group}.json`);
-  const manualPackSlimStatePathFor = (group) => path7.join(depsRoot, `vendor-pack.manual.${group}.slim.json`);
+  const manualPackStatePathFor = (group) => path5.join(depsRoot, `vendor-pack.manual.${group}.json`);
+  const manualPackSlimStatePathFor = (group) => path5.join(depsRoot, `vendor-pack.manual.${group}.slim.json`);
   const updateManualState = (group, next) => {
     const stamped = { ...next, outputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION };
     manualState.set(group, stamped);
@@ -4708,7 +5319,7 @@ ${imports}
     for (const entry of entries) {
       if (selected.length >= vendorPackMaxMembers) break;
       if (seen.has(entry.fileName)) continue;
-      if (!entry.entryPath || !fs8.existsSync(entry.entryPath)) continue;
+      if (!entry.entryPath || !fs7.existsSync(entry.entryPath)) continue;
       if (isCoreSingletonDepFileName(entry.fileName)) continue;
       if (manualHasCore && group !== "core" && vendorDepFileNames.has(entry.fileName)) continue;
       const sizeBytes = depsManifestIndex.get(entry.fileName)?.sizeBytes ?? 0;
@@ -4923,14 +5534,14 @@ ${imports}
               if (!hasAnyUsage) continue;
               const existingSlim = manualSlimState.get(next);
               if (existingSlim && existingSlim.status === "ready" && existingSlim.depsHash === depsHash && existingSlim.group === next && existingSlim.chunkGroupId && existingSlim.sharedFileName && Array.isArray(existingSlim.entries) && existingSlim.entries.length > 0) {
-                const sharedPath = path7.join(depsRoot, existingSlim.sharedFileName);
+                const sharedPath = path5.join(depsRoot, existingSlim.sharedFileName);
                 const byBase = new Map(existingSlim.entries.map((e) => [e.baseFileName, e]));
                 const baseSet = new Set(baseEntries.map((e) => e.fileName));
-                const inputsMatch = fs8.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
+                const inputsMatch = fs7.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
                   const entry = byBase.get(base.fileName);
                   if (!entry) return false;
                   if (entry.entryPath !== base.entryPath) return false;
-                  if (!fs8.existsSync(path7.join(depsRoot, entry.wrapperFileName))) return false;
+                  if (!fs7.existsSync(path5.join(depsRoot, entry.wrapperFileName))) return false;
                   const expected = (usedByBase.get(base.fileName) ?? []).slice().sort();
                   const actual = Array.isArray(entry.usedExports) ? entry.usedExports.slice().sort() : [];
                   if (expected.length !== actual.length) return false;
@@ -4970,6 +5581,7 @@ ${imports}
                   usedExports: usedByBase.get(e.fileName) ?? []
                 }))
               });
+              await depPublicationIdle();
               try {
                 const chunked = native?.optimizeDependenciesChunked;
                 if (!chunked) throw new Error("native.optimizeDependenciesChunked is not available");
@@ -4982,13 +5594,8 @@ ${imports}
                   ionifyDir,
                   "cover"
                 );
-                const groupId = result?.chunk_group ?? result?.chunkGroup ?? null;
-                if (!groupId || typeof groupId !== "string") throw new Error("Missing chunkGroupId");
                 broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
                 const elapsed = Date.now() - start;
-                const sharedFileName = `shared.${groupId}.js`;
-                const sharedOut = path7.join(depsRoot, sharedFileName);
-                if (!fs8.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
                 const resultsArr = Array.isArray(result?.entries) ? result.entries : [];
                 const outByEntryPath = /* @__PURE__ */ new Map();
                 for (const item of resultsArr) {
@@ -4997,25 +5604,25 @@ ${imports}
                   if (typeof entryPath !== "string" || typeof outPath !== "string") continue;
                   const canonicalEntryPath = (() => {
                     try {
-                      return fs8.realpathSync(entryPath);
+                      return fs7.realpathSync(entryPath);
                     } catch {
                       return entryPath;
                     }
                   })();
-                  outByEntryPath.set(canonicalEntryPath, path7.basename(outPath));
+                  outByEntryPath.set(canonicalEntryPath, path5.basename(outPath));
                 }
                 const slimMembers = [];
                 const slimEntries = [];
                 for (const base of baseEntries) {
                   const canonicalBaseEntryPath = (() => {
                     try {
-                      return fs8.realpathSync(base.entryPath);
+                      return fs7.realpathSync(base.entryPath);
                     } catch {
                       return base.entryPath;
                     }
                   })();
                   const wrapperFileName = outByEntryPath.get(canonicalBaseEntryPath) ?? base.fileName;
-                  if (!fs8.existsSync(path7.join(depsRoot, wrapperFileName))) {
+                  if (!fs7.existsSync(path5.join(depsRoot, wrapperFileName))) {
                     throw new Error(`Slim wrapper missing for ${base.packageLabel}: ${wrapperFileName}`);
                   }
                   slimMembers.push({
@@ -5031,32 +5638,40 @@ ${imports}
                     usedExports: usedByBase.get(base.fileName) ?? []
                   });
                 }
-                ensureVendorPackV2ModuleFromWrappers({
-                  label: `manual/${next}/slim`,
-                  packFileName: `vendor-pack.manual.${next}.${groupId}.js`,
-                  sharedFileName,
-                  members: slimMembers,
-                  prunePackPrefix: `vendor-pack.manual.${next}.`
-                });
                 refreshDepsManifestIndex();
+                const packGroup = publishedPackGroup(
+                  slimEntries.map((entry) => ({ fileName: entry.wrapperFileName })),
+                  (fileName) => depsManifestIndex.get(fileName)
+                );
+                const sharedOut = packGroup ? path5.join(depsRoot, packGroup.sharedFileName) : null;
+                if (sharedOut && !fs7.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
+                if (packGroup) {
+                  ensureVendorPackV2ModuleFromWrappers({
+                    label: `manual/${next}/slim`,
+                    packFileName: `vendor-pack.manual.${next}.${packGroup.chunkGroupId}.js`,
+                    sharedFileName: packGroup.sharedFileName,
+                    members: slimMembers,
+                    prunePackPrefix: `vendor-pack.manual.${next}.`
+                  });
+                }
                 updateManualSlimState(next, {
                   version: 1,
                   depsHash,
                   group: next,
                   updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
                   status: "ready",
-                  chunkGroupId: groupId,
-                  sharedFileName,
+                  chunkGroupId: packGroup?.chunkGroupId ?? null,
+                  sharedFileName: packGroup?.sharedFileName ?? null,
                   entries: slimEntries
                 });
-                const fullSharedPath = path7.join(depsRoot, baseState.sharedFileName);
-                const fullBytes = fs8.existsSync(fullSharedPath) ? fs8.statSync(fullSharedPath).size : 0;
-                const slimBytes = fs8.existsSync(sharedOut) ? fs8.statSync(sharedOut).size : 0;
+                const fullSharedPath = path5.join(depsRoot, baseState.sharedFileName);
+                const fullBytes = fs7.existsSync(fullSharedPath) ? fs7.statSync(fullSharedPath).size : 0;
+                const slimBytes = sharedOut ? fs7.statSync(sharedOut).size : 0;
                 const saved = fullBytes > 0 && slimBytes > 0 ? fullBytes - slimBytes : 0;
                 const savedLabel = saved > 0 ? ` (-${formatByteDelta(saved)})` : "";
                 if (process.env.DEBUG_DEPS) {
                   logInfo(
-                    `[deps] \u2713 Manual pack slimmed (${next}) group=${groupId} members=${baseEntries.length} (${elapsed}ms)${savedLabel}.`
+                    `[deps] \u2713 Manual pack slimmed (${next}) group=${packGroup?.chunkGroupId ?? "none"} members=${baseEntries.length} (${elapsed}ms)${savedLabel}.`
                   );
                 }
                 logInfo(`Slim pack ready: ${next}${savedLabel}`);
@@ -5103,47 +5718,22 @@ ${imports}
           }
           const entries = planManualPackEntries(next);
           if (entries.length === 0) continue;
-          const chunkGroupId = computeChunkGroupIdFromStableIds(entries.map((e) => e.fileName));
-          const sharedFileName = `shared.${chunkGroupId}.js`;
-          const sharedPath = path7.join(depsRoot, sharedFileName);
-          const alreadyReady = fs8.existsSync(sharedPath) && entries.every((e) => fs8.existsSync(path7.join(depsRoot, e.fileName)));
-          if (alreadyReady) {
-            updateManualState(next, {
-              version: 1,
-              depsHash,
-              group: next,
-              updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-              status: "ready",
-              chunkGroupId,
-              sharedFileName,
-              entries
-            });
-            ensureVendorPackV2Module({
-              label: `manual/${next}`,
-              packFileName: `vendor-pack.manual.${next}.${chunkGroupId}.js`,
-              sharedFileName,
-              entries,
-              prunePackPrefix: `vendor-pack.manual.${next}.`
-            });
-            if (packSlimmingEnabled) scheduleManualSlimBuild(next);
-            continue;
-          }
           updateManualState(next, {
             version: 1,
             depsHash,
             group: next,
             updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
             status: "building",
-            chunkGroupId,
-            sharedFileName,
+            chunkGroupId: null,
+            sharedFileName: null,
             entries
           });
+          await depPublicationIdle();
           try {
             const chunked = native?.optimizeDependenciesChunked;
             if (!chunked) throw new Error("native.optimizeDependenciesChunked is not available");
             const start = Date.now();
             const result = chunked(entries.map((e) => ({ entryPath: e.entryPath, depsHash })), ionifyDir, "cover");
-            const groupId = result?.chunk_group ?? result?.chunkGroup ?? chunkGroupId;
             const resolvedEntries2 = resolveChunkedPackEntries(
               entries,
               Array.isArray(result?.entries) ? result.entries.map((item) => ({
@@ -5153,31 +5743,37 @@ ${imports}
             );
             broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
             const elapsed = Date.now() - start;
-            const sharedOut = path7.join(depsRoot, `shared.${groupId}.js`);
-            const ok = fs8.existsSync(sharedOut) && resolvedEntries2.every((entry) => fs8.existsSync(path7.join(depsRoot, entry.fileName)));
+            refreshDepsManifestIndex();
+            const packGroup = publishedPackGroup(resolvedEntries2, (fileName) => depsManifestIndex.get(fileName));
+            const ok = (!packGroup || fs7.existsSync(path5.join(depsRoot, packGroup.sharedFileName))) && resolvedEntries2.every(
+              (entry) => depsManifestIndex.has(entry.fileName) && fs7.existsSync(path5.join(depsRoot, entry.fileName))
+            );
             if (!ok) {
               throw new Error("Manual pack optimizer did not produce expected outputs");
             }
-            refreshDepsManifestIndex();
             updateManualState(next, {
               version: 1,
               depsHash,
               group: next,
               updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
               status: "ready",
-              chunkGroupId: groupId,
-              sharedFileName: `shared.${groupId}.js`,
+              chunkGroupId: packGroup?.chunkGroupId ?? null,
+              sharedFileName: packGroup?.sharedFileName ?? null,
               entries: resolvedEntries2
             });
-            ensureVendorPackV2Module({
-              label: `manual/${next}`,
-              packFileName: `vendor-pack.manual.${next}.${groupId}.js`,
-              sharedFileName: `shared.${groupId}.js`,
-              entries: resolvedEntries2,
-              prunePackPrefix: `vendor-pack.manual.${next}.`
-            });
+            if (packGroup) {
+              ensureVendorPackV2Module({
+                label: `manual/${next}`,
+                packFileName: `vendor-pack.manual.${next}.${packGroup.chunkGroupId}.js`,
+                sharedFileName: packGroup.sharedFileName,
+                entries: resolvedEntries2,
+                prunePackPrefix: `vendor-pack.manual.${next}.`
+              });
+            } else {
+              vendorPackV2.prunePackPrefix(`vendor-pack.manual.${next}.`);
+            }
             logInfo(
-              `[deps] \u2713 Manual pack ready (${next}) group=${groupId} members=${entries.length} (${elapsed}ms). Reload to apply.`
+              `[deps] \u2713 Manual pack ready (${next}) group=${packGroup?.chunkGroupId ?? "none"} members=${entries.length} (${elapsed}ms). Reload to apply.`
             );
             if (packSlimmingEnabled) scheduleManualSlimBuild(next);
           } catch (err) {
@@ -5187,8 +5783,8 @@ ${imports}
               group: next,
               updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
               status: "failed",
-              chunkGroupId,
-              sharedFileName,
+              chunkGroupId: null,
+              sharedFileName: null,
               entries,
               error: String(err)
             });
@@ -5215,7 +5811,7 @@ ${imports}
   const recordManualCandidate = (entry) => {
     if (!manualPacksEnabled) return;
     if (!entry.fileName || !entry.entryPath) return;
-    if (!fs8.existsSync(entry.entryPath)) return;
+    if (!fs7.existsSync(entry.entryPath)) return;
     if (isCoreSingletonDepFileName(entry.fileName)) return;
     const fileName = canonicalFileNameForEntry(entry.fileName, entry.entryPath);
     const group = classifyManualPackGroup(entry.packageName, entry.subpath);
@@ -5288,7 +5884,7 @@ ${imports}
     pruneFeaturePackRoutes(group);
     for (const filePath of featureStateFilesFor(group)) {
       try {
-        fs8.unlinkSync(filePath);
+        fs7.unlinkSync(filePath);
       } catch {
       }
     }
@@ -5403,11 +5999,15 @@ ${imports}
   if (featurePacksEnabled) {
     activateFeaturePackRoutes();
   }
+  const isUngroupedFeatureState = (state) => state?.status === "ready" && !state.chunkGroupId;
   const updateFeatureState = (group, next) => {
     const stamped = { ...next, outputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION };
     featureState.set(group, stamped);
     if (stamped.status === "ready" && stamped.chunkGroupId && stamped.sharedFileName) {
       featureLastReadyState.set(group, stamped);
+      featurePackActivationPending = true;
+    } else if (stamped.status === "ready" && featureLastReadyState.delete(group)) {
+      featureLastReadySlimState.delete(group);
       featurePackActivationPending = true;
     }
     writeJsonFile3(featurePackStatePathFor(group), stamped);
@@ -5424,7 +6024,7 @@ ${imports}
   const featureEntriesSignature = (entries) => entries.map((entry) => entry.fileName).filter(Boolean).slice().sort().join("|");
   const featurePackSourceExts = /* @__PURE__ */ new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
   const plannedFeatureGroups = /* @__PURE__ */ new Map();
-  const featurePlanReportPath = () => path7.join(depsRoot, "vendor-pack.feature.plan-report.json");
+  const featurePlanReportPath = () => path5.join(depsRoot, "vendor-pack.feature.plan-report.json");
   const computeFeatureCandidates = () => {
     const entries = reconcilePackEntries(
       Array.from(featureObserved.values()),
@@ -5439,8 +6039,8 @@ ${imports}
       })
     );
     for (const entry of entries) {
-      if (!entry.entryPath || !fs8.existsSync(entry.entryPath)) continue;
-      if (!featurePackSourceExts.has(path7.extname(entry.entryPath).toLowerCase())) continue;
+      if (!entry.entryPath || !fs7.existsSync(entry.entryPath)) continue;
+      if (!featurePackSourceExts.has(path5.extname(entry.entryPath).toLowerCase())) continue;
       if (vendorDepFileNames.has(entry.fileName) || isCoreSingletonDepFileName(entry.fileName)) continue;
       const manifestEntry = depsManifestIndex.get(entry.fileName);
       const requestCount = getKnownDepRequestCount(entry.fileName);
@@ -5529,7 +6129,10 @@ ${imports}
     const coupledGroups = extractDepCouplingGroups(
       candidates.map((c) => ({ fileName: c.fileName, entryPath: c.entryPath }))
     );
-    const readyGroupsForPlan = Array.from(featureLastReadyState.entries()).map(([group, state]) => ({
+    const readyGroupsForPlan = [
+      ...featureLastReadyState,
+      ...Array.from(featureState).filter(([, state]) => isUngroupedFeatureState(state))
+    ].map(([group, state]) => ({
       group,
       entries: Array.isArray(state.entries) ? state.entries : []
     }));
@@ -5569,8 +6172,8 @@ ${imports}
           const slimState = packSlimmingEnabled ? featureLastReadySlimState.get(group) : null;
           const activeState = isActivatableFeatureSlimState(baseState, slimState) ? slimState : baseState;
           if (!activeState?.sharedFileName) return null;
-          const sharedPath = path7.join(depsRoot, activeState.sharedFileName);
-          const sharedBytes = fs8.existsSync(sharedPath) ? fs8.statSync(sharedPath).size : null;
+          const sharedPath = path5.join(depsRoot, activeState.sharedFileName);
+          const sharedBytes = fs7.existsSync(sharedPath) ? fs7.statSync(sharedPath).size : null;
           return {
             mode: activeState === slimState ? "slim" : "base",
             sharedFileName: activeState.sharedFileName,
@@ -5583,7 +6186,7 @@ ${imports}
           const baseState = featureLastReadyState.get(group);
           const slimState = packSlimmingEnabled ? featureLastReadySlimState.get(group) : null;
           const activeState = isActivatableFeatureSlimState(baseState, slimState) ? slimState : baseState;
-          const activeSharedBytes = activeState?.sharedFileName && fs8.existsSync(path7.join(depsRoot, activeState.sharedFileName)) ? fs8.statSync(path7.join(depsRoot, activeState.sharedFileName)).size : null;
+          const activeSharedBytes = activeState?.sharedFileName && fs7.existsSync(path5.join(depsRoot, activeState.sharedFileName)) ? fs7.statSync(path5.join(depsRoot, activeState.sharedFileName)).size : null;
           return analyzeFeaturePackSharedClosurePressure({
             entries,
             candidatesByFileName: pressureCandidatesByFileName,
@@ -5619,7 +6222,7 @@ ${imports}
       const plannedSignature = featureEntriesSignature(entries);
       const currentState = featureState.get(group);
       const currentSignature = currentState ? featureEntriesSignature(currentState.entries) : "";
-      const hasRoutedMembers = featureLastReadyState.get(group)?.status === "ready" && entries.every((entry) => featurePackFileNameToChunkGroup.get(entry.fileName));
+      const hasRoutedMembers = isUngroupedFeatureState(currentState) || featureLastReadyState.get(group)?.status === "ready" && entries.every((entry) => featurePackFileNameToChunkGroup.get(entry.fileName));
       if (currentState?.status === "ready" && currentSignature === plannedSignature && hasRoutedMembers) {
         continue;
       }
@@ -5689,15 +6292,18 @@ ${imports}
     const parallelism = Math.max(1, typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length || 1);
     return os.loadavg()[0] > parallelism * papCpuLoadFactor;
   };
-  const cancelProductionArtifactsPublication = (reason) => {
-    if (papRunningLevel !== "artifacts" || !papChild || papChild.killed) return;
+  const cancelProductionPublication = (reason) => {
+    if (!papChild || papChild.killed) return;
     papDirty = true;
     papArtifactsPublished = false;
-    logInfo(`[publish] Canceling Production Artifacts publication (${reason})`);
+    logInfo(`[publish] Canceling Production Publishing (${papRunningLevel}, ${reason})`);
     try {
       papChild.kill("SIGTERM");
     } catch {
     }
+  };
+  const cancelProductionArtifactsPublication = (reason) => {
+    if (papRunningLevel === "artifacts") cancelProductionPublication(reason);
   };
   const scheduleProductionArtifactPublication = (reason, level = "contracts") => {
     if (!papEnabled || shuttingDown || dependencyEnvironmentReconciling) return;
@@ -5734,7 +6340,7 @@ ${imports}
           }
           if (shuttingDown) return;
           const cliEntry = process.argv[1];
-          if (!cliEntry || !fs8.existsSync(cliEntry)) {
+          if (!cliEntry || !fs7.existsSync(cliEntry)) {
             logWarn("[publish] Production publication skipped: CLI entry is not available for child handoff.");
             return;
           }
@@ -5781,7 +6387,7 @@ ${imports}
               }
               logInfo(`[publish] Production Publishing complete (${level})`);
             }
-          } else {
+          } else if (!child.killed) {
             const suffix = stderr.trim() ? `: ${stderr.trim().split(/\r?\n/).slice(-2).join(" | ")}` : "";
             logWarn(`[publish] WARN: Production publication failed (exit=${exitCode})${suffix}`);
           }
@@ -5850,14 +6456,14 @@ ${imports}
               if (usedByBase.size === 0) continue;
               const existingSlim = featureSlimState.get(next);
               if (existingSlim && existingSlim.status === "ready" && existingSlim.depsHash === depsHash && existingSlim.group === next && existingSlim.chunkGroupId && existingSlim.sharedFileName && Array.isArray(existingSlim.entries) && existingSlim.entries.length > 0) {
-                const sharedPath = path7.join(depsRoot, existingSlim.sharedFileName);
+                const sharedPath = path5.join(depsRoot, existingSlim.sharedFileName);
                 const byBase = new Map(existingSlim.entries.map((e) => [e.baseFileName, e]));
                 const baseSet = new Set(baseEntries.map((e) => e.fileName));
-                const inputsMatch = fs8.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
+                const inputsMatch = fs7.existsSync(sharedPath) && existingSlim.entries.every((e) => baseSet.has(e.baseFileName)) && baseEntries.every((base) => {
                   const entry = byBase.get(base.fileName);
                   if (!entry) return false;
                   if (entry.entryPath !== base.entryPath) return false;
-                  if (!fs8.existsSync(path7.join(depsRoot, entry.wrapperFileName))) return false;
+                  if (!fs7.existsSync(path5.join(depsRoot, entry.wrapperFileName))) return false;
                   const expected = (usedByBase.get(base.fileName) ?? []).slice().sort();
                   const actual = Array.isArray(entry.usedExports) ? entry.usedExports.slice().sort() : [];
                   if (expected.length !== actual.length) return false;
@@ -5886,6 +6492,7 @@ ${imports}
                   usedExports: usedByBase.get(e.fileName) ?? []
                 }))
               });
+              await depPublicationIdle();
               try {
                 const chunked = native?.optimizeDependenciesChunked;
                 if (!chunked) throw new Error("native.optimizeDependenciesChunked is not available");
@@ -5898,13 +6505,8 @@ ${imports}
                   ionifyDir,
                   "cover"
                 );
-                const groupId = result?.chunk_group ?? result?.chunkGroup ?? null;
-                if (!groupId || typeof groupId !== "string") throw new Error("Missing chunkGroupId");
                 broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
                 const elapsed = Date.now() - start;
-                const sharedFileName = `shared.${groupId}.js`;
-                const sharedOut = path7.join(depsRoot, sharedFileName);
-                if (!fs8.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
                 const resultsArr = Array.isArray(result?.entries) ? result.entries : [];
                 const outByEntryPath = /* @__PURE__ */ new Map();
                 for (const item of resultsArr) {
@@ -5913,24 +6515,24 @@ ${imports}
                   if (typeof entryPath !== "string" || typeof outPath !== "string") continue;
                   const canonicalEntryPath = (() => {
                     try {
-                      return fs8.realpathSync(entryPath);
+                      return fs7.realpathSync(entryPath);
                     } catch {
                       return entryPath;
                     }
                   })();
-                  outByEntryPath.set(canonicalEntryPath, path7.basename(outPath));
+                  outByEntryPath.set(canonicalEntryPath, path5.basename(outPath));
                 }
                 const slimEntries = [];
                 for (const base of baseEntries) {
                   const canonicalBaseEntryPath = (() => {
                     try {
-                      return fs8.realpathSync(base.entryPath);
+                      return fs7.realpathSync(base.entryPath);
                     } catch {
                       return base.entryPath;
                     }
                   })();
                   const wrapperFileName = outByEntryPath.get(canonicalBaseEntryPath) ?? base.fileName;
-                  if (!fs8.existsSync(path7.join(depsRoot, wrapperFileName))) {
+                  if (!fs7.existsSync(path5.join(depsRoot, wrapperFileName))) {
                     throw new Error(`Slim wrapper missing for ${base.packageLabel}: ${wrapperFileName}`);
                   }
                   slimEntries.push({
@@ -5942,19 +6544,25 @@ ${imports}
                   });
                 }
                 refreshDepsManifestIndex();
+                const packGroup = publishedPackGroup(
+                  slimEntries.map((entry) => ({ fileName: entry.wrapperFileName })),
+                  (fileName) => depsManifestIndex.get(fileName)
+                );
+                const sharedOut = packGroup ? path5.join(depsRoot, packGroup.sharedFileName) : null;
+                if (sharedOut && !fs7.existsSync(sharedOut)) throw new Error("Slim shared chunk not found on disk");
                 updateFeatureSlimState(next, {
                   version: 1,
                   depsHash,
                   group: next,
                   updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
                   status: "ready",
-                  chunkGroupId: groupId,
-                  sharedFileName,
+                  chunkGroupId: packGroup?.chunkGroupId ?? null,
+                  sharedFileName: packGroup?.sharedFileName ?? null,
                   entries: slimEntries
                 });
-                const fullSharedPath = path7.join(depsRoot, baseState.sharedFileName);
-                const fullBytes = fs8.existsSync(fullSharedPath) ? fs8.statSync(fullSharedPath).size : 0;
-                const slimBytes = fs8.existsSync(sharedOut) ? fs8.statSync(sharedOut).size : 0;
+                const fullSharedPath = path5.join(depsRoot, baseState.sharedFileName);
+                const fullBytes = fs7.existsSync(fullSharedPath) ? fs7.statSync(fullSharedPath).size : 0;
+                const slimBytes = sharedOut ? fs7.statSync(sharedOut).size : 0;
                 const saved = fullBytes > 0 && slimBytes > 0 ? fullBytes - slimBytes : 0;
                 const savedLabel = saved > 0 ? ` (-${formatByteDelta(saved)})` : "";
                 logInfo(`Slim pack ready: ${next}${savedLabel}`);
@@ -5998,40 +6606,22 @@ ${imports}
           const state = featureState.get(next);
           const entries = Array.isArray(state?.entries) ? state.entries.slice() : [];
           if (!hasPositivePackRequestSavings(entries.length)) continue;
-          const chunkGroupId = computeChunkGroupIdFromStableIds(entries.map((e) => e.fileName));
-          const sharedFileName = `shared.${chunkGroupId}.js`;
-          const sharedPath = path7.join(depsRoot, sharedFileName);
-          const alreadyReady = fs8.existsSync(sharedPath) && entries.every((e) => fs8.existsSync(path7.join(depsRoot, e.fileName)));
-          if (alreadyReady) {
-            updateFeatureState(next, {
-              version: 1,
-              depsHash,
-              group: next,
-              updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-              status: "ready",
-              chunkGroupId,
-              sharedFileName,
-              entries
-            });
-            if (packSlimmingEnabled) scheduleFeatureSlimBuild(next);
-            continue;
-          }
           updateFeatureState(next, {
             version: 1,
             depsHash,
             group: next,
             updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
             status: "building",
-            chunkGroupId,
-            sharedFileName,
+            chunkGroupId: null,
+            sharedFileName: null,
             entries
           });
+          await depPublicationIdle();
           try {
             const chunked = native?.optimizeDependenciesChunked;
             if (!chunked) throw new Error("native.optimizeDependenciesChunked is not available");
             const start = Date.now();
             const result = chunked(entries.map((e) => ({ entryPath: e.entryPath, depsHash })), ionifyDir, "cover");
-            const groupId = result?.chunk_group ?? result?.chunkGroup ?? chunkGroupId;
             const resolvedEntries2 = resolveChunkedPackEntries(
               entries,
               Array.isArray(result?.entries) ? result.entries.map((item) => ({
@@ -6041,12 +6631,14 @@ ${imports}
             );
             broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
             const elapsed = Date.now() - start;
-            const sharedOut = path7.join(depsRoot, `shared.${groupId}.js`);
-            const ok = fs8.existsSync(sharedOut) && resolvedEntries2.every((entry) => fs8.existsSync(path7.join(depsRoot, entry.fileName)));
+            refreshDepsManifestIndex();
+            const packGroup = publishedPackGroup(resolvedEntries2, (fileName) => depsManifestIndex.get(fileName));
+            const ok = (!packGroup || fs7.existsSync(path5.join(depsRoot, packGroup.sharedFileName))) && resolvedEntries2.every(
+              (entry) => depsManifestIndex.has(entry.fileName) && fs7.existsSync(path5.join(depsRoot, entry.fileName))
+            );
             if (!ok) {
               throw new Error("Feature pack optimizer did not produce expected outputs");
             }
-            refreshDepsManifestIndex();
             for (const entry of resolvedEntries2) {
               upsertObservedPackEntry(featureObserved, entry);
             }
@@ -6056,12 +6648,12 @@ ${imports}
               group: next,
               updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
               status: "ready",
-              chunkGroupId: groupId,
-              sharedFileName: `shared.${groupId}.js`,
+              chunkGroupId: packGroup?.chunkGroupId ?? null,
+              sharedFileName: packGroup?.sharedFileName ?? null,
               entries: resolvedEntries2
             });
             logInfo(
-              `[deps] \u2713 Feature pack ready (${next}) group=${groupId} members=${resolvedEntries2.length} (${elapsed}ms). Reload to apply.`
+              `[deps] \u2713 Feature pack ready (${next}) group=${packGroup?.chunkGroupId ?? "none"} members=${resolvedEntries2.length} (${elapsed}ms). Reload to apply.`
             );
             if (packSlimmingEnabled) scheduleFeatureSlimBuild(next);
           } catch (err) {
@@ -6071,8 +6663,8 @@ ${imports}
               group: next,
               updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
               status: "failed",
-              chunkGroupId,
-              sharedFileName,
+              chunkGroupId: null,
+              sharedFileName: null,
               entries,
               error: String(err)
             });
@@ -6101,7 +6693,7 @@ ${imports}
   const recordFeatureCandidate = (entry) => {
     if (!featurePacksEnabled) return;
     if (!entry.fileName || !entry.entryPath) return;
-    if (!fs8.existsSync(entry.entryPath)) return;
+    if (!fs7.existsSync(entry.entryPath)) return;
     const fileName = canonicalFileNameForEntry(entry.fileName, entry.entryPath);
     if (vendorDepFileNames.has(fileName) || isCoreSingletonDepFileName(fileName)) return;
     const wasNew = upsertObservedPackEntry(featureObserved, {
@@ -6118,7 +6710,7 @@ ${imports}
     let changed = false;
     for (const usage of index.values()) {
       if (!usage?.fileName || !usage?.entryPath || !usage?.packageName) continue;
-      if (!fs8.existsSync(usage.entryPath)) continue;
+      if (!fs7.existsSync(usage.entryPath)) continue;
       const fileName = canonicalFileNameForEntry(usage.fileName, usage.entryPath);
       if (vendorDepFileNames.has(fileName) || isCoreSingletonDepFileName(fileName)) continue;
       const subpath = typeof getDepEntry(fileName)?.subpath === "string" ? getDepEntry(fileName)?.subpath ?? null : computeSubpathFromEntryPath(usage.entryPath);
@@ -6157,7 +6749,7 @@ ${imports}
     const entryFromManifest = depsManifestIndex.get(fileName);
     const entryFromRegistry = getDepEntry(fileName);
     const entryPath = entryFromManifest?.entryPath ?? entryFromRegistry?.entryPath;
-    if (!entryPath || !fs8.existsSync(entryPath)) return;
+    if (!entryPath || !fs7.existsSync(entryPath)) return;
     const packageLabel = entryFromRegistry?.packageName ? formatDepLabel(entryFromRegistry.packageName, entryFromRegistry.subpath) : entryFromManifest?.packageLabel ?? fileName;
     const packageName = entryFromRegistry?.packageName ?? pkgNameFromLabel(entryFromManifest?.packageLabel) ?? null;
     const subpath = typeof entryFromRegistry?.subpath === "string" ? entryFromRegistry.subpath : null;
@@ -6188,14 +6780,14 @@ ${imports}
         const coreState = manualState.get("core");
         const coreChunkGroupId = coreState?.status === "ready" ? coreState.chunkGroupId : null;
         const corePackFileName = coreChunkGroupId ? `vendor-pack.manual.core.${coreChunkGroupId}.js` : null;
-        if (corePackFileName && fs8.existsSync(path7.join(depsRoot, corePackFileName))) {
+        if (corePackFileName && fs7.existsSync(path5.join(depsRoot, corePackFileName))) {
           const r = native.resolveModule("react-refresh/runtime", rootDir);
           const fsPath = r?.fsPath ?? r?.fs_path ?? null;
           if (fsPath && typeof fsPath === "string") {
             const pkg = r?.pkg ?? null;
             const packageName = typeof pkg?.name === "string" ? pkg.name : "react-refresh";
             const packageVersion = typeof pkg?.version === "string" ? pkg.version : "0.0.0";
-            const subpath = computeSubpathForDep2(fsPath, pkg);
+            const subpath = computeSubpathForDep(fsPath, pkg);
             const fileName = registerDepEntry({
               entryPath: fsPath,
               packageName,
@@ -6206,7 +6798,7 @@ ${imports}
               const routedPack = vendorPackV2.fileNameToPackFile.get(fileName) ?? null;
               if (routedPack === corePackFileName) {
                 const memberKey = vendorPackV2MemberKey(fileName);
-                packImport = `import { __ionify_vp_${memberKey}__default as RefreshRuntime } from "${depsRuntimeUrl2(corePackFileName)}"`;
+                packImport = `import { __ionify_vp_${memberKey}__default as RefreshRuntime } from "${depsRuntimeUrl(corePackFileName)}"`;
               }
             }
           }
@@ -6224,14 +6816,14 @@ ${imports}
       if (typeof fsPath === "string") {
         const packageName = typeof pkg?.name === "string" ? pkg.name : "react-refresh";
         const packageVersion = typeof pkg?.version === "string" ? pkg.version : "0.0.0";
-        const subpath = computeSubpathForDep2(fsPath, pkg);
+        const subpath = computeSubpathForDep(fsPath, pkg);
         const fileName = registerDepEntry({
           entryPath: fsPath,
           packageName,
           packageVersion,
           subpath
         }).fileName;
-        reactRefreshImport = depsRuntimeUrl2(fileName);
+        reactRefreshImport = depsRuntimeUrl(fileName);
       }
     } catch {
       reactRefreshImport = null;
@@ -6241,14 +6833,14 @@ ${imports}
         const ionifyRequire = createRequire(import.meta.url);
         const reactRefreshPath = ionifyRequire.resolve("react-refresh/runtime");
         const reactRefreshPkgPath = ionifyRequire.resolve("react-refresh/package.json");
-        const reactRefreshPkg = JSON.parse(fs8.readFileSync(reactRefreshPkgPath, "utf8"));
+        const reactRefreshPkg = JSON.parse(fs7.readFileSync(reactRefreshPkgPath, "utf8"));
         const fileName = registerDepEntry({
           entryPath: reactRefreshPath,
           packageName: "react-refresh",
           packageVersion: typeof reactRefreshPkg?.version === "string" && reactRefreshPkg.version.trim().length > 0 ? reactRefreshPkg.version : "0.0.0",
           subpath: computeSubpathFromEntryPath(reactRefreshPath)
         }).fileName;
-        reactRefreshImport = depsRuntimeUrl2(fileName);
+        reactRefreshImport = depsRuntimeUrl(fileName);
       } catch (err) {
         logError("Failed to resolve react-refresh/runtime", err);
         return null;
@@ -6280,13 +6872,13 @@ ${refreshCode}
   const getFeaturePackRoutingHash = () => {
     if (!featurePacksEnabled) return null;
     const indexPath = featurePackIndexPath();
-    if (!fs8.existsSync(indexPath)) return null;
+    if (!fs7.existsSync(indexPath)) return null;
     try {
-      const stat = fs8.statSync(indexPath);
+      const stat = fs7.statSync(indexPath);
       if (featurePackRoutingHashCache && featurePackRoutingHashCache.mtimeMs === stat.mtimeMs && featurePackRoutingHashCache.size === stat.size) {
         return featurePackRoutingHashCache.hash;
       }
-      const raw = JSON.parse(fs8.readFileSync(indexPath, "utf8"));
+      const raw = JSON.parse(fs7.readFileSync(indexPath, "utf8"));
       const hash = hashFeaturePackRoutingIndex(
         raw,
         depsHash,
@@ -6301,13 +6893,13 @@ ${refreshCode}
   };
   const getVendorPackV2RoutingHash = () => {
     const indexPath = vendorPackV2IndexPath();
-    if (!fs8.existsSync(indexPath)) return null;
+    if (!fs7.existsSync(indexPath)) return null;
     try {
-      const stat = fs8.statSync(indexPath);
+      const stat = fs7.statSync(indexPath);
       if (vendorPackV2RoutingHashCache && vendorPackV2RoutingHashCache.mtimeMs === stat.mtimeMs && vendorPackV2RoutingHashCache.size === stat.size) {
         return vendorPackV2RoutingHashCache.hash;
       }
-      const raw = JSON.parse(fs8.readFileSync(indexPath, "utf8"));
+      const raw = JSON.parse(fs7.readFileSync(indexPath, "utf8"));
       const hash = hashVendorPackV2RoutingIndex(
         raw,
         depsHash,
@@ -6327,8 +6919,7 @@ ${refreshCode}
     parts.push(`vendorPackV2Policy:${VENDOR_PACK_V2_REWRITE_POLICY_VERSION}`);
     const featureHash = getFeaturePackRoutingHash();
     if (featureHash) parts.push(`featurePacks:${featureHash}`);
-    const vendorHash = getVendorPackV2RoutingHash();
-    if (vendorHash) parts.push(`vendorPackV2:${vendorHash}`);
+    parts.push(`vendorPackV2Facts:1`);
     if (parts.length === 0) return baseHash;
     return getCacheKey(`${baseHash}|${parts.join("|")}`);
   };
@@ -6358,9 +6949,9 @@ ${refreshCode}
         if (isCoreSingletonDepFileName(depFileName)) continue;
         const packFileName = vendorPackV2.fileNameToPackFile.get(depFileName) ?? null;
         if (!packFileName) continue;
-        if (!fs8.existsSync(path7.join(depsRoot, packFileName))) continue;
+        if (!fs7.existsSync(path5.join(depsRoot, packFileName))) continue;
         const memberKey = vendorPackV2MemberKey(depFileName);
-        lines[i] = `import { __ionify_vp_${memberKey}__default as ${local} } from "${depsRuntimeUrl2(packFileName)}";`;
+        lines[i] = `import { __ionify_vp_${memberKey}__default as ${local} } from "${depsRuntimeUrl(packFileName)}";`;
         mutated = true;
         continue;
       }
@@ -6374,9 +6965,9 @@ ${refreshCode}
         if (isCoreSingletonDepFileName(depFileName)) continue;
         const packFileName = vendorPackV2.fileNameToPackFile.get(depFileName) ?? null;
         if (!packFileName) continue;
-        if (!fs8.existsSync(path7.join(depsRoot, packFileName))) continue;
+        if (!fs7.existsSync(path5.join(depsRoot, packFileName))) continue;
         const memberKey = vendorPackV2MemberKey(depFileName);
-        lines[i] = `import { __ionify_vp_${memberKey}__ns as ${local} } from "${depsRuntimeUrl2(packFileName)}";`;
+        lines[i] = `import { __ionify_vp_${memberKey}__ns as ${local} } from "${depsRuntimeUrl(packFileName)}";`;
         mutated = true;
         continue;
       }
@@ -6406,11 +6997,11 @@ ${refreshCode}
   const ensureBaseCasTransform = async (opts) => {
     const ext = opts.ext.toLowerCase();
     if (!baseCasExts.has(ext)) return;
-    if (opts.filePath.includes(`${path7.sep}node_modules${path7.sep}`)) return;
+    if (opts.filePath.includes(`${path5.sep}node_modules${path5.sep}`)) return;
     if (!opts.baseHash) return;
     const dir = getCasArtifactPath(casRoot, configHash, opts.baseHash);
-    const outFile = path7.join(dir, "transformed.js");
-    if (fs8.existsSync(outFile)) return;
+    const outFile = path5.join(dir, "transformed.js");
+    if (fs7.existsSync(outFile)) return;
     const existing = pendingBaseCas.get(opts.baseHash);
     if (existing) {
       await existing;
@@ -6430,15 +7021,15 @@ ${refreshCode}
           return;
         }
         try {
-          fs8.mkdirSync(dir, { recursive: true });
+          fs7.mkdirSync(dir, { recursive: true });
           const tmp = `${outFile}.tmp-${process.pid}-${Date.now()}`;
-          fs8.writeFileSync(tmp, result.code, "utf8");
-          fs8.renameSync(tmp, outFile);
+          fs7.writeFileSync(tmp, result.code, "utf8");
+          fs7.renameSync(tmp, outFile);
           if (result.map) {
             const mapFile = `${outFile}.map`;
             const tmpMap = `${mapFile}.tmp-${process.pid}-${Date.now()}`;
-            fs8.writeFileSync(tmpMap, result.map, "utf8");
-            fs8.renameSync(tmpMap, mapFile);
+            fs7.writeFileSync(tmpMap, result.map, "utf8");
+            fs7.renameSync(tmpMap, mapFile);
           }
         } catch {
         }
@@ -6450,10 +7041,12 @@ ${refreshCode}
     await jobPromise;
   };
   const pendingWatchedDeps = /* @__PURE__ */ new Set();
+  const awaitedWatchedDeps = /* @__PURE__ */ new Set();
   let pendingWatchFlush = false;
-  const scheduleDependencyWatches = (depsAbs) => {
+  const scheduleDependencyWatches = (depsAbs, awaited = false) => {
     if (shuttingDown) return;
     for (const dep of depsAbs) {
+      if (awaited && typeof dep === "string") awaitedWatchedDeps.add(dep);
       if (typeof dep === "string" && dep.length > 0) pendingWatchedDeps.add(dep);
     }
     if (pendingWatchFlush || pendingWatchedDeps.size === 0) return;
@@ -6469,11 +7062,68 @@ ${refreshCode}
       pendingWatchedDeps.clear();
       for (const dep of batch) {
         try {
-          watcher.watchFile(dep);
+          watcher.watchFile(dep, { allowMissing: awaitedWatchedDeps.delete(dep) });
+          if (path5.basename(dep).startsWith("index.")) {
+            const above = path5.dirname(path5.dirname(dep));
+            const fromRoot = path5.relative(rootDir, above);
+            if (!fromRoot.startsWith("..") && !path5.isAbsolute(fromRoot)) watcher.watchDirectory(above);
+          }
         } catch {
         }
       }
     });
+  };
+  const awaitedImports = /* @__PURE__ */ new Map();
+  const awaitingImporters = /* @__PURE__ */ new Set();
+  const staleResolutions = /* @__PURE__ */ new Set();
+  const isUnresolvedImport = (err) => err instanceof Error && err.code === "IONIFY_UNRESOLVED_IMPORT" && Array.isArray(err.candidates);
+  const awaitImports = (files, importers) => {
+    for (const file of files) {
+      let waiting = awaitedImports.get(file);
+      if (!waiting) awaitedImports.set(file, waiting = /* @__PURE__ */ new Set());
+      for (const importer of importers) {
+        waiting.add(importer);
+        awaitingImporters.add(importer);
+      }
+    }
+    scheduleDependencyWatches(files, true);
+  };
+  const forgetAwaiting = (importer) => {
+    if (!awaitingImporters.delete(importer)) return;
+    for (const [file, waiting] of awaitedImports) {
+      if (!waiting.delete(importer) || waiting.size) continue;
+      awaitedImports.delete(file);
+      if (!fs7.existsSync(file)) watcher.unwatchFile(file);
+    }
+  };
+  const runTransform = async (ctx) => {
+    const abs = path5.resolve(ctx.path);
+    try {
+      const result = await transformer.run(staleResolutions.has(abs) ? { ...ctx, fresh: true } : ctx);
+      staleResolutions.delete(abs);
+      forgetAwaiting(abs);
+      return result;
+    } catch (err) {
+      if (isUnresolvedImport(err)) {
+        staleResolutions.add(abs);
+        awaitImports(err.candidates, [abs]);
+      }
+      throw err;
+    }
+  };
+  const noteMissingModule = (absPath) => {
+    const url2 = normalizeUrlFromFs(rootDir, absPath);
+    const importers = hmrModules.importersOf(url2);
+    if (!importers.length) return;
+    forgetResolutionsTo(absPath);
+    for (const importer of importers) staleResolutions.add(importer);
+    awaitImports([absPath], importers);
+    hmr.broadcastError(
+      {
+        message: `Failed to load ${url2}: the file does not exist. Imported by ${importers.map((importer) => path5.relative(rootDir, importer)).join(", ")}.`
+      },
+      { retainKey: url2, imported: true }
+    );
   };
   const scheduleBaseCasTransform = (opts) => {
     if (shuttingDown) return;
@@ -6488,25 +7138,25 @@ ${refreshCode}
     return registerCssDemandGraphSourceFiles(
       rootDir,
       graph.listFilesByKind("js").filter((filePath) => {
-        if (filePath.includes("node_modules") || filePath.includes(`${path7.sep}.ionify${path7.sep}`)) return false;
-        const clean = filePath.split("?")[0].split("#")[0].toLowerCase();
-        return clean.endsWith(".js") || clean.endsWith(".jsx") || clean.endsWith(".ts") || clean.endsWith(".tsx") || clean.endsWith(".mdx");
+        if (filePath.includes("node_modules") || filePath.includes(`${path5.sep}.ionify${path5.sep}`)) return false;
+        const clean2 = filePath.split("?")[0].split("#")[0].toLowerCase();
+        return clean2.endsWith(".js") || clean2.endsWith(".jsx") || clean2.endsWith(".ts") || clean2.endsWith(".tsx") || clean2.endsWith(".mdx");
       })
     );
   };
   const federationRemoteBindings = collectFederationRemoteImportBindings(userConfig, rootDir);
   const resolveTransformedRuntimeGraphDeps = (runtimeDependencies, importerAbs, fallbackStaticDeps, fallbackDynamicDeps = []) => {
     if (!Array.isArray(runtimeDependencies)) {
-      return { deps: fallbackStaticDeps, dynamicDeps: fallbackDynamicDeps };
+      return { deps: fallbackStaticDeps, dynamicDeps: fallbackDynamicDeps, staticLocalDeps: [] };
     }
     const staticSpecs = runtimeDependencies.filter((dependency) => dependency.kind === "static").map((dependency) => dependency.specifier);
     const dynamicSpecs = runtimeDependencies.filter((dependency) => dependency.kind === "dynamic").map((dependency) => dependency.specifier);
-    const staticClassified = classifyImportSpecifiersForGraph(
+    const staticClassified = classifyImportSpecifiersForGraph2(
       staticSpecs,
       importerAbs,
       configuredExternalSpecifiers
     );
-    const dynamicClassified = classifyImportSpecifiersForGraph(
+    const dynamicClassified = classifyImportSpecifiersForGraph2(
       dynamicSpecs,
       importerAbs,
       configuredExternalSpecifiers
@@ -6519,6 +7169,7 @@ ${refreshCode}
     enqueueLocalGraphCompletion(localRuntimeDeps);
     scheduleDependencyWatches(localRuntimeDeps);
     return {
+      staticLocalDeps: staticClassified.localDeps,
       deps: rewriteFederationGraphEdgeIds(
         [...staticClassified.localDeps, ...staticClassified.externalDeps],
         federationRemoteBindings
@@ -6563,6 +7214,34 @@ ${refreshCode}
   });
   await applyRegisteredLoaders(transformer, userConfig);
   const hmr = new HMRServer();
+  const reloadDocuments = (payload) => {
+    if (servedDepRouteReloadTimer) {
+      clearTimeout(servedDepRouteReloadTimer);
+      servedDepRouteReloadTimer = null;
+    }
+    servedDepRoutesLive.clear();
+    hmr.broadcastDocumentReload("dependency-generation", payload);
+  };
+  const supersededDepReloads = /* @__PURE__ */ new Set();
+  const noteSupersededDepRequest = (entryPath, outFile) => {
+    if (supersededDepReloads.has(outFile)) return;
+    let current = null;
+    for (const [candidate, entry] of depsManifestIndex) {
+      if (entry.routeActive && entry.entryPath === entryPath) {
+        current = candidate;
+        break;
+      }
+    }
+    if (!current || current === outFile) return;
+    supersededDepReloads.add(outFile);
+    if (servedDepRouteReloadTimer) return;
+    servedDepRouteReloadTimer = setTimeout(() => {
+      servedDepRouteReloadTimer = null;
+      logInfo("[deps] A page asked for a dependency artifact its route has left; reloading clients");
+      reloadDocuments({ previous: depsHash, current: depsHash });
+    }, 120);
+    if (servedDepRouteReloadTimer.unref) servedDepRouteReloadTimer.unref();
+  };
   const reconcileServedDepRoutes = () => {
     if (servedDepRoutes.size === 0) return;
     const selected = /* @__PURE__ */ new Map();
@@ -6570,20 +7249,78 @@ ${refreshCode}
       if (entry.routeActive) selected.set(entry.entryPath, outFile);
     }
     let moved = false;
+    let running = false;
     for (const [entryPath, served] of servedDepRoutes) {
       const current = selected.get(entryPath);
       if (current && current !== served) {
         servedDepRoutes.set(entryPath, current);
         moved = true;
+        running ||= servedDepRoutesLive.has(entryPath);
       }
     }
-    if (!moved || servedDepRouteReloadTimer) return;
+    if (moved) scheduleLinkedSourceWatch();
+    if (!running || servedDepRouteReloadTimer) return;
     servedDepRouteReloadTimer = setTimeout(() => {
       servedDepRouteReloadTimer = null;
-      logInfo("[deps] A served dependency route moved to a shared publication; reloading clients");
-      hmr.broadcastEvent("dependency-generation", { previous: depsHash, current: depsHash });
+      logInfo("[deps] A served dependency route moved to another publication; reloading clients");
+      reloadDocuments({ previous: depsHash, current: depsHash });
     }, 120);
     if (servedDepRouteReloadTimer.unref) servedDepRouteReloadTimer.unref();
+  };
+  depsIndexRefreshed = reconcileServedDepRoutes;
+  let refusedGenerationReloadTimer = null;
+  let refusedGenerations = { store: depsHash, reasons: /* @__PURE__ */ new Set() };
+  const refuseDependencyGeneration = (res, reason, reload = true) => {
+    if (refusedGenerations.store !== depsHash) refusedGenerations = { store: depsHash, reasons: /* @__PURE__ */ new Set() };
+    reload &&= !refusedGenerations.reasons.has(reason);
+    if (reload) refusedGenerations.reasons.add(reason);
+    logWarn(`[deps] ${reason}${reload ? "; reloading clients" : ""}`);
+    res.statusCode = 409;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.end(reason);
+    if (!reload || refusedGenerationReloadTimer) return;
+    refusedGenerationReloadTimer = setTimeout(() => {
+      refusedGenerationReloadTimer = null;
+      reloadDocuments({ previous: depsHash, current: depsHash });
+    }, 120);
+    refusedGenerationReloadTimer.unref?.();
+  };
+  const openWorkerRequest = (req, res) => {
+    const worker = readWorkerRequest(
+      req.url || "/",
+      headerValue(req.headers["sec-fetch-dest"]),
+      headerValue(req.headers["sec-fetch-mode"]),
+      headerValue(req.headers.referer)
+    );
+    if (req.headers.referer) req.headers.referer = withoutRealm(req.headers.referer);
+    if (!worker) return null;
+    req.url = worker.url;
+    if (worker.starts) worker.context ??= dplReferences.start(provenRouteSet()?.hash ?? null);
+    const { context } = worker;
+    if (context === null || req.method !== "GET") return worker;
+    const asked = { encoding: req.headers["accept-encoding"], match: req.headers["if-none-match"] };
+    delete req.headers["accept-encoding"];
+    delete req.headers["if-none-match"];
+    holdJavaScript(res, (contentType, code) => {
+      const name = worker.url.startsWith(DEPS_PREFIX) ? worker.url.slice(DEPS_PREFIX.length).replace(/[?#].*$/s, "") : null;
+      if (name !== null && !parseDplReference(name) && !isDplArtifactFileName(name) && !dplReferences.resolveRoute(context, name)) {
+        const refusal = dplReferences.join(context, name);
+        if (refusal) return refuseDependencyGeneration(res, refusal.reason);
+      }
+      let body = code;
+      try {
+        body = worker.starts ? workerEntry(code, worker.url, context) : inRealm(code, worker.url, context);
+      } catch {
+      }
+      delete res[DEPENDENCY_MODULE_HOOK];
+      delete res[DEPENDENCY_CONDITIONAL];
+      if (asked.encoding !== void 0) req.headers["accept-encoding"] = asked.encoding;
+      if (asked.match !== void 0) req.headers["if-none-match"] = asked.match;
+      const bytes = Buffer.from(body, "utf8");
+      sendBuffer(req, res, 200, contentType, bytes, { etag: weakEtagFromContent("worker", bytes), cacheControl: "no-cache" });
+    });
+    return worker;
   };
   const peerDepWarningSet = /* @__PURE__ */ new Set();
   const peerDepWarningLog = [];
@@ -6662,12 +7399,79 @@ ${refreshCode}
     });
     res.end(body);
   };
+  const hmrModules = new HmrModuleGraph();
+  const settleUnimportedErrors = () => hmr.settleUnimported((url2) => hmrModules.isImported(url2));
+  let linkedSourceServed = false;
+  const linkedPackagesAtStart = (() => {
+    if (!linkedSourceServingEnabled()) return false;
+    try {
+      const pkg = JSON.parse(fs7.readFileSync(path5.join(rootDir, "package.json"), "utf8"));
+      const names = Object.keys({ ...pkg.dependencies ?? {}, ...pkg.devDependencies ?? {}, ...pkg.optionalDependencies ?? {} });
+      return names.some((name) => {
+        try {
+          const real = fs7.realpathSync(path5.join(rootDir, "node_modules", name));
+          return !real.split(path5.sep).includes("node_modules");
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return false;
+    }
+  })();
+  const dependencyModulesInHmrGraph = () => linkedSourceServingEnabled() && (linkedPackagesAtStart || linkedSourceServed);
+  await initModuleLexer;
+  const isRootScript = (absPath, code) => isEntryModule(absPath, userConfig ?? void 0) || hasReactRootRenderSideEffect(code);
+  const acceptingModules = (url2, absPath, from, remount, refused, only) => {
+    const propagation = hmrModules.propagation(url2, from, refused, only);
+    const hash = graph.getNode(absPath)?.hash ?? null;
+    if (!propagation) return [{ absPath, url: url2, hash, reason: "changed", action: "reload" }];
+    const between = propagation.between.map((module) => ({
+      absPath: module.absPath,
+      url: module.url,
+      hash: graph.getNode(module.absPath)?.hash ?? null,
+      reason: "dependent",
+      action: "via-importers",
+      between: true
+    }));
+    const accepted = propagation.boundaries.map((boundary) => ({
+      absPath: boundary.absPath,
+      url: boundary.url,
+      hash: graph.getNode(boundary.absPath)?.hash ?? null,
+      reason: boundary.url === url2 ? "changed" : "dependent",
+      action: "accept",
+      version: boundary.version,
+      remount,
+      refused
+    }));
+    return from === "importers" || accepted[0]?.url === url2 ? [...accepted, ...between] : [{ absPath, url: url2, hash, reason: "changed", action: "via-importers" }, ...accepted, ...between];
+  };
+  const queueImporterUpdate = (modules, urls) => {
+    const queued = /* @__PURE__ */ new Map();
+    for (const mod of modules) {
+      if (mod.version === void 0 || mod.invalidated || !urls.includes(mod.url)) continue;
+      mod.invalidated = true;
+      const modulePath = normalizeUrlFromFs(rootDir, mod.absPath);
+      const refused = /* @__PURE__ */ new Set([...mod.refused ?? [], modulePath]);
+      for (const next2 of acceptingModules(modulePath, mod.absPath, "importers", mod.remount === true, refused)) {
+        const other = queued.get(next2.url);
+        queued.set(next2.url, {
+          ...next2,
+          remount: next2.remount || other?.remount,
+          refused: /* @__PURE__ */ new Set([...next2.refused ?? [], ...other?.refused ?? []])
+        });
+      }
+    }
+    const next = [...queued.values()];
+    const reload = next.find((mod) => mod.action === "reload");
+    hmr.queueUpdate(reload ? [reload] : next);
+  };
   const buildUpdatePayload = async (modules) => {
     const updates = [];
     for (const mod of modules) {
       let stat = null;
       try {
-        stat = fs8.statSync(mod.absPath);
+        stat = fs7.statSync(mod.absPath);
       } catch {
         stat = null;
       }
@@ -6687,33 +7491,76 @@ ${refreshCode}
         continue;
       }
       watcher.watchFile(mod.absPath);
-      const ext = path7.extname(mod.absPath).toLowerCase();
+      if (mod.between) {
+        updates.push({
+          url: mod.url,
+          hash: mod.hash ?? "",
+          deps: [],
+          reason: mod.reason,
+          status: "via-importers",
+          code: "",
+          between: true
+        });
+        continue;
+      }
+      if (mod.reason === "dependent" && mod.action === "accept") {
+        updates.push({
+          url: mod.url,
+          hash: mod.hash ?? "",
+          deps: [],
+          reason: mod.reason,
+          status: "updated",
+          code: "",
+          version: mod.version,
+          remount: mod.remount
+        });
+        continue;
+      }
+      const ext = path5.extname(mod.absPath).toLowerCase();
+      if (mod.action && !SCRIPT_EXTS.has(ext)) {
+        if (ext === ".json") jsonModuleSource(fs7.readFileSync(mod.absPath, "utf8"));
+        if (isAssetExt(ext) || graph.getNode(mod.absPath)?.kind === "asset") {
+          try {
+            const bytes = crypto2.createHash("sha256").update(fs7.readFileSync(mod.absPath)).digest("hex");
+            graph.recordFile(mod.absPath, bytes, [], [], "asset");
+          } catch {
+          }
+        }
+        const entry = { url: mod.url, hash: mod.hash ?? "", deps: [], reason: mod.reason };
+        updates.push(
+          mod.action === "reload" ? { ...entry, status: "reload" } : { ...entry, status: "via-importers", code: "" }
+        );
+        continue;
+      }
       if (isCssLikeExt(ext)) {
         let hash2 = mod.hash;
         if (!hash2) {
           try {
-            hash2 = getCacheKey(fs8.readFileSync(mod.absPath, "utf8"));
+            hash2 = getCacheKey(fs7.readFileSync(mod.absPath, "utf8"));
           } catch {
             hash2 = graph.getNode(mod.absPath)?.hash ?? getCacheKey(mod.absPath);
           }
         }
         const depsAbs = graph.getNode(mod.absPath)?.deps ?? [];
-        graph.recordFile(mod.absPath, hash2, depsAbs, [], "css");
+        graph.recordContentChange(mod.absPath, hash2, "css");
         updates.push({
           url: mod.url,
           hash: hash2,
           deps: depsAbs.map((dep) => normalizeUrlFromFs(rootDir, dep)),
           reason: mod.reason,
           status: "updated",
-          code: ""
+          code: "",
+          version: mod.version,
+          order: mod.order,
+          previousUrl: mod.previousUrl
         });
         continue;
       }
-      if (isAssetExt(ext)) {
+      if (isAssetExt(ext) || mod.url.split("?")[1]?.split("&").includes("import") && isAssetModuleExt(ext)) {
         let hash2 = mod.hash;
         if (!hash2) {
           try {
-            const buf = fs8.readFileSync(mod.absPath);
+            const buf = fs7.readFileSync(mod.absPath);
             hash2 = crypto2.createHash("sha256").update(buf).digest("hex");
           } catch {
             hash2 = graph.getNode(mod.absPath)?.hash ?? getCacheKey(mod.absPath);
@@ -6732,7 +7579,7 @@ ${refreshCode}
       }
       let code;
       try {
-        code = fs8.readFileSync(mod.absPath, "utf8");
+        code = fs7.readFileSync(mod.absPath, "utf8");
       } catch (err) {
         logError("Failed to read module during HMR apply", err);
         throw err;
@@ -6752,7 +7599,7 @@ ${refreshCode}
         hash = getCacheKey(code);
         specs = extractImports(code, mod.absPath);
       }
-      const { localDeps, externalDeps } = classifyImportSpecifiersForGraph(
+      const { localDeps, externalDeps } = classifyImportSpecifiersForGraph2(
         specs,
         mod.absPath,
         configuredExternalSpecifiers
@@ -6764,7 +7611,7 @@ ${refreshCode}
       enqueueLocalGraphCompletion(localDeps);
       graph.recordFile(mod.absPath, hash, nextDeps);
       scheduleDependencyWatches(localDeps);
-      if (isEntryModule(mod.absPath, userConfig ?? void 0) || hasReactRootRenderSideEffect(code)) {
+      if (isRootScript(mod.absPath, code)) {
         updates.push({
           url: mod.url,
           hash,
@@ -6774,8 +7621,8 @@ ${refreshCode}
         });
         continue;
       }
-      const extName = path7.extname(mod.absPath);
-      const result = await transformer.run({
+      const extName = path5.extname(mod.absPath);
+      const result = await runTransform({
         path: mod.absPath,
         code,
         ext: extName,
@@ -6809,18 +7656,270 @@ ${refreshCode}
         hash,
         deps: runtimeGraph.deps.map((dep) => normalizeGraphDepForClient(rootDir, dep)),
         reason: mod.reason,
-        status: "updated",
-        code: envApplied
+        // F6: the changed module is compiled before a reload too, so a syntax error fails the update, not the page.
+        ...mod.action === "reload" ? { status: "reload" } : {
+          status: mod.action === "via-importers" ? "via-importers" : "updated",
+          code: envApplied,
+          version: mod.version,
+          remount: mod.remount
+        }
       });
     }
     return updates;
   };
+  let declaredDepsPrepared = Promise.resolve();
+  let depClosureTail = null;
+  let depClosureWaiting = null;
+  let depClosureRunning = null;
+  let depClosureJoinable = null;
+  const depPublicationIdle = async () => {
+    while (depClosureTail) await depClosureTail;
+  };
+  const answerDepClosureBatch = async (batch) => {
+    const publish = native?.optimizeDependencyClosureAsync;
+    const call = async (entries2, joinable) => {
+      if (!publish) throw new Error("native.optimizeDependencyClosureAsync is not available");
+      let ended;
+      admitManifestState();
+      depPublicationCallEnd = new Promise((resolve) => {
+        ended = resolve;
+      });
+      depClosureRunning = new Set(entries2);
+      depClosureJoinable = joinable ? batch : null;
+      depPublicationRunning = true;
+      try {
+        const answers = await publish(entries2, depsHash, depsSourcemapEnabled, depsBundleEsmEnabled, ionifyDir);
+        depClosureJoinable = null;
+        const askedRounds = /* @__PURE__ */ new Set();
+        for (; ; ) {
+          const importers = depsIndexRetiredImporters.get(readDepsManifestIndex(manifestStatKey())) ?? [];
+          const asked = importers.join("\n");
+          if (importers.length === 0 || askedRounds.has(asked)) break;
+          askedRounds.add(asked);
+          for (const importer of importers) depClosureRunning?.add(importer);
+          let republished;
+          try {
+            republished = await publish(importers, depsHash, depsSourcemapEnabled, depsBundleEsmEnabled, ionifyDir);
+          } catch (error) {
+            logWarn(
+              `[deps] WARN: ${importers.length} importer(s) of a re-keyed route were not republished: ${error instanceof Error ? error.message : String(error)}`
+            );
+            break;
+          }
+          const failed = republished.filter((answer) => answer?.error);
+          logInfo(`[deps] OPTIMIZE: route re-keyed \u2192 ${importers.length - failed.length} importer(s) republished`);
+          for (const answer of failed) {
+            logWarn(`[deps] WARN: importer of a re-keyed route was not republished: ${answer.entryPath}: ${answer.error}`);
+          }
+          for (const answer of republished) {
+            const at = answers.findIndex((first) => first.entryPath === answer.entryPath);
+            if (at >= 0) answers[at] = answer;
+          }
+        }
+        return answers;
+      } finally {
+        depPublicationRunning = false;
+        depClosureRunning = null;
+        depClosureJoinable = null;
+        admitManifestState();
+        proveWaitingRoutes();
+        ended();
+      }
+    };
+    const settle = (entryPath, answer) => {
+      const waiter = batch.get(entryPath);
+      if (!waiter) return true;
+      if (answer && !answer.error && answer.outPath) {
+        waiter.resolve({
+          outPath: answer.outPath,
+          mapPath: answer.mapPath ?? null,
+          peerDepWarnings: answer.peerDepWarnings ?? []
+        });
+        return true;
+      }
+      if (answer?.retryAlone) return false;
+      waiter.reject(new Error(answer?.error ?? `Optimizer did not answer ${entryPath}`));
+      return true;
+    };
+    const entries = [...batch.keys()];
+    const alone = [];
+    try {
+      const answers = await call(entries, true);
+      const answered = new Set(entries);
+      entries.forEach((entryPath, index) => {
+        if (!settle(entryPath, answers[index])) alone.push(entryPath);
+      });
+      for (const answer of answers.slice(entries.length)) {
+        if (answered.has(answer.entryPath)) continue;
+        answered.add(answer.entryPath);
+        if (!settle(answer.entryPath, answer)) alone.push(answer.entryPath);
+      }
+      for (const entryPath of batch.keys()) {
+        if (!answered.has(entryPath)) alone.push(entryPath);
+      }
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      for (const waiter of batch.values()) waiter.reject(error);
+      return;
+    }
+    let retry = alone;
+    for (let round = 0; retry.length > 0; round++) {
+      const together = round === 0 && retry.length > 1;
+      const groups = together ? [retry] : retry.map((entryPath) => [entryPath]);
+      const next = [];
+      for (const group of groups) {
+        try {
+          const answers = await call(group, false);
+          group.forEach((entryPath, index) => {
+            if (settle(entryPath, answers[index])) return;
+            if (together) next.push(entryPath);
+            else batch.get(entryPath)?.reject(new Error(answers[index]?.error ?? `Optimizer did not answer ${entryPath}`));
+          });
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          for (const entryPath of group) batch.get(entryPath)?.reject(error);
+        }
+      }
+      retry = next;
+    }
+  };
+  const publishDepClosure = (entryPath) => {
+    const joined = depClosureWaiting?.get(entryPath) ?? depClosureJoinable?.get(entryPath);
+    if (joined) return joined.promise;
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    if (depClosureJoinable && native?.extendDependencyClosure?.([entryPath], depsHash, ionifyDir) === true) {
+      depClosureJoinable.set(entryPath, { promise, resolve, reject });
+      depClosureRunning?.add(entryPath);
+      return promise;
+    }
+    const waiting = depClosureWaiting ?? (depClosureWaiting = /* @__PURE__ */ new Map());
+    waiting.set(entryPath, { promise, resolve, reject });
+    if (waiting.size === 1) {
+      const run = (depClosureTail ?? Promise.resolve()).then(() => {
+        if (depClosureWaiting === waiting) depClosureWaiting = null;
+        return answerDepClosureBatch(waiting);
+      });
+      const tail = run.then(
+        () => {
+          if (depClosureTail === tail) depClosureTail = null;
+        },
+        () => {
+          if (depClosureTail === tail) depClosureTail = null;
+        }
+      );
+      depClosureTail = tail;
+    }
+    return promise;
+  };
+  const depDiscoveryAhead = !!native?.optimizeDependencyClosureAsync && !featurePacksEnabled && !canChunkVendorPacks;
+  let depRoutedOutFiles = null;
+  const depEntryPublished = (fileName) => {
+    if (depsManifestIndex.has(fileName)) return true;
+    const routes = dplRouteTable();
+    if (depRoutedOutFiles?.routes !== routes) {
+      depRoutedOutFiles = { routes, outFiles: new Map(routes.map((row) => [row.routeKey, row.outFile])) };
+    }
+    const outFile = depRoutedOutFiles.outFiles.get(fileName);
+    return outFile !== void 0 && depsManifestIndex.get(outFile)?.outputVersion === DEPS_OPTIMIZER_OUTPUT_VERSION;
+  };
+  const depEntryToPublish = (fileName) => {
+    if (!depDiscoveryAhead || depEntryPublished(fileName)) return null;
+    if (canChunkVendorCore && vendorDepFileNames.has(fileName)) return null;
+    const entryPath = getDepEntry(fileName)?.entryPath;
+    if (!entryPath || depClosureRunning?.has(entryPath)) return null;
+    return entryPath;
+  };
+  const announceDepEntries = (entries) => {
+    let announced = 0;
+    for (const fact of entries ?? []) {
+      const entryPath = depEntryToPublish(fact.fileName);
+      if (!entryPath) continue;
+      announced += 1;
+      void publishDepClosure(entryPath).catch(() => {
+      });
+    }
+    return announced;
+  };
+  const depCrawlExts = /* @__PURE__ */ new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts"]);
+  const depCrawlSeen = /* @__PURE__ */ new Set();
+  const depCrawlQueue = [];
+  let depCrawlActive = false;
+  const crawlModule = async (absPath) => {
+    if (typeof absPath !== "string" || !path5.isAbsolute(absPath) || !native?.parseModuleIr) return;
+    const ext = path5.extname(absPath);
+    const stylesheet = isCssLikeExt(ext.toLowerCase());
+    if (!stylesheet && !depCrawlExts.has(ext.toLowerCase())) return;
+    const served = (root) => {
+      const fromRoot = path5.relative(root, absPath);
+      return !!fromRoot && !fromRoot.startsWith("..") && !path5.isAbsolute(fromRoot);
+    };
+    if (!served(rootDir) && !allowedRoots.some(served)) return;
+    if (absPath.split(path5.sep).includes("node_modules")) return;
+    if (stylesheet) {
+      compileStylesheetAhead(absPath);
+      return;
+    }
+    const code = fs7.readFileSync(absPath, "utf8");
+    const hash = native.parseModuleIr(absPath, code).hash;
+    const seenKey = `${absPath}
+${hash}`;
+    if (depCrawlSeen.has(seenKey)) return;
+    depCrawlSeen.add(seenKey);
+    const result = await runTransform({
+      path: absPath,
+      code,
+      ext,
+      moduleHash: computeTransformHash(hash),
+      config: userConfig ?? null
+    });
+    announceDepEntries(result.dependencyEntries);
+    if (!Array.isArray(result.runtimeDependencies)) return;
+    const staticSpecs = result.runtimeDependencies.filter((dependency) => dependency.kind === "static").map((dependency) => dependency.specifier);
+    const { localDeps } = classifyImportSpecifiersForGraph2(staticSpecs, absPath, configuredExternalSpecifiers);
+    for (const dep of localDeps) depCrawlQueue.push(dep);
+  };
+  let depCrawlEnded = null;
+  const DEP_CRAWL_WIDTH = 8;
+  const crawlStaticImports = (localDeps) => {
+    for (const dep of localDeps) depCrawlQueue.push(dep);
+    if (depCrawlActive || depCrawlQueue.length === 0) return;
+    depCrawlActive = true;
+    depCrawlEnded = (async () => {
+      try {
+        while (depCrawlQueue.length > 0 && !shuttingDown) {
+          const batch = depCrawlQueue.splice(0, DEP_CRAWL_WIDTH);
+          await new Promise((resolve) => setImmediate(resolve));
+          await Promise.all(
+            batch.map(
+              (absPath) => crawlModule(absPath).catch(() => {
+              })
+            )
+          );
+        }
+      } finally {
+        depCrawlQueue.length = 0;
+        depCrawlActive = false;
+        depCrawlEnded = null;
+      }
+    })();
+  };
+  const depReadAheadSettled = async () => {
+    while (depCrawlEnded || depClosureTail) await (depCrawlEnded ?? depClosureTail);
+  };
   const requestHandler = async (req, res) => {
     activeRequests += 1;
+    devCssCompiler?.reportRequests(activeRequests, lastRequestEndedAt);
     if (papRunningLevel === "artifacts") {
       cancelProductionArtifactsPublication("active-request");
     }
     try {
+      await declaredDepsPrepared;
+      const worker = openWorkerRequest(req, res);
       const parsed = url.parse(req.url || "/", true);
       let reqPath = parsed.pathname || "/";
       try {
@@ -6908,12 +8007,28 @@ ${refreshCode}
           });
         } catch (err) {
           logError("Failed to build HMR update payload", err);
-          hmr.broadcastError({
+          sendJson(res, 500, {
+            error: "Failed to compile update",
             id,
-            message: "Failed to compile update; falling back to full reload"
+            message: err instanceof Error ? err.message : String(err)
           });
-          sendJson(res, 500, { error: "Failed to compile update", id });
         }
+        return;
+      }
+      if (reqPath === "/__ionify_hmr/invalidate") {
+        if (req.method !== "POST") {
+          res.writeHead(405, { Allow: "POST" });
+          res.end("Method Not Allowed");
+          return;
+        }
+        const body = await parseJsonBody(req).catch(() => null);
+        const pending = typeof body?.id === "string" ? hmr.consumeUpdate(body.id) : null;
+        if (!pending) {
+          sendJson(res, 404, { error: "Update not found", id: body?.id });
+          return;
+        }
+        queueImporterUpdate(pending.modules, Array.isArray(body.urls) ? body.urls : []);
+        sendJson(res, 200, { ok: true });
         return;
       }
       if (reqPath === "/__ionify_hmr/error") {
@@ -6931,7 +8046,6 @@ ${refreshCode}
         const id = typeof body?.id === "string" ? body.id : void 0;
         const message = typeof body?.message === "string" ? body.message : "Unknown HMR error";
         logError(`[HMR] client reported error${id ? ` ${id}` : ""}: ${message}`);
-        hmr.broadcastError({ id, message });
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -6973,14 +8087,120 @@ ${refreshCode}
       }
       if (reqPath.startsWith(DEPS_PREFIX)) {
         const fileName = reqPath.slice(DEPS_PREFIX.length);
+        const surfaceOf = fileName.endsWith(".js") ? surfaceDependencyUrl(req.url || "") : null;
+        if (surfaceOf) {
+          res[DEPENDENCY_CONDITIONAL] = req.headers["if-none-match"];
+          delete req.headers["if-none-match"];
+          res[DEPENDENCY_MODULE_HOOK] = ((body) => Buffer.from(dependencyAppSurfaceModule(body.toString("utf8"), surfaceOf), "utf8"));
+        }
+        if (depCrawlEnded || depClosureTail && depEntryPublished(fileName)) await depReadAheadSettled();
+        if (hmr.retainsError(reqPath)) {
+          res.once("finish", () => {
+            if (res.statusCode < 400) hmr.settleError(reqPath);
+          });
+        }
+        if (worker?.unbound && fileName.endsWith(".js")) {
+          refuseDependencyGeneration(
+            res,
+            `DplGenerationUnknown: ${fileName} is imported by a worker made from a blob: or data: URL, which says nothing of its dependency generation. Start the worker from a served URL: new Worker(new URL("./worker.js", import.meta.url))`,
+            false
+          );
+          return;
+        }
+        let waitedForDepCall = false;
+        if (depPublicationRunning) {
+          if (parseDplReference(fileName) || worker?.context && fileName.endsWith(".js") && !isDplArtifactFileName(fileName)) {
+            await depPublicationPaused();
+          } else if (isDplRouteKeyFileName(fileName)) {
+            const admitted = () => {
+              const row = dplRouteModulesAdmitted().get(fileName);
+              return !!row && !row.linked;
+            };
+            if (!admitted()) {
+              const unpublished = depEntryToPublish(fileName);
+              if (unpublished) void publishDepClosure(unpublished).catch(() => {
+              });
+              while (depPublicationRunning && !admitted()) {
+                depCallWaitingRoutes.add(fileName);
+                await depPublicationCallEnd;
+                waitedForDepCall = true;
+              }
+            }
+          }
+        }
+        const reference = parseDplReference(fileName);
+        if (reference) {
+          const context = reference.context ?? worker?.context ?? null;
+          const answer = dplReferences.resolve(context, reference.name);
+          if (answer.kind === "refused") {
+            refuseDependencyGeneration(res, answer.reason, context !== null);
+            return;
+          }
+          const body = Buffer.from(answer.code, "utf8");
+          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", body, {
+            etag: weakEtagFromContent(`reference-${depsHash}`, body),
+            cacheControl: "no-cache"
+          });
+          return;
+        }
+        const requestedStore = typeof q.v === "string" ? q.v : depsHash;
+        if (requestedStore !== depsHash && fileName.endsWith(".js")) {
+          const held = /^[0-9a-f]{8,64}$/.test(requestedStore) && !fileName.includes("/") && isDplArtifactFileName(fileName) ? path5.join(ionifyDir, "deps", requestedStore, fileName) : null;
+          if (held && fs7.existsSync(held)) {
+            sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs7.readFileSync(held)), {
+              etag: weakEtagFromStat(`deps-${requestedStore}`, fs7.statSync(held)),
+              cacheControl: "no-cache"
+            });
+          } else {
+            refuseDependencyGeneration(res, `DplGenerationMismatch: ${fileName} is asked of store ${requestedStore}, not of ${depsHash}`);
+          }
+          return;
+        }
+        if (worker?.context && fileName.endsWith(".js")) {
+          const artifact = isDplArtifactFileName(fileName);
+          const answer = artifact ? dplReferences.refusalOf(worker.context) : dplReferences.resolveRoute(worker.context, fileName);
+          if (answer?.kind === "refused") {
+            refuseDependencyGeneration(res, answer.reason);
+            return;
+          }
+          if (artifact && !fs7.existsSync(path5.join(depsRoot, fileName))) {
+            refuseDependencyGeneration(res, `DplGenerationMismatch: ${fileName} of ${worker.context} is no longer stored`);
+            return;
+          }
+          if (answer) {
+            const body = Buffer.from(answer.code, "utf8");
+            sendBuffer(req, res, 200, "application/javascript; charset=utf-8", body, { cacheControl: "no-cache" });
+            return;
+          }
+        }
+        if (fileName.endsWith(".js") && dependencyModulesInHmrGraph()) {
+          if (!surfaceOf) {
+            res[DEPENDENCY_CONDITIONAL] = req.headers["if-none-match"];
+            delete req.headers["if-none-match"];
+          }
+          const surfaceHook = res[DEPENDENCY_MODULE_HOOK];
+          const moduleUrl = (() => {
+            try {
+              return decodeURI(reqPath);
+            } catch {
+              return reqPath;
+            }
+          })();
+          res[DEPENDENCY_MODULE_HOOK] = ((body) => {
+            const code2 = body.toString("utf8");
+            const out = hmrModules.serveDependency(moduleUrl, code2);
+            const served = out === code2 ? body : Buffer.from(out, "utf8");
+            return surfaceHook ? surfaceHook(served) : served;
+          });
+        }
         if (fileName.endsWith(".js")) bumpDevStable();
         if (fileName === getVendorPackFileName()) {
           ensureVendorPackFile();
         }
         if (fileName.endsWith(".js.map")) {
-          const mapPath = path7.join(depsRoot, fileName);
-          if (fs8.existsSync(mapPath)) {
-            const stat = fs8.statSync(mapPath);
+          const mapPath = path5.join(depsRoot, fileName);
+          if (fs7.existsSync(mapPath)) {
+            const stat = fs7.statSync(mapPath);
             const etag = weakEtagFromStat(`deps-map-${depsHash}`, stat);
             if (isNotModified(req, etag)) {
               res.setHeader("ETag", etag);
@@ -6994,13 +8214,13 @@ ${refreshCode}
               res,
               200,
               "application/json; charset=utf-8",
-              fs8.readFileSync(mapPath),
+              fs7.readFileSync(mapPath),
               { etag, cacheControl: "no-cache" }
             );
             return;
           }
         }
-        if (vendorPackSessionRequestCounts && fileName.endsWith(".js") && !fileName.startsWith("shared.") && fileName !== getVendorPackFileName()) {
+        if (vendorPackSessionRequestCounts && !surfaceOf && fileName.endsWith(".js") && !fileName.startsWith("shared.") && fileName !== getVendorPackFileName()) {
           vendorPackSessionRequestCounts.set(
             fileName,
             (vendorPackSessionRequestCounts.get(fileName) ?? 0) + 1
@@ -7008,7 +8228,7 @@ ${refreshCode}
           vendorPackRequestCountsDirty = true;
           flushVendorPackRequestCounts(false);
         }
-        let depsFilePath = path7.join(depsRoot, fileName);
+        let depsFilePath = path5.join(depsRoot, fileName);
         let entryFromManifest = depsManifestIndex.get(fileName);
         let entryFromRegistry = getDepEntry(fileName);
         let entryPath = entryFromManifest?.entryPath ?? entryFromRegistry?.entryPath;
@@ -7016,7 +8236,7 @@ ${refreshCode}
           const routeFileName = canonicalFileNameForEntry(fileName, entryPath);
           const routeEntry = routeFileName !== fileName ? depsManifestIndex.get(routeFileName) : void 0;
           if (routeEntry?.routeActive) {
-            depsFilePath = path7.join(depsRoot, routeFileName);
+            depsFilePath = path5.join(depsRoot, routeFileName);
             entryFromManifest = routeEntry;
             entryPath = routeEntry.entryPath;
           }
@@ -7033,12 +8253,13 @@ ${refreshCode}
           });
         };
         observeDepForPackPlanning(fileName);
-        const ownArtifactPath = path7.join(depsRoot, fileName);
-        if (isDplArtifactFileName(fileName) && fs8.existsSync(ownArtifactPath) && // Open item (p1 V5): vendor-pack-v2 still rewrites shared chunks at serve time below.
+        const ownArtifactPath = path5.join(depsRoot, fileName);
+        if (isDplArtifactFileName(fileName) && fs7.existsSync(ownArtifactPath) && // Open item (p1 V5): vendor-pack-v2 still rewrites shared chunks at serve time below.
         !(fileName.startsWith("shared.") && getVendorPackV2RoutingHash())) {
           observeRouteHintDepRequest();
           const own = depsManifestIndex.get(fileName);
           if (own?.routeActive) noteServedDepRoute(own.entryPath, fileName);
+          else if (own?.entryPath && fileName.endsWith(".js")) noteSupersededDepRequest(own.entryPath, fileName);
           const ownVariant = selectPrecompressedVariant(req, ownArtifactPath);
           if (ownVariant) {
             sendPrecompressedFile(req, res, 200, "application/javascript; charset=utf-8", ownVariant, {
@@ -7047,7 +8268,7 @@ ${refreshCode}
             });
             return;
           }
-          const ownStat = fs8.statSync(ownArtifactPath);
+          const ownStat = fs7.statSync(ownArtifactPath);
           const ownEtag = weakEtagFromStat(`deps-${depsHash}`, ownStat);
           if (isNotModified(req, ownEtag)) {
             res.setHeader("ETag", ownEtag);
@@ -7056,7 +8277,7 @@ ${refreshCode}
             res.end();
             return;
           }
-          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs8.readFileSync(ownArtifactPath)), {
+          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs7.readFileSync(ownArtifactPath)), {
             etag: ownEtag,
             cacheControl: "no-cache"
           });
@@ -7064,7 +8285,8 @@ ${refreshCode}
         }
         const routeKeyRequest = isDplRouteKeyFileName(fileName);
         const answerRoute = () => {
-          const code2 = native?.depsRouteModule?.(depsRoot, fileName, depsHash);
+          const admitted = dplRouteModulesAdmitted().get(fileName);
+          const code2 = admitted && !admitted.linked ? admitted.code : depPublicationRunning ? null : native?.depsRouteModule?.(depsRoot, fileName, depsHash);
           if (!code2) return false;
           const route = dplRouteTable().find((row) => row.routeKey === fileName);
           if (route) noteServedDepRoute(route.entryPath, route.outFile);
@@ -7081,7 +8303,7 @@ ${refreshCode}
           const route = dplRouteTable().find((row) => row.routeKey === fileName);
           if (!route) {
             try {
-              native?.depsRouteModule?.(depsRoot, fileName, depsHash);
+              if (!depPublicationRunning) native?.depsRouteModule?.(depsRoot, fileName, depsHash);
             } catch (err) {
               const message = err instanceof Error ? err.message : String(err);
               sendBuffer(req, res, 500, "text/plain; charset=utf-8", Buffer.from(message, "utf8"), {
@@ -7096,13 +8318,18 @@ ${refreshCode}
             refreshDepsManifestIndex();
             routed = depsManifestIndex.get(route.outFile);
           }
-          const routeCurrent = !!route && !!routed && routed.outputVersion === DEPS_OPTIMIZER_OUTPUT_VERSION && dplEntrySourcesCurrent(route.entryPath, routed.sourceProof, routed.groupSources) && fs8.existsSync(path7.join(depsRoot, route.outFile));
+          const routeCurrent = !!route && !!routed && routed.outputVersion === DEPS_OPTIMIZER_OUTPUT_VERSION && (waitedForDepCall ? waitedRouteSourcesCurrent(fileName, route.entryPath, routed.sourceProof, routed.groupSources) : dplEntrySourcesCurrent(route.entryPath, routed.sourceProof, routed.groupSources)) && fs7.existsSync(path5.join(depsRoot, route.outFile));
           if (routeCurrent) {
             observeRouteHintDepRequest();
             if (answerRoute()) return;
             if (routed && !routed.chunkGroup) {
-              staleRouteProducers = native?.depsRouteStaleProducers?.(depsRoot, fileName) ?? [];
+              staleRouteProducers = depPublicationRunning ? [] : native?.depsRouteStaleProducers?.(depsRoot, fileName) ?? [];
             }
+          }
+          if (route && !entryPath) {
+            entryPath = route.entryPath;
+            entryFromManifest = entryFromManifest ?? routed;
+            packageLabel = routed?.packageLabel ?? packageLabel;
           }
         }
         const isVersionedDepWrapper = fileName.endsWith(".js") && !fileName.startsWith("shared.") && !fileName.startsWith("vendor.") && !fileName.startsWith("vendor-pack.");
@@ -7121,12 +8348,12 @@ ${refreshCode}
         if (!sharedGroupCurrent) {
           logInfo(`[deps] OPTIMIZE ${packageLabel}: STALE group (a member source changed) \u2192 RE-FORM before serving`);
         }
-        if (fs8.existsSync(depsFilePath) && manifestVersionCurrent && sharedGroupCurrent) {
+        if (fs7.existsSync(depsFilePath) && manifestVersionCurrent && sharedGroupCurrent) {
           observeRouteHintDepRequest();
-          if (isVersionedDepWrapper && entryFromManifest) noteServedDepRoute(entryFromManifest.entryPath, path7.basename(depsFilePath));
+          if (isVersionedDepWrapper && entryFromManifest) noteServedDepRoute(entryFromManifest.entryPath, path5.basename(depsFilePath));
           const vendorV2Hash = getVendorPackV2RoutingHash();
           if (vendorV2Hash && fileName.startsWith("shared.") && fileName.endsWith(".js")) {
-            const stat2 = fs8.statSync(depsFilePath);
+            const stat2 = fs7.statSync(depsFilePath);
             const etag2 = weakEtagFromStat(`deps-${depsHash}-vp2-${vendorV2Hash}`, stat2);
             if (isNotModified(req, etag2)) {
               res.setHeader("ETag", etag2);
@@ -7136,7 +8363,7 @@ ${refreshCode}
               logInfo(`[deps] OPTIMIZE ${packageLabel}: HIT from cache (304) (vp2)`);
               return;
             }
-            const raw = fs8.readFileSync(depsFilePath, "utf8");
+            const raw = fs7.readFileSync(depsFilePath, "utf8");
             const rewritten = rewriteIonifySharedChunkImportsForVendorPackV2(raw) ?? raw;
             if (routeKeyRequest && answerRoute()) return;
             sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(Buffer.from(rewritten, "utf8")), {
@@ -7157,7 +8384,7 @@ ${refreshCode}
             logInfo(`[deps] OPTIMIZE ${packageLabel}: HIT from cache${status} (${variant.encoding})`);
             return;
           }
-          const stat = fs8.statSync(depsFilePath);
+          const stat = fs7.statSync(depsFilePath);
           const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
           if (isNotModified(req, etag)) {
             res.setHeader("ETag", etag);
@@ -7168,22 +8395,23 @@ ${refreshCode}
             return;
           }
           if (routeKeyRequest && answerRoute()) return;
-          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs8.readFileSync(depsFilePath)), {
+          sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs7.readFileSync(depsFilePath)), {
             etag,
             cacheControl: "no-cache"
           });
           logInfo(`[deps] OPTIMIZE ${packageLabel}: HIT from cache`);
           return;
         }
-        if (fs8.existsSync(depsFilePath) && !manifestVersionCurrent && !routeSuperseded) {
+        if (fs7.existsSync(depsFilePath) && !manifestVersionCurrent && !routeSuperseded) {
           logInfo(
-            `[deps] OPTIMIZE ${packageLabel}: STALE cache (${entryFromManifest?.outputVersion === DEPS_OPTIMIZER_OUTPUT_VERSION ? "linked dependency source changed" : `outputVersion=${entryFromManifest?.outputVersion ?? 0} expected=${DEPS_OPTIMIZER_OUTPUT_VERSION}`}) \u2192 REBUILD`
+            `[deps] OPTIMIZE ${packageLabel}: STALE cache (${entryFromManifest?.outputVersion !== DEPS_OPTIMIZER_OUTPUT_VERSION ? `outputVersion=${entryFromManifest?.outputVersion ?? 0} expected=${DEPS_OPTIMIZER_OUTPUT_VERSION}` : routeKeyUnrecorded ? "its route key has no route record" : staleRouteProducers.length > 0 ? `a producer it names moved: ${staleRouteProducers.slice(0, 3).join(", ")}` : "linked dependency source changed"}) \u2192 REBUILD`
           );
         }
         if (canChunkVendorPacks && vendorPackEntries.length > 1 && (vendorPackDepFileNames.has(fileName) || vendorPackSharedFileName && fileName === vendorPackSharedFileName)) {
           try {
+            await depPublicationIdle();
             const start = Date.now();
-            const rawSize = entryPath && fs8.existsSync(entryPath) ? fs8.statSync(entryPath).size : 0;
+            const rawSize = entryPath && fs7.existsSync(entryPath) ? fs7.statSync(entryPath).size : 0;
             const chunked = native?.optimizeDependenciesChunked;
             if (!chunked) throw new Error("native.optimizeDependenciesChunked is not available");
             const result2 = chunked(
@@ -7194,10 +8422,10 @@ ${refreshCode}
             broadcastPeerDepWarnings(result2?.peerDepWarnings ?? result2?.peer_dep_warnings);
             const group = result2?.chunk_group ?? result2?.chunkGroup ?? "unknown";
             const chunks = result2?.chunk_files ?? result2?.chunkFiles ?? [];
-            if (!fs8.existsSync(depsFilePath)) {
+            if (!fs7.existsSync(depsFilePath)) {
               throw new Error("Vendor pack optimizer did not produce requested file");
             }
-            const stat = fs8.statSync(depsFilePath);
+            const stat = fs7.statSync(depsFilePath);
             const optimizedSize = stat.size;
             const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
             observeRouteHintDepRequest();
@@ -7210,7 +8438,7 @@ ${refreshCode}
               });
             } else {
               if (routeKeyRequest && answerRoute()) return;
-              sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs8.readFileSync(depsFilePath)), {
+              sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs7.readFileSync(depsFilePath)), {
                 etag,
                 cacheControl: "no-cache"
               });
@@ -7233,8 +8461,9 @@ ${refreshCode}
         }
         if (canChunkVendorCore && (vendorDepFileNames.has(fileName) || vendorCoreSharedFileName && fileName === vendorCoreSharedFileName)) {
           try {
+            await depPublicationIdle();
             const start = Date.now();
-            const rawSize = entryPath && fs8.existsSync(entryPath) ? fs8.statSync(entryPath).size : 0;
+            const rawSize = entryPath && fs7.existsSync(entryPath) ? fs7.statSync(entryPath).size : 0;
             const chunked = native?.optimizeDependenciesChunked;
             if (!chunked) throw new Error("native.optimizeDependenciesChunked is not available");
             const result2 = chunked(
@@ -7245,10 +8474,10 @@ ${refreshCode}
             broadcastPeerDepWarnings(result2?.peerDepWarnings ?? result2?.peer_dep_warnings);
             const group = result2?.chunk_group ?? result2?.chunkGroup ?? "unknown";
             const chunks = result2?.chunk_files ?? result2?.chunkFiles ?? [];
-            if (!fs8.existsSync(depsFilePath)) {
+            if (!fs7.existsSync(depsFilePath)) {
               throw new Error("Chunked optimizer did not produce requested file");
             }
-            const stat = fs8.statSync(depsFilePath);
+            const stat = fs7.statSync(depsFilePath);
             const optimizedSize = stat.size;
             const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
             observeRouteHintDepRequest();
@@ -7261,7 +8490,7 @@ ${refreshCode}
               });
             } else {
               if (routeKeyRequest && answerRoute()) return;
-              sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs8.readFileSync(depsFilePath)), {
+              sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(fs7.readFileSync(depsFilePath)), {
                 etag,
                 cacheControl: "no-cache"
               });
@@ -7289,19 +8518,30 @@ ${refreshCode}
         }
         try {
           const start = Date.now();
-          const rawSize = fs8.existsSync(entryPath) ? fs8.statSync(entryPath).size : 0;
-          for (const producer of staleRouteProducers) {
-            native.optimizeDependency(producer, depsHash, depsSourcemapEnabled, depsBundleEsmEnabled, ionifyDir);
+          const rawSize = fs7.existsSync(entryPath) ? fs7.statSync(entryPath).size : 0;
+          const rekeyed = routeKeyUnrecorded || staleRouteProducers.length > 0;
+          let result2;
+          if (!rekeyed && native.optimizeDependencyClosureAsync) {
+            result2 = await publishDepClosure(entryPath);
+            if (routeKeyRequest && depPublicationRunning) {
+              const row = dplRouteModulesAdmitted().get(fileName);
+              if (!row || row.linked) await depPublicationPaused();
+            }
+          } else {
+            await depPublicationIdle();
+            for (const producer of staleRouteProducers) {
+              native.optimizeDependency(producer, depsHash, depsSourcemapEnabled, depsBundleEsmEnabled, ionifyDir);
+            }
+            result2 = native.optimizeDependency(
+              entryPath,
+              depsHash,
+              depsSourcemapEnabled,
+              depsBundleEsmEnabled,
+              ionifyDir
+            );
           }
-          const result2 = native.optimizeDependency(
-            entryPath,
-            depsHash,
-            depsSourcemapEnabled,
-            depsBundleEsmEnabled,
-            ionifyDir
-          );
           broadcastPeerDepWarnings(result2?.peerDepWarnings ?? result2?.peer_dep_warnings);
-          if (routeKeyUnrecorded || staleRouteProducers.length > 0) {
+          if (rekeyed) {
             const importers = dplImportersOfRetiredRoutes(depsRoot).filter((importer) => importer !== entryPath);
             for (const importer of importers) {
               native.optimizeDependency(importer, depsHash, depsSourcemapEnabled, depsBundleEsmEnabled, ionifyDir);
@@ -7312,11 +8552,11 @@ ${refreshCode}
           }
           const outPath = result2?.out_path ?? result2?.outPath ?? depsFilePath;
           const mapPath = result2?.map_path ?? result2?.mapPath ?? null;
-          const resolvedOutPath = path7.isAbsolute(outPath) ? outPath : path7.join(depsRoot, outPath);
-          if (!fs8.existsSync(resolvedOutPath)) {
+          const resolvedOutPath = path5.isAbsolute(outPath) ? outPath : path5.join(depsRoot, outPath);
+          if (!fs7.existsSync(resolvedOutPath)) {
             throw new Error("Optimizer did not produce output");
           }
-          const stat = fs8.statSync(resolvedOutPath);
+          const stat = fs7.statSync(resolvedOutPath);
           const optimizedSize = stat.size;
           const etag = weakEtagFromStat(`deps-${depsHash}`, stat);
           observeRouteHintDepRequest();
@@ -7324,14 +8564,13 @@ ${refreshCode}
             const elapsed = Date.now() - start;
             const rawKb = (rawSize / 1024).toFixed(1);
             const optKb = (optimizedSize / 1024).toFixed(1);
-            const mapSuffix = mapPath ? ` map=${path7.basename(mapPath)}` : "";
+            const mapSuffix = mapPath ? ` map=${path5.basename(mapPath)}` : "";
             logInfo(`[deps] OPTIMIZE ${packageLabel}: MISS \u2192 BUILD (${elapsed}ms, ${rawKb}KB \u2192 ${optKb}KB)${mapSuffix}`);
             refreshDepsManifestIndex();
             noteServedDepRoute(
-              depsManifestIndex.get(path7.basename(resolvedOutPath))?.entryPath ?? entryPath,
-              path7.basename(resolvedOutPath)
+              depsManifestIndex.get(path5.basename(resolvedOutPath))?.entryPath ?? entryPath,
+              path5.basename(resolvedOutPath)
             );
-            reconcileServedDepRoutes();
             observeDepForPackPlanning(fileName);
           }
           const variant = selectPrecompressedVariant(req, resolvedOutPath);
@@ -7342,7 +8581,7 @@ ${refreshCode}
               cacheControl: "no-cache"
             });
           } else {
-            const outBuffer = fs8.readFileSync(resolvedOutPath);
+            const outBuffer = fs7.readFileSync(resolvedOutPath);
             if (routeKeyRequest && answerRoute()) return;
             sendBuffer(req, res, 200, "application/javascript; charset=utf-8", startupInstrumentJavaScriptBuffer(outBuffer), {
               etag,
@@ -7357,12 +8596,12 @@ ${refreshCode}
           const refusal = String(err?.message ?? err).split("\n")[0];
           const guidance = dplRefusalGuidance(refusal);
           if (guidance) logWarn(`[deps] ${guidance}`);
+          const stated = `Dependency optimization failed for ${packageLabel}: ${refusal}${guidance ? `
+${guidance}` : ""}`;
+          hmr.broadcastError({ message: stated }, { retainKey: reqPath, imported: hmrModules.isImported(reqPath) });
           res.statusCode = 500;
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
-          res.end(
-            `Dependency optimization failed for ${packageLabel}: ${refusal}${guidance ? `
-${guidance}` : ""}`
-          );
+          res.end(stated);
           return;
         }
       }
@@ -7370,13 +8609,18 @@ ${guidance}` : ""}`
       let isPublicFile = false;
       if (publicDirAbs && shouldTryPublicDir(reqPath)) {
         const candidate = decodePublicDirPath(publicDirAbs, reqPath);
-        if (candidate && fs8.existsSync(candidate)) {
+        if (candidate && fs7.existsSync(candidate)) {
           fsPath = candidate;
           isPublicFile = true;
         }
       }
       if (!fsPath) {
         fsPath = decodePublicPath(rootDir, reqPath, { allowedRoots, workspaceRoot: workspace.workspaceRoot });
+        const linkedReal = fsPath ? linkedSourceModulePath(fsPath) : null;
+        if (linkedReal) {
+          fsPath = linkedReal;
+          linkedSourceServed = true;
+        }
       }
       if (!fsPath) {
         res.statusCode = 404;
@@ -7385,12 +8629,12 @@ ${guidance}` : ""}`
       }
       let effectiveFsPath = fsPath;
       let effectiveUrlPath = reqPath;
-      if (fs8.existsSync(effectiveFsPath) && fs8.statSync(effectiveFsPath).isDirectory()) {
+      if (fs7.existsSync(effectiveFsPath) && fs7.statSync(effectiveFsPath).isDirectory()) {
         const indexExtensions = [".html", ".js", ".ts", ".tsx", ".jsx"];
         let found = false;
         for (const ext2 of indexExtensions) {
-          const indexFile = path7.join(effectiveFsPath, `index${ext2}`);
-          if (fs8.existsSync(indexFile)) {
+          const indexFile = path5.join(effectiveFsPath, `index${ext2}`);
+          if (fs7.existsSync(indexFile)) {
             effectiveFsPath = indexFile;
             effectiveUrlPath = effectiveUrlPath.endsWith("/") ? `${effectiveUrlPath}index${ext2}` : `${effectiveUrlPath}/index${ext2}`;
             found = true;
@@ -7398,13 +8642,13 @@ ${guidance}` : ""}`
           }
         }
         if (!found) {
-          const packageJson = path7.join(effectiveFsPath, "package.json");
-          if (fs8.existsSync(packageJson)) {
+          const packageJson = path5.join(effectiveFsPath, "package.json");
+          if (fs7.existsSync(packageJson)) {
             try {
-              const pkg = JSON.parse(fs8.readFileSync(packageJson, "utf8"));
+              const pkg = JSON.parse(fs7.readFileSync(packageJson, "utf8"));
               if (pkg.main) {
-                const mainFile = path7.join(effectiveFsPath, pkg.main);
-                if (fs8.existsSync(mainFile)) {
+                const mainFile = path5.join(effectiveFsPath, pkg.main);
+                if (fs7.existsSync(mainFile)) {
                   effectiveFsPath = mainFile;
                   found = true;
                 }
@@ -7415,8 +8659,8 @@ ${guidance}` : ""}`
         }
         if (!found) {
           for (const ext2 of indexExtensions) {
-            const moduleFile = path7.join(effectiveFsPath, `module${ext2}`);
-            if (fs8.existsSync(moduleFile)) {
+            const moduleFile = path5.join(effectiveFsPath, `module${ext2}`);
+            if (fs7.existsSync(moduleFile)) {
               effectiveFsPath = moduleFile;
               found = true;
               break;
@@ -7434,26 +8678,27 @@ ${guidance}` : ""}`
           }
         }
       }
-      if (!fs8.existsSync(effectiveFsPath)) {
+      if (!fs7.existsSync(effectiveFsPath)) {
         if (isHtmlNavigationRequest(req, reqPath, q, spaFallback) && spaFallback.entryFilePath) {
           effectiveFsPath = spaFallback.entryFilePath;
           isPublicFile = false;
         } else {
+          noteMissingModule(effectiveFsPath);
           res.statusCode = 404;
           res.end("Not found");
           return;
         }
       }
-      if (!fs8.existsSync(effectiveFsPath)) {
+      if (!fs7.existsSync(effectiveFsPath)) {
         res.statusCode = 404;
         res.end("Not found");
         return;
       }
-      const ext = path7.extname(effectiveFsPath);
-      if ("raw" in q && !isCssLikeExt(ext.toLowerCase()) && !RAW_EXCLUDED_SCRIPT_EXTS.has(ext.toLowerCase())) {
+      const ext = path5.extname(effectiveFsPath);
+      if ("raw" in q && !isCssLikeExt(ext.toLowerCase()) && !SCRIPT_EXTS.has(ext.toLowerCase())) {
         let text;
         try {
-          text = fs8.readFileSync(effectiveFsPath, "utf8");
+          text = fs7.readFileSync(effectiveFsPath, "utf8");
           watcher.watchFile(effectiveFsPath);
         } catch {
           res.statusCode = 404;
@@ -7468,7 +8713,7 @@ ${guidance}` : ""}`
       if (ext.toLowerCase() === ".json" && "import" in q && !("url" in q)) {
         let text;
         try {
-          text = fs8.readFileSync(effectiveFsPath, "utf8");
+          text = fs7.readFileSync(effectiveFsPath, "utf8");
           watcher.watchFile(effectiveFsPath);
         } catch {
           res.statusCode = 404;
@@ -7500,7 +8745,7 @@ ${guidance}` : ""}`
       const compiledClass = isPublicFile ? null : compiledSourceClass(effectiveFsPath);
       if (compiledClass && "url" in q) {
         res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
-        res.end(assetAsModule(normalizeUrlFromFs(rootDir, effectiveFsPath)));
+        res.end(assetAsModule(normalizeUrlFromFs(rootDir, effectiveFsPath), String(q["ionify-hmr"] ?? "")));
         return;
       }
       if (compiledClass && req.headers["sec-fetch-dest"] === "script" && !sourceCompilerProvided(effectiveFsPath)) {
@@ -7510,61 +8755,79 @@ ${guidance}` : ""}`
       }
       const providedGlobals = isPublicFile || "raw" in q || "url" in q || req.headers["sec-fetch-dest"] !== "script" ? null : localRuntimeGlobalsProvidedBy(effectiveFsPath);
       if (providedGlobals) {
-        const refusal = runtimeGlobalProviderImportedMessage({ rootDir, file: effectiveFsPath, globals: providedGlobals });
+        const refusal = runtimeGlobalProviderImportedMessage({
+          rootDir,
+          file: effectiveFsPath,
+          globals: providedGlobals,
+          obstacle: providerSharingObstacle(effectiveFsPath)
+        });
         logError(`[resolve.runtimeGlobals] ${refusal}`);
         let providerExports = [];
         try {
-          providerExports = await declaredExportNames(fs8.readFileSync(effectiveFsPath, "utf8"));
+          providerExports = await declaredExportNames(fs7.readFileSync(effectiveFsPath, "utf8"));
         } catch {
         }
         res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
         res.end(devRefusalModule(`[Ionify] [resolve.runtimeGlobals] ${refusal}`, providerExports));
         return;
       }
-      if (isPublicFile && !isAssetExt(ext)) {
+      const assetModuleRequest = "import" in q && isAssetModuleExt(ext) && !compiledClass;
+      const lowerExt = ext.toLowerCase();
+      const addressRequest = "url" in q && !isCssLikeExt(lowerExt);
+      const assetFile = isAssetExt(lowerExt) || isAssetModuleExt(lowerExt) && lowerExt !== ".html" && !isPublicFile && !sourceCompilerProvided(effectiveFsPath);
+      if (isPublicFile && !isAssetExt(ext) && !assetModuleRequest && !addressRequest) {
         try {
           watcher.watchFile(effectiveFsPath);
         } catch {
         }
         res.writeHead(200, { "Content-Type": guessContentType(effectiveFsPath) });
-        fs8.createReadStream(effectiveFsPath).pipe(res);
+        fs7.createReadStream(effectiveFsPath).pipe(res);
         return;
       }
-      if (isAssetExt(ext)) {
+      if (assetFile || assetModuleRequest || addressRequest) {
         try {
-          const data = fs8.readFileSync(effectiveFsPath);
-          const assetHash = crypto2.createHash("sha256").update(data).digest("hex");
-          const kind = "asset";
-          const changed2 = graph.recordFile(effectiveFsPath, assetHash, [], [], kind);
-          watcher.watchFile(effectiveFsPath);
-          if (changed2) {
-            logInfo(`[Graph] Asset updated: ${effectiveFsPath}`);
+          if (assetFile || assetModuleRequest) {
+            const data = fs7.readFileSync(effectiveFsPath);
+            const assetHash = crypto2.createHash("sha256").update(data).digest("hex");
+            const kind = "asset";
+            const changed2 = graph.recordFile(effectiveFsPath, assetHash, [], [], kind);
+            if (changed2) {
+              logInfo(`[Graph] Asset updated: ${effectiveFsPath}`);
+            }
           }
+          watcher.watchFile(effectiveFsPath);
         } catch {
         }
-        if ("import" in q) {
+        if ("import" in q || addressRequest) {
           const urlPath = isPublicFile ? effectiveUrlPath : normalizeUrlFromFs(rootDir, effectiveFsPath);
-          const js = assetAsModule(urlPath);
+          const js = assetAsModule(urlPath, String(q["ionify-hmr"] ?? ""));
           res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
           res.end(js);
           return;
         } else {
-          res.writeHead(200, { "Content-Type": contentTypeForAsset(ext) });
-          fs8.createReadStream(effectiveFsPath).pipe(res);
+          res.writeHead(200, { "Content-Type": contentTypeForAsset(lowerExt) });
+          fs7.createReadStream(effectiveFsPath).pipe(res);
           return;
         }
       }
       if (isCssLikeExt(ext)) {
         try {
-          const cssSource = fs8.readFileSync(effectiveFsPath, "utf8");
+          const cssSource = fs7.readFileSync(effectiveFsPath, "utf8");
           const isModule = "module" in q || isCssModuleLikePath(effectiveFsPath);
           const mode2 = "raw" in q ? "css:raw-string" : "url" in q ? "css:url" : isModule ? "css:module" : "inline" in q ? "css:inline" : "css:raw";
           const contentHash = getCacheKey(cssSource);
           const baseCssDir = getCasArtifactPath(casRoot, configHash, contentHash);
-          const baseCssFile = path7.join(baseCssDir, "transformed.css");
-          const baseCssMetaFile = path7.join(baseCssDir, "meta.json");
+          const baseCssFile = path5.join(baseCssDir, "transformed.css");
+          const baseCssMetaFile = path5.join(baseCssDir, "meta.json");
           watcher.watchFile(effectiveFsPath);
           const kind = "css";
+          const compileOptions = devCssCompileOptions(cssSource, effectiveFsPath, isModule);
+          const early = stylesheetsCompiledAhead.get(effectiveFsPath);
+          stylesheetsCompiledAhead.delete(effectiveFsPath);
+          stylesheetsAheadSeen.add(effectiveFsPath);
+          const compileAhead = early?.running && early.code === cssSource && early.modules === isModule ? early : earlyCssConfigEffectPending && !fs7.existsSync(baseCssMetaFile) ? startDevCssCompile(compileOptions) : null;
+          await earlyCssConfigEffect?.settled;
+          await devCssChainProven;
           registerDevCssGraphSources();
           const baseCssMeta = readJsonFile3(baseCssMetaFile);
           const baseCssMetaCurrent = devCssMetaIsCurrent(
@@ -7576,26 +8839,34 @@ ${guidance}` : ""}`
             userConfig?.css?.modules
           );
           const prevDeps = graph.getNode(effectiveFsPath)?.deps ?? [];
-          graph.recordStructuralFiles(prevDeps);
+          graph.recordStructuralDepsOf(effectiveFsPath);
           scheduleDependencyWatches(prevDeps);
           const depsStampHash = computeDepsStampHash(prevDeps);
-          let artifactHash = getCacheKey(
-            `css:v3:${effectiveFsPath}:${contentHash}:${mode2}:${depsStampHash}:${metaTailwindStampForRecipe(baseCssMeta)}`
-          );
+          let artifactHash = devCssResponseHash({
+            filePath: effectiveFsPath,
+            contentHash,
+            mode: mode2,
+            depsStampHash,
+            tailwindStamp: metaTailwindStampForRecipe(baseCssMeta),
+            configEffect: cssConfigEffectIdentity(
+              devCssConfigEffect(rootDir),
+              cssMetaTailwindCompiled(baseCssMeta?.tailwindGraphContent)
+            )
+          });
           let casDir = getCasArtifactPath(casRoot, configHash, artifactHash);
           const jsMode = mode2 !== "css:raw";
-          let casFile = path7.join(casDir, jsMode ? "transformed.js" : "transformed.css");
+          let casFile = path5.join(casDir, jsMode ? "transformed.js" : "transformed.css");
           let finalBuffer = null;
-          if (fs8.existsSync(casFile)) {
+          if (fs7.existsSync(casFile)) {
             try {
-              finalBuffer = fs8.readFileSync(casFile);
+              finalBuffer = fs7.readFileSync(casFile);
               const ok = jsMode ? looksLikeIonifyCssJsModule(finalBuffer) : !looksLikeIonifyCssJsModule(finalBuffer);
               const uncompiled = ok && storedCssHoldsCompilerDirective(
                 finalBuffer.toString("latin1"),
                 effectiveFsPath,
                 jsMode ? () => {
                   try {
-                    return fs8.readFileSync(baseCssFile, "utf8");
+                    return fs7.readFileSync(baseCssFile, "utf8");
                   } catch {
                     return null;
                   }
@@ -7619,34 +8890,23 @@ ${guidance}` : ""}`
               finalBuffer = null;
             }
           }
-          if (finalBuffer && !fs8.existsSync(baseCssFile)) {
+          if (finalBuffer && !fs7.existsSync(baseCssFile)) {
             try {
               registerDevCssGraphSources();
-              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
-                code: cssSource,
-                filePath: effectiveFsPath,
-                rootDir,
-                modules: isModule,
-                preprocessorOptions: userConfig?.css?.preprocessorOptions,
-                // R1 (Completeness law): dev's live graph is request-shaped and
-                // cannot be proven complete for the first document, so Tailwind
-                // content must fail closed to the config globs — never narrow.
-                tailwindContentAuthority: { mode: "config-globs" },
-                cssDemandPass: "deferred"
-              });
+              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent, configEffect, snapshotProven, storedUnder, dirProofs } = await compileDevCss(compileOptions, compileAhead);
               const depsAbs = deps.map((d) => d.filePath).filter(Boolean);
               const urlDepsAbs = urlDeps.map((d) => d.filePath).filter(Boolean);
               const allDepsAbs = [...depsAbs, ...urlDepsAbs];
-              graph.recordStructuralFiles(allDepsAbs);
-              const changed2 = graph.recordFile(effectiveFsPath, contentHash, allDepsAbs, [], kind);
+              const changed2 = graph.recordFileAndDependencies(effectiveFsPath, contentHash, allDepsAbs, kind);
               if (changed2) {
                 logInfo(`[Graph] CSS updated: ${effectiveFsPath}`);
               }
               scheduleDependencyWatches(allDepsAbs);
-              fs8.mkdirSync(baseCssDir, { recursive: true });
+              if (!snapshotProven) throw new Error("css inputs changed during compile");
+              fs7.mkdirSync(baseCssDir, { recursive: true });
               const tmp = `${baseCssFile}.tmp-${process.pid}-${Date.now()}`;
-              fs8.writeFileSync(tmp, compiledCss, "utf8");
-              fs8.renameSync(tmp, baseCssFile);
+              fs7.writeFileSync(tmp, compiledCss, "utf8");
+              fs7.renameSync(tmp, baseCssFile);
               writeJsonFile3(baseCssMetaFile, buildDevCssMeta({
                 rootDir,
                 contentHash,
@@ -7655,47 +8915,43 @@ ${guidance}` : ""}`
                 urlDepsAbs,
                 modules: isModule,
                 tailwindGraphContent,
-                postcssConfigFile
+                postcssConfigFile,
+                configEffect,
+                dirProofs
               }));
               if (isModule && tokens) {
-                const tokPath = path7.join(baseCssDir, "tokens.json");
-                if (!fs8.existsSync(tokPath)) writeJsonFile3(tokPath, tokens);
+                const tokPath = path5.join(baseCssDir, "tokens.json");
+                if (!fs7.existsSync(tokPath)) writeJsonFile3(tokPath, tokens);
               }
+              storedUnder(baseCssDir, casRoot);
             } catch {
             }
           }
           if (!finalBuffer) {
             let body;
+            let unprovenCompile = false;
+            let responseStoredUnder = null;
             if (mode2 === "css:url") {
               const rawUrl = `${effectiveUrlPath}?v=${contentHash}-${depsStampHash.slice(0, 8)}`;
               body = renderCssUrlModule(rawUrl);
-              if (!fs8.existsSync(baseCssFile) || !baseCssMetaCurrent) {
+              if (!fs7.existsSync(baseCssFile) || !baseCssMetaCurrent) {
                 try {
                   registerDevCssGraphSources();
-                  const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
-                    code: cssSource,
-                    filePath: effectiveFsPath,
-                    rootDir,
-                    modules: isModule,
-                    preprocessorOptions: userConfig?.css?.preprocessorOptions,
-                    // R1 (Completeness law): dev fails closed to config globs.
-                    tailwindContentAuthority: { mode: "config-globs" },
-                    cssDemandPass: "deferred"
-                  });
+                  const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent, configEffect, snapshotProven, storedUnder, dirProofs } = await compileDevCss(compileOptions, compileAhead);
                   const depsAbs = deps.map((d) => d.filePath).filter(Boolean);
                   const urlDepsAbs = urlDeps.map((d) => d.filePath).filter(Boolean);
                   const allDepsAbs = [...depsAbs, ...urlDepsAbs];
                   body = renderCssUrlModule(`${effectiveUrlPath}?v=${contentHash}-${computeDepsStampHash(allDepsAbs).slice(0, 8)}`);
-                  graph.recordStructuralFiles(allDepsAbs);
-                  const changed2 = graph.recordFile(effectiveFsPath, contentHash, allDepsAbs, [], kind);
+                  const changed2 = graph.recordFileAndDependencies(effectiveFsPath, contentHash, allDepsAbs, kind);
                   if (changed2) {
                     logInfo(`[Graph] CSS updated: ${effectiveFsPath}`);
                   }
                   scheduleDependencyWatches(allDepsAbs);
-                  fs8.mkdirSync(baseCssDir, { recursive: true });
+                  if (!snapshotProven) throw new Error("css inputs changed during compile");
+                  fs7.mkdirSync(baseCssDir, { recursive: true });
                   const tmp = `${baseCssFile}.tmp-${process.pid}-${Date.now()}`;
-                  fs8.writeFileSync(tmp, compiledCss, "utf8");
-                  fs8.renameSync(tmp, baseCssFile);
+                  fs7.writeFileSync(tmp, compiledCss, "utf8");
+                  fs7.renameSync(tmp, baseCssFile);
                   writeJsonFile3(baseCssMetaFile, buildDevCssMeta({
                     rootDir,
                     contentHash,
@@ -7704,29 +8960,23 @@ ${guidance}` : ""}`
                     urlDepsAbs,
                     modules: isModule,
                     tailwindGraphContent,
-                    postcssConfigFile
+                    postcssConfigFile,
+                    configEffect,
+                    dirProofs
                   }));
                   if (isModule && tokens) {
-                    const tokPath = path7.join(baseCssDir, "tokens.json");
-                    if (!fs8.existsSync(tokPath)) writeJsonFile3(tokPath, tokens);
+                    const tokPath = path5.join(baseCssDir, "tokens.json");
+                    writeJsonFile3(tokPath, tokens);
                   }
+                  storedUnder(baseCssDir, casRoot);
                 } catch {
                 }
               }
             } else {
               registerDevCssGraphSources();
-              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent } = await compileCss({
-                code: cssSource,
-                filePath: effectiveFsPath,
-                rootDir,
-                modules: isModule,
-                preprocessorOptions: userConfig?.css?.preprocessorOptions,
-                // R1 (Completeness law): dev's live graph is request-shaped and
-                // cannot be proven complete for the first document, so Tailwind
-                // content must fail closed to the config globs — never narrow.
-                tailwindContentAuthority: { mode: "config-globs" },
-                cssDemandPass: "deferred"
-              });
+              const { css: compiledCss, tokens, deps, urlDeps, pipelineHash, postcssConfigFile, tailwindGraphContent, configEffect, chainCurrent, snapshotProven, storedUnder, dirProofs } = await compileDevCss(compileOptions, compileAhead);
+              unprovenCompile = !snapshotProven;
+              responseStoredUnder = storedUnder;
               const servedCss = rewriteCssUrls(
                 rewriteCssImportSpecifiers(
                   compiledCss,
@@ -7740,32 +8990,37 @@ ${guidance}` : ""}`
                 // dev-served public path so `@/`-alias + bare-package url()s resolve (relative ones
                 // already would). Mirrors the build emit-time rebasing via the shared resolver, so
                 // the phase-neutral CAS `transformed.css` stays untouched.
-                (abs) => isForbiddenFsPath(abs) || !fs8.existsSync(abs) ? null : normalizeUrlFromFs(rootDir, abs)
+                (abs) => isForbiddenFsPath(abs) || !fs7.existsSync(abs) ? null : normalizeUrlFromFs(rootDir, abs)
               );
               const depsAbs = deps.map((d) => d.filePath).filter(Boolean);
               const urlDepsAbs = urlDeps.map((d) => d.filePath).filter(Boolean);
               const allDepsAbs = [...depsAbs, ...urlDepsAbs];
               const nextDepsStampHash = computeDepsStampHash(allDepsAbs);
-              artifactHash = getCacheKey(
-                `css:v3:${effectiveFsPath}:${contentHash}:${mode2}:${nextDepsStampHash}:${compileTailwindStampForRecipe(tailwindGraphContent)}`
-              );
+              artifactHash = devCssResponseHash({
+                filePath: effectiveFsPath,
+                contentHash,
+                mode: mode2,
+                depsStampHash: nextDepsStampHash,
+                tailwindStamp: compileTailwindStampForRecipe(tailwindGraphContent),
+                configEffect: cssConfigEffectIdentity(configEffect, cssMetaTailwindCompiled(tailwindGraphContent))
+              });
               casDir = getCasArtifactPath(casRoot, configHash, artifactHash);
-              casFile = path7.join(casDir, jsMode ? "transformed.js" : "transformed.css");
-              graph.recordStructuralFiles(allDepsAbs);
-              const changed2 = graph.recordFile(effectiveFsPath, contentHash, allDepsAbs, [], kind);
+              casFile = path5.join(casDir, jsMode ? "transformed.js" : "transformed.css");
+              const changed2 = graph.recordFileAndDependencies(effectiveFsPath, contentHash, allDepsAbs, kind);
               if (changed2) {
                 logInfo(`[Graph] CSS updated: ${effectiveFsPath}`);
               }
               scheduleDependencyWatches(allDepsAbs);
               try {
-                const alreadyExists = fs8.existsSync(baseCssFile) && baseCssMetaCurrent;
+                if (!snapshotProven) throw new Error("css inputs changed during compile");
+                const alreadyExists = fs7.existsSync(baseCssFile) && baseCssMetaCurrent;
                 if (!alreadyExists) {
-                  fs8.mkdirSync(baseCssDir, { recursive: true });
+                  fs7.mkdirSync(baseCssDir, { recursive: true });
                   const tmp = `${baseCssFile}.tmp-${process.pid}-${Date.now()}`;
-                  fs8.writeFileSync(tmp, compiledCss, "utf8");
-                  fs8.renameSync(tmp, baseCssFile);
+                  fs7.writeFileSync(tmp, compiledCss, "utf8");
+                  fs7.renameSync(tmp, baseCssFile);
                 }
-                writeJsonFile3(baseCssMetaFile, buildDevCssMeta({
+                if (chainCurrent || !alreadyExists) writeJsonFile3(baseCssMetaFile, buildDevCssMeta({
                   rootDir,
                   contentHash,
                   pipelineHash,
@@ -7773,12 +9028,15 @@ ${guidance}` : ""}`
                   urlDepsAbs,
                   modules: isModule,
                   tailwindGraphContent,
-                  postcssConfigFile
+                  postcssConfigFile,
+                  configEffect,
+                  dirProofs
                 }));
                 if (isModule && tokens) {
-                  const tokPath = path7.join(baseCssDir, "tokens.json");
-                  if (!fs8.existsSync(tokPath)) writeJsonFile3(tokPath, tokens);
+                  const tokPath = path5.join(baseCssDir, "tokens.json");
+                  if (!alreadyExists || !fs7.existsSync(tokPath)) writeJsonFile3(tokPath, tokens);
                 }
+                if (!alreadyExists || chainCurrent) storedUnder(baseCssDir, casRoot);
               } catch {
               }
               if (mode2 === "css:raw") {
@@ -7796,8 +9054,10 @@ ${guidance}` : ""}`
             finalBuffer = Buffer.from(body, "utf8");
             res.setHeader("X-Ionify-Cache", "MISS");
             try {
-              fs8.mkdirSync(casDir, { recursive: true });
-              fs8.writeFileSync(casFile, finalBuffer);
+              if (unprovenCompile) throw new Error("css inputs changed during compile");
+              fs7.mkdirSync(casDir, { recursive: true });
+              fs7.writeFileSync(casFile, finalBuffer);
+              responseStoredUnder?.(casDir, casRoot);
             } catch {
             }
           }
@@ -7813,25 +9073,44 @@ ${guidance}` : ""}`
               cacheControl: "no-cache"
             });
           }
+          hmr.settleError(effectiveUrlPath);
           logInfo(`Served: ${effectiveUrlPath} ${mode2}`);
           return;
         } catch (err) {
           logError("Failed to process CSS", err);
           hmr.broadcastError({
             message: err instanceof Error ? `Failed to process CSS: ${err.stack || err.message}` : `Failed to process CSS: ${String(err)}`
-          });
+          }, { retainKey: effectiveUrlPath, imported: hmrModules.isImported(effectiveUrlPath) });
+          const failedInputs = failedCssInputs(err, effectiveFsPath);
+          if (failedInputs.length > 0) {
+            try {
+              const known = graph.getNode(effectiveFsPath)?.deps ?? [];
+              graph.recordFileAndDependencies(
+                effectiveFsPath,
+                getCacheKey(fs7.readFileSync(effectiveFsPath, "utf8")),
+                Array.from(/* @__PURE__ */ new Set([...known, ...failedInputs])),
+                "css"
+              );
+              scheduleDependencyWatches(failedInputs, true);
+            } catch {
+            }
+          }
           res.statusCode = 500;
           const refusalCode = err?.code;
-          if ((refusalCode === CSS_COMPILER_REQUIRED || refusalCode === POSTCSS_CONFIG_UNLOADABLE) && err instanceof Error) {
+          const named = refusalCode === CSS_COMPILER_REQUIRED || refusalCode === POSTCSS_CONFIG_UNLOADABLE || refusalCode === import_css_modules_loader.CSS_MODULE_IMPORT_FAILED;
+          if (named && err instanceof Error) {
             res.setHeader("Content-Type", "text/plain; charset=utf-8");
             res.end(err.message);
             return;
           }
-          res.end("Failed to process CSS");
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.end(err instanceof Error ? `Failed to process CSS
+${err.message}` : "Failed to process CSS");
           return;
         }
       }
-      const code = fs8.readFileSync(effectiveFsPath, "utf8");
+      const sourceReadAt = hmrModules.versionOf(normalizeUrlFromFs(rootDir, effectiveFsPath));
+      const code = fs7.readFileSync(effectiveFsPath, "utf8");
       let hash;
       let specs;
       if (native?.parseModuleIr) {
@@ -7847,7 +9126,7 @@ ${guidance}` : ""}`
         hash = getCacheKey(code);
         specs = extractImports(code, effectiveFsPath);
       }
-      const { localDeps, externalDeps } = classifyImportSpecifiersForGraph(
+      const { localDeps, externalDeps } = classifyImportSpecifiersForGraph2(
         specs,
         effectiveFsPath,
         configuredExternalSpecifiers
@@ -7864,7 +9143,7 @@ ${guidance}` : ""}`
       scheduleDependencyWatches(localDeps);
       let result;
       try {
-        result = await transformer.run({
+        result = await runTransform({
           path: effectiveFsPath,
           code,
           ext,
@@ -7873,9 +9152,13 @@ ${guidance}` : ""}`
         });
       } catch (err) {
         const message = err instanceof Error ? err.stack || err.message : String(err);
-        hmr.broadcastError({ message: `Failed to transform ${effectiveUrlPath}: ${message}` });
+        hmr.broadcastError(
+          { message: isUnresolvedImport(err) ? err.message : `Failed to transform ${effectiveUrlPath}: ${message}` },
+          { retainKey: effectiveUrlPath, imported: hmrModules.isImported(effectiveUrlPath) }
+        );
         throw err;
       }
+      hmr.settleError(effectiveUrlPath);
       scheduleBaseCasTransform({
         filePath: effectiveFsPath,
         ext,
@@ -7893,11 +9176,19 @@ ${guidance}` : ""}`
         runtimeGraph.deps,
         runtimeGraph.dynamicDeps
       );
+      if (depDiscoveryAhead && depCrawlExts.has(ext.toLowerCase())) {
+        const announced = announceDepEntries(result.dependencyEntries);
+        if (announced > 0 || depClosureTail !== null || depCrawlActive) {
+          depCrawlSeen.add(`${effectiveFsPath}
+${hash}`);
+          crawlStaticImports(runtimeGraph.staticLocalDeps);
+        }
+      }
       const transformedCode = result.code;
       res.setHeader("X-Ionify-Cache", changed ? "MISS" : "HIT");
       const withDefine = devResponseTakesDefine(effectiveFsPath) ? applyDefineReplacements(transformedCode, defineConfig, effectiveFsPath) : transformedCode;
       const envApplied = applyEnvPlaceholders(withDefine, ext);
-      if (path7.extname(effectiveFsPath) === ".html") {
+      if (path5.extname(effectiveFsPath) === ".html") {
         activateFeaturePacksOnNextDocument();
         const documentRouteKey = normalizeDocumentRouteKey(reqPath);
         routeHints.beginDocument({
@@ -7924,8 +9215,14 @@ ${guidance}` : ""}`
           maxSourceEntries: 16,
           minRequestCount: 1
         });
+        const preloadStanding = hmrModules.preloadStanding();
         for (const hint of preloadHints) {
           if (!isRouteHintPreloadValid(hint.url, hint.kind)) continue;
+          if (hint.kind === "source") {
+            const standing = preloadStanding(hint.url);
+            if (standing === "out") routeHints.forget(hint.url);
+            if (standing === "out" || standing === "unread") continue;
+          }
           for (const preloadUrlCandidate of expandRouteHintPreloadUrls(hint.url, hint.kind)) {
             routeAwarePreloads.add(preloadUrlCandidate);
           }
@@ -7941,8 +9238,8 @@ ${guidance}` : ""}`
           const preloadDepsUrl = (hintUrl) => {
             const fileName = depsFileNameFromRuntimeUrl(hintUrl);
             if (!fileName) return;
-            if (!fs8.existsSync(path7.join(depsRoot, fileName))) return;
-            preloadUrl(depsRuntimeUrl2(fileName));
+            if (!fs7.existsSync(path5.join(depsRoot, fileName))) return;
+            preloadUrl(depsRuntimeUrl(fileName));
           };
           const packPreloads = new Set(collectBootstrapRoutedPackPreloadUrls());
           const packFilesForVendorDeps = /* @__PURE__ */ new Set();
@@ -7950,7 +9247,7 @@ ${guidance}` : ""}`
             for (const dep of vendorDeps) {
               const packFileName = vendorPackV2.fileNameToPackFile.get(dep.fileName) ?? null;
               if (!packFileName) continue;
-              if (!fs8.existsSync(path7.join(depsRoot, packFileName))) continue;
+              if (!fs7.existsSync(path5.join(depsRoot, packFileName))) continue;
               packFilesForVendorDeps.add(packFileName);
               const chunkFiles = vendorPackV2.packFileToChunkFiles.get(packFileName) ?? (() => {
                 const shared = vendorPackV2.packFileToSharedFile.get(packFileName) ?? null;
@@ -7959,15 +9256,15 @@ ${guidance}` : ""}`
               if (chunkFiles.length === 0) continue;
               for (const chunkFile of chunkFiles) {
                 if (typeof chunkFile !== "string" || !chunkFile.endsWith(".js")) continue;
-                if (!fs8.existsSync(path7.join(depsRoot, chunkFile))) continue;
-                packPreloads.add(depsRuntimeUrl2(chunkFile));
+                if (!fs7.existsSync(path5.join(depsRoot, chunkFile))) continue;
+                packPreloads.add(depsRuntimeUrl(chunkFile));
               }
             }
           }
           if (packFilesForVendorDeps.size > 0) {
             for (const depsUrl of Array.from(packPreloads).sort()) preloadDepsUrl(depsUrl);
             for (const packFileName of Array.from(packFilesForVendorDeps).sort()) {
-              preloadDepsUrl(depsRuntimeUrl2(packFileName));
+              preloadDepsUrl(depsRuntimeUrl(packFileName));
             }
           } else if (packPreloads.size > 0) {
             const sharedPreload = vendorPackSharedUrl || vendorCoreSharedUrl;
@@ -7981,9 +9278,10 @@ ${guidance}` : ""}`
             if (vendorPackUrl) preloadUrl(vendorPackUrl);
           }
         }
-        const importMapTag = dplImportMapTag();
-        const withImportMap = !importMapTag ? htmlOut : /<head[^>]*>/i.test(htmlOut) ? htmlOut.replace(/<head[^>]*>/i, (head) => `${head}${importMapTag}`) : `${importMapTag}${htmlOut}`;
-        const injected = injectHMRClient(withImportMap);
+        await depPublicationPaused();
+        const importMapTag2 = dplImportMapTag();
+        const withImportMap = importMapTag2 ? insertFirstInHead(htmlOut, importMapTag2) : htmlOut;
+        const injected = injectHMRClient(withImportMap, hmr.documentToken(), hmr.updatePosition());
         const htmlBuffer = Buffer.from(injected, "utf8");
         const etag = weakEtagFromContent(`html-${configHash}`, htmlBuffer);
         sendBuffer(req, res, 200, "text/html; charset=utf-8", htmlBuffer, {
@@ -7992,14 +9290,27 @@ ${guidance}` : ""}`
         });
       } else {
         routeHints.noteRequest({
-          url: requestUrlWithQuery,
+          url: withoutHmrVersion(requestUrlWithQuery),
           kind: "source",
-          refererUrl: routeHintReferer,
+          refererUrl: routeHintReferer && withoutHmrVersion(routeHintReferer),
           clientKey: routeHintClientKey,
           observedAtMs: routeHintObservedAtMs
         });
-        const startupInstrumented = guessContentType(effectiveFsPath).startsWith("application/javascript") ? startupInstrumentJavaScriptCode(envApplied) : envApplied;
+        const startupInstrumented = guessContentType(effectiveFsPath).startsWith("application/javascript") ? startupInstrumentJavaScriptCode(
+          withEvaluationMarks(
+            normalizeUrlFromFs(rootDir, effectiveFsPath),
+            hmrModules.serve(
+              normalizeUrlFromFs(rootDir, effectiveFsPath),
+              effectiveFsPath,
+              code,
+              envApplied,
+              isRootScript(effectiveFsPath, code),
+              sourceReadAt
+            )
+          )
+        ) : envApplied;
         const finalBuffer = Buffer.from(startupInstrumented);
+        settleUnimportedErrors();
         const etag = weakEtagFromContent(`mod-${configHash}`, finalBuffer);
         sendBuffer(req, res, 200, guessContentType(effectiveFsPath), finalBuffer, {
           etag,
@@ -8009,19 +9320,26 @@ ${guidance}` : ""}`
       logInfo(`Served: ${effectiveUrlPath} deps:${nextDeps.length} ${changed ? "(updated)" : "(cached)"}`);
       if (cacheDebug) {
         const m = transformCache.metrics();
-        logInfo(`[Ionify][Dev Cache] hits:${m.hits} misses:${m.misses} size:${m.size}`);
+        logInfo(`[Ionify][Dev Cache] hits:${m.hits} misses:${m.misses} casHits:${m.casHits} casMisses:${m.casMisses} size:${m.size}`);
       }
     } catch (err) {
       logError("Error serving request:", err);
       res.statusCode = 500;
+      if (err instanceof Error && ["IONIFY_APP_CJS", "IONIFY_UNRESOLVED_IMPORT"].includes(String(err.code))) {
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.end(err.message);
+        return;
+      }
       res.end("Internal Server Error");
     } finally {
       activeRequests = Math.max(activeRequests - 1, 0);
       lastRequestEndedAt = Date.now();
+      devCssCompiler?.reportRequests(activeRequests, lastRequestEndedAt);
     }
   };
   const builtinRequire = createRequire(import.meta.url);
   const server = httpsOptions ? builtinRequire("https").createServer(httpsOptions, requestHandler) : builtinRequire("http").createServer(requestHandler);
+  server.keepAliveTimeout = 65e3;
   const dependencyEnvironmentPaths = new Set(
     dependencyEnvironmentWatchPaths(workspace.workspaceRoot, rootDir)
   );
@@ -8029,7 +9347,8 @@ ${guidance}` : ""}`
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
   };
-  const dependencySubsystemBusy = () => activeRequests > 0 || depUsageScanRunning || manualSlimBuildRunning || manualBuildRunning || featureBuildRunning || featureSlimBuildRunning;
+  const dependencySubsystemBusy = () => activeRequests > 0 || depUsageScanRunning || manualSlimBuildRunning || manualBuildRunning || featureBuildRunning || featureSlimBuildRunning || // Ruling 60 §6: a generation is never activated while a closure call runs or waits.
+  depClosureTail !== null;
   const activateDependencyGeneration = async (snapshot, reasons) => {
     if (shuttingDown) return;
     if (dependencySubsystemBusy()) {
@@ -8042,7 +9361,8 @@ ${guidance}` : ""}`
       bundleEsm: depsBundleEsmEnabled,
       sharedChunks: depsSharedChunksMode,
       outputVersion: DEPS_OPTIMIZER_OUTPUT_VERSION,
-      optimizeDeps: userConfig?.optimizeDeps
+      optimizeDeps: userConfig?.optimizeDeps,
+      devLinkedSource: linkedSourceServingEnabled()
     });
     const previousDepsHash = depsHash;
     const previousDepsRoot = depsRoot;
@@ -8051,18 +9371,21 @@ ${guidance}` : ""}`
     papDirty = true;
     cancelProductionArtifactsPublication("dependency-environment");
     if (nextDepsHash !== previousDepsHash) {
-      const nextDepsRoot = path7.join(ionifyDir, "deps", nextDepsHash);
-      fs8.mkdirSync(nextDepsRoot, { recursive: true });
+      const nextDepsRoot = path5.join(ionifyDir, "deps", nextDepsHash);
+      fs7.mkdirSync(nextDepsRoot, { recursive: true });
       let promoted = 0;
       let skipped = 0;
       if (native?.depsPromoteArtifacts) {
         try {
           const result = native.depsPromoteArtifacts(
-            fs8.existsSync(path7.join(previousDepsRoot, "manifest.json")) ? previousDepsRoot : null,
+            fs7.existsSync(path5.join(previousDepsRoot, "manifest.json")) ? previousDepsRoot : null,
             nextDepsRoot,
             nextDepsHash,
             DEPS_OPTIMIZER_OUTPUT_VERSION,
-            resolveDplTopologyIdentity(userConfig?.optimizeDeps)
+            resolveDplTopologyIdentity(userConfig?.optimizeDeps),
+            // R40 §11.2 PG-F1: dev resolves dependencies from the project and, for its own runtime
+            // dependencies (react-refresh), from Ionify's module directory (`createRequire` below).
+            [rootDir, path5.dirname(fileURLToPath(import.meta.url))]
           );
           promoted = result.promoted;
           skipped = result.skipped;
@@ -8114,7 +9437,7 @@ ${guidance}` : ""}`
         allowPackFilePrefix: vendorPackV2AllowedPrefix,
         log: { info: logInfo, warn: logWarn }
       });
-      vendorPackV2.loadFromDisk();
+      vendorPackV2.loadFromDisk({ admitMembers: true });
       loadFeaturePackIndex();
       featurePackRoutingHashCache = null;
       vendorPackV2RoutingHashCache = null;
@@ -8132,7 +9455,7 @@ ${guidance}` : ""}`
         `[deps] Dependency environment converged without store rotation (depsHash=${depsHash}, reasons=${reasons.join(",") || "unknown"})`
       );
     }
-    hmr.broadcastEvent("dependency-generation", {
+    reloadDocuments({
       previous: previousDepsHash,
       current: depsHash
     });
@@ -8151,44 +9474,116 @@ ${guidance}` : ""}`
   for (const dependencyEnvironmentPath of dependencyEnvironmentPaths) {
     watcher.watchFile(dependencyEnvironmentPath, { allowMissing: true });
   }
-  watcher.on("change", (file, status) => {
+  let linkedSourceReloadTimer = null;
+  const linkedSourceChanged = [];
+  const settleLinkedSourceChange = (file) => {
+    linkedSourceChanged.push(file);
+    if (linkedSourceReloadTimer) clearTimeout(linkedSourceReloadTimer);
+    linkedSourceReloadTimer = setTimeout(() => {
+      linkedSourceReloadTimer = null;
+      const changed = linkedSourceChanged.splice(0);
+      if (shuttingDown) return;
+      logInfo(`[deps] ${changed.length} linked source change(s) a served dependency consumed; reloading clients`);
+      reloadDocuments({ previous: depsHash, current: depsHash, linkedSources: changed.length });
+      scheduleLinkedSourceWatch();
+    }, 250);
+    if (linkedSourceReloadTimer.unref) linkedSourceReloadTimer.unref();
+  };
+  const onSourceChange = (file, status) => {
     logInfo(`[Watcher] ${status}: ${file}`);
-    if (dependencyEnvironmentPaths.has(path7.resolve(file))) {
+    noteDevSourceChange(file, status);
+    if (linkedSourcePaths.has(path5.resolve(file)) && !dependencyEnvironmentPaths.has(path5.resolve(file))) {
+      papContractsPublished = false;
+      papArtifactsPublished = false;
+      papDirty = true;
+      cancelProductionPublication(`linked:${status}`);
+      scheduleProductionArtifactPublication(`linked:${status}`, "contracts");
+      settleLinkedSourceChange(file);
+      return;
+    }
+    if (dependencyEnvironmentPaths.has(path5.resolve(file))) {
       dependencyEnvironmentReconciling = true;
       papContractsPublished = false;
       papArtifactsPublished = false;
       papDirty = true;
-      cancelProductionArtifactsPublication(`dependency:${status}`);
-      dependencyEnvironmentSettler.notify(`${status}:${path7.basename(file)}`);
+      cancelProductionPublication(`dependency:${status}`);
+      dependencyEnvironmentSettler.notify(`${status}:${path5.basename(file)}`);
       return;
     }
     papContractsPublished = false;
     papArtifactsPublished = false;
     papDirty = true;
-    cancelProductionArtifactsPublication(`watch:${status}`);
+    cancelProductionPublication(`watch:${status}`);
     scheduleProductionArtifactPublication(`watch:${status}`, "contracts");
-    const ext = path7.extname(file).toLowerCase();
+    const ext = path5.extname(file).toLowerCase();
     const isReactFastRefreshBoundary = isReactRefreshBoundaryChange(ext, status);
     const isCssBoundary = status !== "deleted" && isCssLikeExt(ext);
     const collected = graph.collectAffected([file]);
-    const affected = isReactFastRefreshBoundary || isCssBoundary ? [
+    const fileUrl = normalizeUrlFromFs(rootDir, file);
+    hmr.settleError(fileUrl);
+    hmrModules.noteChanged(fileUrl);
+    if (status === "deleted") forgetAwaiting(path5.resolve(file));
+    const awaited = status === "deleted" ? void 0 : awaitedImports.get(path5.resolve(file));
+    const awaiting = awaited && new Set([...awaited].filter((importer) => fs7.existsSync(importer)));
+    if (awaited) {
+      awaitedImports.delete(path5.resolve(file));
+      for (const importer of awaited) if (!awaiting.has(importer)) forgetAwaiting(importer);
+      forgetResolutionMisses();
+      if (!awaiting.size && !hmrModules.has(fileUrl)) {
+        watcher.unwatchFile(file);
+        return;
+      }
+    }
+    if (awaiting?.size) {
+      for (const importer of awaiting) staleResolutions.add(importer);
+      if (!hmrModules.has(fileUrl)) {
+        logInfo(`[HMR] ${path5.basename(file)} created: ${awaiting.size} module(s) waited for it`);
+        for (const importer of awaiting) onSourceChange(importer, "changed");
+        return;
+      }
+    }
+    const isServedModule = status !== "deleted" && !isCssLikeExt(ext) && hmrModules.has(fileUrl);
+    const isUnreferencedDelete = status === "deleted" && !isCssLikeExt(ext) && ext !== ".html" && !hmrModules.reachable(fileUrl) && // Its direct importers: a Tailwind stylesheet reads every source file, and through it the entry "depends" on all.
+    !graph.getDependents(file).some((absPath) => absPath !== file && !isCssLikePath(absPath));
+    if (status === "deleted" && !isUnreferencedDelete && !isCssLikeExt(ext) && ext !== ".html") {
+      const importers = /* @__PURE__ */ new Set([
+        ...hmrModules.importersOf(fileUrl),
+        ...graph.getDependents(file).filter((absPath) => !isCssLikePath(absPath))
+      ]);
+      importers.delete(file);
+      if (importers.size) {
+        logInfo(`[HMR] ${path5.basename(file)} deleted: still imported by ${importers.size} module(s)`);
+        forgetResolutionsTo(path5.resolve(file));
+        for (const importer of importers) staleResolutions.add(importer);
+        hmrModules.remove(fileUrl);
+        settleUnimportedErrors();
+        graph.removeFile(file);
+        watcher.unwatchFile(file);
+        awaitImports([path5.resolve(file)], importers);
+        for (const importer of importers) onSourceChange(importer, "changed");
+        return;
+      }
+    }
+    if (isUnreferencedDelete) logInfo(`[HMR] ${path5.basename(file)} deleted: no module imports it`);
+    const affected = isUnreferencedDelete ? collected.filter((absPath) => absPath !== file && isCssLikePath(absPath)) : isServedModule || isReactFastRefreshBoundary || isCssBoundary ? [
       file,
       ...collected.filter(
         (absPath) => absPath !== file && isCssLikePath(absPath)
       )
     ] : collected;
-    if (!affected.includes(file)) {
+    if (!isUnreferencedDelete && !affected.includes(file)) {
       affected.unshift(file);
     }
-    const modules = [];
+    let modules = [];
+    let changedSource = null;
     for (const absPath of affected) {
       const reason = absPath === file ? status === "deleted" ? "deleted" : "changed" : "dependent";
       let hash = null;
       if (reason !== "deleted") {
         if (absPath === file) {
           try {
-            const code = fs8.readFileSync(absPath, "utf8");
-            hash = getCacheKey(code);
+            changedSource = fs7.readFileSync(absPath, "utf8");
+            hash = getCacheKey(changedSource);
           } catch {
             hash = graph.getNode(absPath)?.hash ?? null;
           }
@@ -8198,21 +9593,76 @@ ${guidance}` : ""}`
       }
       modules.push({
         absPath,
-        url: isCssLikePath(absPath) ? `${normalizeUrlFromFs(rootDir, absPath)}?inline` : isAssetExt(path7.extname(absPath).toLowerCase()) || path7.extname(absPath).toLowerCase() === ".json" ? `${normalizeUrlFromFs(rootDir, absPath)}?import` : normalizeUrlFromFs(rootDir, absPath),
+        url: isCssLikePath(absPath) ? `${normalizeUrlFromFs(rootDir, absPath)}?inline` : isAssetExt(path5.extname(absPath).toLowerCase()) || path5.extname(absPath).toLowerCase() === ".json" || isAssetModuleExt(path5.extname(absPath)) && graph.getNode(absPath)?.kind === "asset" ? `${normalizeUrlFromFs(rootDir, absPath)}?import` : normalizeUrlFromFs(rootDir, absPath),
         hash,
         reason
       });
     }
-    const summary = hmr.queueUpdate(modules);
+    const valueHolders = [];
+    for (const mod of modules) {
+      const styleUrl = normalizeUrlFromFs(rootDir, mod.absPath);
+      const styleQuery = hmrModules.styleQuery(styleUrl);
+      if (mod.reason === "deleted" || !isCssLikePath(mod.absPath)) continue;
+      mod.order = hmrModules.stamp();
+      if (!hmrModules.has(styleUrl)) continue;
+      if (styleQuery || isCssModuleLikePath(mod.absPath)) {
+        mod.url = `${styleUrl}${styleQuery ?? "?inline"}`;
+        mod.previousUrl = hmrModules.current(mod.url);
+        mod.version = hmrModules.advance(styleUrl);
+      }
+      const holders = hmrModules.valueImporters(styleUrl);
+      if (!holders.size) continue;
+      if (mod.version === void 0) hmrModules.advance(styleUrl);
+      valueHolders.push(...acceptingModules(styleUrl, mod.absPath, "importers", false, void 0, holders));
+    }
+    if (isServedModule) {
+      const [changed, ...stylesheets] = modules;
+      const remount = changedSource !== null && hmrModules.changeHooks(fileUrl, changedSource);
+      const accepting = acceptingModules(fileUrl, file, "self", remount).map(
+        (mod) => mod.reason === "changed" ? { ...mod, hash: changed.hash } : mod
+      );
+      modules = accepting[0].action === "reload" ? accepting : [...accepting, ...stylesheets];
+    }
+    if (valueHolders.length && modules[0]?.action !== "reload") {
+      const reload = valueHolders.find((mod) => mod.action === "reload");
+      if (reload) modules = [reload];
+      else {
+        const taken = new Set(valueHolders.map((mod) => mod.url));
+        modules = [...modules.filter((mod) => !(mod.action === "accept" && taken.has(mod.url))), ...valueHolders];
+      }
+    }
+    const summary = modules.length ? hmr.queueUpdate(modules) : null;
     if (summary) {
       logInfo(
         `[HMR] update ${summary.id} -> ${summary.modules.length} module(s) queued`
       );
     }
     if (status === "deleted") {
+      hmrModules.remove(fileUrl);
+      settleUnimportedErrors();
       graph.removeFile(file);
       watcher.unwatchFile(file);
     }
+  };
+  watcher.on("change", onSourceChange);
+  const appearedFiles = /* @__PURE__ */ new Set();
+  let appearedFlush = null;
+  watcher.on("appear", (file) => {
+    if (shuttingDown) return;
+    appearedFiles.add(file);
+    appearedFlush ??= setTimeout(() => {
+      appearedFlush = null;
+      const files = [...appearedFiles];
+      appearedFiles.clear();
+      if (shuttingDown) return;
+      const importers = resolutionsChangedBy(files).filter((importer) => fs7.existsSync(importer));
+      if (!importers.length) return;
+      logInfo(
+        `[HMR] ${files.length === 1 ? path5.basename(files[0]) : `${files.length} files`} created: ${importers.length} module(s) import it now`
+      );
+      for (const importer of importers) staleResolutions.add(importer);
+      for (const importer of importers) onSourceChange(importer, "changed");
+    }, 50).unref();
   });
   let closingPromise = null;
   let cleanedUp = false;
@@ -8225,6 +9675,10 @@ ${guidance}` : ""}`
     pendingWatchedDeps.clear();
     pendingWatchFlush = false;
     dependencyEnvironmentSettler.close();
+    if (linkedSourceWatchTimer) clearTimeout(linkedSourceWatchTimer);
+    linkedSourceWatchTimer = null;
+    if (linkedSourceReloadTimer) clearTimeout(linkedSourceReloadTimer);
+    linkedSourceReloadTimer = null;
     try {
       hmr.close();
     } catch (err) {
@@ -8305,6 +9759,9 @@ ${guidance}` : ""}`
       }
     } catch {
     }
+    await earlyCssConfigEffect?.stop();
+    await devCssCompiler?.stop();
+    await declaredDepsPrepared;
     if (baseCasPool) {
       try {
         await baseCasPool.drain();
@@ -8345,6 +9802,8 @@ ${guidance}` : ""}`
   bumpDevStable();
   const prewarmLabel = vendorPacksForce ? "vendor pack" : vendorPacksProgressive || vendorPacksManual ? "vendor core" : "vendor deps";
   const prewarmEntries = vendorPacksForce ? vendorPackEntries : vendorDeps;
+  let prewarmMissing = [];
+  let prewarmChunked = false;
   if (prewarmEntries.length > 0) {
     if (vendorPacksForce && vendorPackPlan) {
       logInfo(
@@ -8354,115 +9813,81 @@ ${guidance}` : ""}`
     const labels = prewarmEntries.map((d) => d.packageLabel).join(", ");
     logInfo(`[deps] ${prewarmLabel} detected (${prewarmEntries.length}): ${labels}`);
     ensureVendorPackFile();
-    const missing = prewarmEntries.filter((d) => !fs8.existsSync(path7.join(depsRoot, d.fileName)));
-    const sharedMissing = vendorPacksForce ? vendorPackSharedFileName ? !fs8.existsSync(path7.join(depsRoot, vendorPackSharedFileName)) : false : vendorCoreSharedFileName ? !fs8.existsSync(path7.join(depsRoot, vendorCoreSharedFileName)) : false;
-    if (missing.length > 0 || sharedMissing) {
-      const entryCount = missing.length;
-      logInfo(`[deps] Pre-warming ${prewarmLabel} (${entryCount}) in parallel...`);
-      Promise.resolve().then(() => {
-        const canChunk = vendorPacksForce ? canChunkVendorPacks : canChunkVendorCore;
-        if (canChunk) {
-          try {
-            const start = Date.now();
-            const chunked = native?.optimizeDependenciesChunked;
-            if (!chunked) throw new Error("native.optimizeDependenciesChunked is not available");
-            const result = chunked(
-              prewarmEntries.map((d) => ({ entryPath: d.entryPath, depsHash })),
-              ionifyDir,
-              "cover"
-            );
-            broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
-            const group = result?.chunk_group ?? result?.chunkGroup ?? "unknown";
-            const chunks = result?.chunk_files ?? result?.chunkFiles ?? [];
-            const elapsed = Date.now() - start;
-            logInfo(
-              `[deps] \u2713 Prewarmed (shared chunks) group=${group} (${elapsed}ms, chunks=${Array.isArray(chunks) ? chunks.length : 0})`
-            );
-            refreshDepsManifestIndex();
-            return;
-          } catch (err) {
-            logWarn(`[deps] Prewarm chunked failed (fallback to per-entry): ${String(err)}`);
-          }
-        }
-        if (native?.optimizeDependenciesBatch && !depsSourcemapEnabled && depsBundleEsmEnabled) {
-          const results = native.optimizeDependenciesBatch(
-            missing.map((d) => ({ entryPath: d.entryPath, depsHash })),
-            ionifyDir
-          );
-          results.forEach((r, idx) => {
-            const dep = missing[idx];
-            if (r?.error) {
-              logWarn(`[deps] Prewarm failed ${dep.packageLabel}: ${r.error}`);
-            } else if (r?.out_path || r?.outPath) {
-              const outPath = r.out_path ?? r.outPath;
-              logInfo(
-                `[deps] \u2713 Prewarmed ${dep.packageLabel} \u2192 ${path7.basename(outPath)}`
-              );
-            }
-          });
-          return;
-        }
-        if (!native?.optimizeDependency) return;
-        for (const dep of missing) {
-          try {
-            const result = native.optimizeDependency(
-              dep.entryPath,
-              depsHash,
-              depsSourcemapEnabled,
-              depsBundleEsmEnabled,
-              ionifyDir
-            );
-            broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
-            const outPath = result?.out_path ?? result?.outPath ?? null;
-            if (outPath) {
-              logInfo(`[deps] \u2713 Prewarmed ${dep.packageLabel} \u2192 ${path7.basename(outPath)}`);
-            }
-          } catch (err) {
-            logWarn(`[deps] Prewarm failed ${dep.packageLabel}: ${String(err)}`);
-          }
-        }
-      }).catch((err) => {
-        logWarn(`[deps] Prewarm error: ${err}`);
-      });
+    prewarmMissing = prewarmEntries.filter((d) => !fs7.existsSync(path5.join(depsRoot, d.fileName)));
+    const sharedFileName = vendorPacksForce ? vendorPackSharedFileName : vendorCoreSharedFileName;
+    const sharedMissing = sharedFileName ? !fs7.existsSync(path5.join(depsRoot, sharedFileName)) : false;
+    if (prewarmMissing.length > 0 || sharedMissing) {
+      logInfo(`[deps] Pre-warming ${prewarmLabel} (${prewarmMissing.length}) in parallel...`);
+      prewarmChunked = vendorPacksForce ? canChunkVendorPacks : canChunkVendorCore;
     }
   }
-  if (userConfig?.optimizeDeps?.include && Array.isArray(userConfig.optimizeDeps.include)) {
-    const includes = userConfig.optimizeDeps.include;
-    if (includes.length > 0) {
-      logInfo(`[deps] Pre-warming ${includes.length} dependencies: ${includes.join(", ")}`);
-      Promise.all(
-        includes.map(async (pkgName) => {
-          try {
-            if (!native?.resolveModule || !native?.optimizeDependency) {
-              logWarn(`[deps] Cannot pre-warm ${pkgName}: native functions not available`);
-              return;
-            }
-            const resolved = native.resolveModule(pkgName, rootDir);
-            if (!resolved || !resolved.fsPath && !resolved.fs_path) {
-              logWarn(`[deps] Cannot pre-warm ${pkgName}: resolution failed`);
-              return;
-            }
-            const entryPath = resolved.fsPath || resolved.fs_path;
-            const result = native.optimizeDependency(
-              entryPath,
-              depsHash,
-              depsSourcemapEnabled,
-              depsBundleEsmEnabled,
-              ionifyDir
-            );
-            broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
-            if (result?.out_path) {
-              const fileName = path7.basename(result.out_path);
-              logInfo(`[deps] \u2713 Pre-warmed ${pkgName} \u2192 ${fileName}`);
-            }
-          } catch (err) {
-            logWarn(`[deps] Failed to pre-warm ${pkgName}: ${err}`);
-          }
-        })
-      ).catch((err) => {
-        logWarn(`[deps] Pre-warming error: ${err}`);
-      });
+  const includes = Array.isArray(userConfig?.optimizeDeps?.include) ? userConfig.optimizeDeps.include : [];
+  const includeEntries = [];
+  if (includes.length > 0) {
+    logInfo(`[deps] Pre-warming ${includes.length} dependencies: ${includes.join(", ")}`);
+    for (const pkgName of includes) {
+      try {
+        const resolved = native?.resolveModule?.(pkgName, rootDir);
+        const entryPath = resolved?.fsPath || resolved?.fs_path;
+        if (entryPath) includeEntries.push({ entryPath, packageLabel: pkgName });
+        else logWarn(`[deps] Cannot pre-warm ${pkgName}: resolution failed`);
+      } catch (err) {
+        logWarn(`[deps] Failed to pre-warm ${pkgName}: ${err}`);
+      }
     }
+  }
+  const prepareDeclaredDeps = async () => {
+    const single = prewarmChunked ? includeEntries : [...prewarmMissing, ...includeEntries];
+    const grouped = prewarmChunked ? prewarmEntries : [];
+    if (single.length === 0 && grouped.length === 0) return;
+    const start = Date.now();
+    if (native?.optimizeDepsParallelSplitAsync && !depsSourcemapEnabled && depsBundleEsmEnabled) {
+      try {
+        const result = await native.optimizeDepsParallelSplitAsync(
+          single.map((d) => ({ entryPath: d.entryPath, depsHash })),
+          grouped.map((d) => ({ entryPath: d.entryPath, depsHash })),
+          ionifyDir,
+          "cover"
+        );
+        for (const error of result.errors) logWarn(`[deps] Prewarm failed: ${error}`);
+        broadcastPeerDepWarnings(result.peerDepWarnings);
+        refreshDepsManifestIndex();
+        if (grouped.length === 0 || result.chunkGroup) {
+          logInfo(
+            `[deps] \u2713 Prewarmed ${single.length + grouped.length} dependencies (${Date.now() - start}ms, group=${result.chunkGroup || "none"}, chunks=${result.chunkFiles.length})`
+          );
+          return;
+        }
+      } catch (err) {
+        logWarn(`[deps] Prewarm failed (fallback to per-entry): ${String(err)}`);
+      }
+    }
+    if (!native?.optimizeDependency) return;
+    for (const dep of prewarmChunked ? [...prewarmEntries, ...includeEntries] : single) {
+      try {
+        const result = native.optimizeDependency(
+          dep.entryPath,
+          depsHash,
+          depsSourcemapEnabled,
+          depsBundleEsmEnabled,
+          ionifyDir
+        );
+        broadcastPeerDepWarnings(result?.peerDepWarnings ?? result?.peer_dep_warnings);
+        const outPath = result?.out_path ?? result?.outPath ?? null;
+        if (outPath) logInfo(`[deps] \u2713 Prewarmed ${dep.packageLabel} \u2192 ${path5.basename(outPath)}`);
+      } catch (err) {
+        logWarn(`[deps] Prewarm failed ${dep.packageLabel}: ${String(err)}`);
+      }
+    }
+    refreshDepsManifestIndex();
+  };
+  declaredDepsPrepared = prepareDeclaredDeps().catch((err) => {
+    logWarn(`[deps] Prewarm error: ${err}`);
+  });
+  if (depDiscoveryAhead && depStoreNewAtStart && bootstrapEntryFiles.length > 0) {
+    void declaredDepsPrepared.then(() => {
+      if (!shuttingDown) crawlStaticImports(bootstrapEntryFiles);
+    });
   }
   if (packSlimmingEnabled) {
     const usageEntries = [];
@@ -8470,12 +9895,12 @@ ${guidance}` : ""}`
       usageEntries.push(...resolvedEntries);
     } else {
       for (const candidate of [
-        path7.join(rootDir, "src", "main.tsx"),
-        path7.join(rootDir, "src", "main.ts"),
-        path7.join(rootDir, "src", "index.tsx"),
-        path7.join(rootDir, "src", "index.ts")
+        path5.join(rootDir, "src", "main.tsx"),
+        path5.join(rootDir, "src", "main.ts"),
+        path5.join(rootDir, "src", "index.tsx"),
+        path5.join(rootDir, "src", "index.ts")
       ]) {
-        if (fs8.existsSync(candidate)) usageEntries.push(candidate);
+        if (fs7.existsSync(candidate)) usageEntries.push(candidate);
       }
     }
     if (!native?.resolveModule) {
@@ -8489,10 +9914,16 @@ ${guidance}` : ""}`
         if (process.env.DEBUG_DEPS) {
           logInfo(`[deps] Usage scan (Phase 5.5) starting from ${usageEntries.length} entry file(s)...`);
         }
-        const index = canonicalizeDepUsageIndex(
-          await scanDepUsage({ rootDir, entries: usageEntries, allowedRoots }),
-          depsManifestCanonicalFileNames
-        );
+        const scanned = await scanDepUsage({
+          rootDir,
+          entries: usageEntries,
+          allowedRoots,
+          // R41 DEV-USAGE-1: byte-keyed usage records; resolution is re-run every scan.
+          parseMemoPath: path5.join(ionifyDir, "usage-parse-memo.v1.json"),
+          onStylesheet: compileStylesheetAhead
+        });
+        await declaredDepsPrepared;
+        const index = canonicalizeDepUsageIndex(scanned, depsManifestCanonicalFileNames);
         depUsageIndex = index;
         setDirectDepUsageFileNames(index);
         saveDepUsageIndexToDisk(index);
@@ -8545,8 +9976,9 @@ ${guidance}` : ""}`
 }
 
 // src/cli/commands/analyze.ts
-import fs9 from "fs";
-import path8 from "path";
+init_esm_shims();
+import fs8 from "fs";
+import path6 from "path";
 import chalk from "chalk";
 var GRAPH_TREE_MAX_DEPTH = 4;
 var HEAVY_DEP_SUGGESTION_MIN_BYTES = 50 * 1024;
@@ -8636,42 +10068,41 @@ function resolveAnalyzeEntryFromHtmlInput(htmlInput, rootDir, specifier) {
   const withoutQuery = withoutHash.split("?", 1)[0] ?? withoutHash;
   if (!withoutQuery) return null;
   if (withoutQuery.startsWith("/")) {
-    return path8.join(rootDir, withoutQuery);
+    return path6.join(rootDir, withoutQuery);
   }
-  return path8.resolve(path8.dirname(htmlInput), withoutQuery);
+  return path6.resolve(path6.dirname(htmlInput), withoutQuery);
 }
 function inferAnalyzeEntriesFromHtml(rootDir) {
-  const htmlInput = path8.join(rootDir, "index.html");
-  if (!fs9.existsSync(htmlInput)) return [];
+  const htmlInput = path6.join(rootDir, "index.html");
+  if (!fs8.existsSync(htmlInput)) return [];
   let html = "";
   try {
-    html = fs9.readFileSync(htmlInput, "utf8");
+    html = fs8.readFileSync(htmlInput, "utf8");
   } catch {
     return [];
   }
-  const moduleScriptRe = /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>\s*<\/script>/gi;
   const entries = [];
   const seen = /* @__PURE__ */ new Set();
-  for (const match of html.matchAll(moduleScriptRe)) {
-    const src = typeof match[1] === "string" ? match[1] : "";
+  for (const script of documentModuleScripts(html)) {
+    const src = script.src ?? "";
     const resolved = resolveAnalyzeEntryFromHtmlInput(htmlInput, rootDir, src);
-    if (!resolved || !fs9.existsSync(resolved) || seen.has(resolved)) continue;
+    if (!resolved || !fs8.existsSync(resolved) || seen.has(resolved)) continue;
     seen.add(resolved);
     entries.push(resolved);
   }
   return entries;
 }
 function readJson(filePath) {
-  if (!fs9.existsSync(filePath)) return null;
+  if (!fs8.existsSync(filePath)) return null;
   try {
-    return JSON.parse(fs9.readFileSync(filePath, "utf8"));
+    return JSON.parse(fs8.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 function statSize(filePath) {
   try {
-    return fs9.statSync(filePath).size;
+    return fs8.statSync(filePath).size;
   } catch {
     return null;
   }
@@ -8697,7 +10128,7 @@ function resolveRouteSourceAssetPath(projectRoot, url2) {
   if (!normalized.startsWith("/")) return null;
   const relative = normalized.slice(1);
   if (!relative) return null;
-  return path8.join(projectRoot, relative);
+  return path6.join(projectRoot, relative);
 }
 function formatBytes(bytes) {
   if (bytes === null) return "n/a";
@@ -8711,7 +10142,7 @@ function formatBytes(bytes) {
   return `${gb.toFixed(2)}GB`;
 }
 function loadVendorPackRoutingIndex(depsRoot, depsHash) {
-  const index = readJson(path8.join(depsRoot, "vendor-pack.v2.index.json"));
+  const index = readJson(path6.join(depsRoot, "vendor-pack.v2.index.json"));
   if (!index || index.version !== 1 || index.depsHash !== depsHash) return null;
   return index;
 }
@@ -8743,23 +10174,23 @@ function getSelectedSurfaces(options) {
   return selected.length > 0 ? selected : ["graph", "build", "packs", "routes", "findings"];
 }
 function listDepsRootCandidates(ionifyDir) {
-  const depsDir = path8.join(ionifyDir, "deps");
-  if (!fs9.existsSync(depsDir)) return [];
-  return fs9.readdirSync(depsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
+  const depsDir = path6.join(ionifyDir, "deps");
+  if (!fs8.existsSync(depsDir)) return [];
+  return fs8.readdirSync(depsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => {
     const depsHash = entry.name;
-    const depsRoot = path8.join(depsDir, depsHash);
-    const indexPath = path8.join(depsRoot, "vendor-pack.v2.index.json");
-    const manifestPath = path8.join(depsRoot, "manifest.json");
-    const usagePath = path8.join(depsRoot, "deps-usage.v2.json");
-    const legacyUsagePath = path8.join(depsRoot, "deps-usage.v1.json");
-    const statPath = fs9.existsSync(indexPath) ? indexPath : depsRoot;
+    const depsRoot = path6.join(depsDir, depsHash);
+    const indexPath = path6.join(depsRoot, "vendor-pack.v2.index.json");
+    const manifestPath = path6.join(depsRoot, "manifest.json");
+    const usagePath = path6.join(depsRoot, "deps-usage.v2.json");
+    const legacyUsagePath = path6.join(depsRoot, "deps-usage.v1.json");
+    const statPath = fs8.existsSync(indexPath) ? indexPath : depsRoot;
     let mtimeMs = 0;
     try {
-      mtimeMs = fs9.statSync(statPath).mtimeMs;
+      mtimeMs = fs8.statSync(statPath).mtimeMs;
     } catch {
       mtimeMs = 0;
     }
-    const completeness = Number(fs9.existsSync(indexPath)) + Number(fs9.existsSync(manifestPath)) + Number(fs9.existsSync(usagePath) || fs9.existsSync(legacyUsagePath));
+    const completeness = Number(fs8.existsSync(indexPath)) + Number(fs8.existsSync(manifestPath)) + Number(fs8.existsSync(usagePath) || fs8.existsSync(legacyUsagePath));
     return { depsHash, depsRoot, mtimeMs, completeness };
   }).sort((a, b) => b.completeness - a.completeness || b.mtimeMs - a.mtimeMs || a.depsHash.localeCompare(b.depsHash));
 }
@@ -8851,10 +10282,10 @@ function computeGraphSummary(nodes, limit = 10, includeTree = false) {
   };
 }
 function readGraphFromDisk(ionifyDir) {
-  const file = path8.join(ionifyDir, "graph.json");
-  if (!fs9.existsSync(file)) return null;
+  const file = path6.join(ionifyDir, "graph.json");
+  if (!fs8.existsSync(file)) return null;
   try {
-    const snapshot = JSON.parse(fs9.readFileSync(file, "utf8"));
+    const snapshot = JSON.parse(fs8.readFileSync(file, "utf8"));
     if (snapshot?.version !== 1 || !snapshot?.nodes) return null;
     return Object.entries(snapshot.nodes).map(([id, node]) => ({
       id,
@@ -8885,7 +10316,7 @@ async function loadGraphSnapshot(ionifyDir) {
 async function resolveAnalyzeWorkspace() {
   const envMode = process.env.IONIFY_MODE ?? process.env.MODE ?? process.env.NODE_ENV ?? "development";
   const config = await loadIonifyConfig(process.cwd(), envMode);
-  const projectRootOverride = config?.root ? path8.resolve(config.root) : null;
+  const projectRootOverride = config?.root ? path6.resolve(config.root) : null;
   const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), {
     projectRootOverride
   });
@@ -8904,7 +10335,7 @@ async function resolveAnalyzeWorkspace() {
     constantEnv: process.env.IONIFY_SCOPE_HOIST_CONST,
     combineEnv: process.env.IONIFY_SCOPE_HOIST_COMBINE
   });
-  const configuredEntries = config?.entry ? (Array.isArray(config.entry) ? config.entry : [config.entry]).map((entry) => entry.startsWith("/") ? path8.join(rootDir, entry) : path8.resolve(rootDir, entry)).filter((entry) => typeof entry === "string" && entry.length > 0) : [];
+  const configuredEntries = config?.entry ? (Array.isArray(config.entry) ? config.entry : [config.entry]).map((entry) => entry.startsWith("/") ? path6.join(rootDir, entry) : path6.resolve(rootDir, entry)).filter((entry) => typeof entry === "string" && entry.length > 0) : [];
   const entries = configuredEntries.length > 0 ? configuredEntries : inferAnalyzeEntriesFromHtml(rootDir);
   const pluginNames = Array.isArray(config?.plugins) ? config.plugins.map((plugin) => typeof plugin === "string" ? plugin : plugin?.name).filter((name) => typeof name === "string" && name.length > 0) : void 0;
   const configHash = computeGraphVersion({
@@ -8921,13 +10352,13 @@ async function resolveAnalyzeWorkspace() {
     }
   });
   process.env.IONIFY_CONFIG_HASH = configHash;
-  ensureNativeGraph(path8.join(workspace.ionifyDir, "graph.db"), configHash);
+  ensureNativeGraph(path6.join(workspace.ionifyDir, "graph.db"), configHash);
   return workspace;
 }
 function summarizeBuildOutputs(outDir, limit) {
-  const absOutDir = path8.resolve(outDir);
-  const manifestPath = path8.join(absOutDir, ROUTING_MANIFEST_FILE);
-  const statsPath = path8.join(absOutDir, "build.stats.json");
+  const absOutDir = path6.resolve(outDir);
+  const manifestPath = path6.join(absOutDir, ROUTING_MANIFEST_FILE);
+  const statsPath = path6.join(absOutDir, "build.stats.json");
   const manifest = readJson(manifestPath);
   const stats = readJson(statsPath);
   if (!manifest && !stats) return null;
@@ -9021,11 +10452,11 @@ function analyzeVendorPacks(depsRoot, depsHash, selectionMode, limit) {
     const requestsPacked = 1 + uniqueChunks.length;
     const requestsUnpacked = members.length;
     const requestsSaved = Math.max(0, requestsUnpacked - requestsPacked);
-    const packBytes = statSize(path8.join(depsRoot, packFileName));
+    const packBytes = statSize(path6.join(depsRoot, packFileName));
     let chunksBytes = 0;
     let chunksKnown = true;
     for (const chunk of uniqueChunks) {
-      const b = statSize(path8.join(depsRoot, chunk));
+      const b = statSize(path6.join(depsRoot, chunk));
       if (b === null) chunksKnown = false;
       chunksBytes += b ?? 0;
     }
@@ -9033,7 +10464,7 @@ function analyzeVendorPacks(depsRoot, depsHash, selectionMode, limit) {
     let wrappersBytes = 0;
     let wrappersKnown = true;
     for (const fileName of members) {
-      const b = statSize(path8.join(depsRoot, fileName));
+      const b = statSize(path6.join(depsRoot, fileName));
       if (b === null) wrappersKnown = false;
       wrappersBytes += b ?? 0;
     }
@@ -9051,20 +10482,20 @@ function analyzeVendorPacks(depsRoot, depsHash, selectionMode, limit) {
   }
   packs.sort((a, b) => b.requestsSaved - a.requestsSaved || b.members - a.members || a.packFileName.localeCompare(b.packFileName));
   const slimGroups = [];
-  const files = fs9.existsSync(depsRoot) ? fs9.readdirSync(depsRoot) : [];
+  const files = fs8.existsSync(depsRoot) ? fs8.readdirSync(depsRoot) : [];
   const stateFiles = files.filter((f) => f.startsWith("vendor-pack.") && f.endsWith(".json"));
   for (const file of stateFiles) {
     if (file.endsWith(".slim.json")) continue;
-    const base = readJson(path8.join(depsRoot, file));
+    const base = readJson(path6.join(depsRoot, file));
     if (!base || base.version !== 1 || base.depsHash !== depsHash) continue;
     const slimFile = file.replace(/\.json$/, ".slim.json");
-    const slim = readJson(path8.join(depsRoot, slimFile));
+    const slim = readJson(path6.join(depsRoot, slimFile));
     if (!slim || slim.version !== 1 || slim.depsHash !== depsHash) continue;
     if (base.status !== "ready" || slim.status !== "ready") continue;
     const baseShared = typeof base.sharedFileName === "string" ? base.sharedFileName : null;
     const slimShared = typeof slim.sharedFileName === "string" ? slim.sharedFileName : null;
-    const baseBytes = baseShared ? statSize(path8.join(depsRoot, baseShared)) : null;
-    const slimBytes = slimShared ? statSize(path8.join(depsRoot, slimShared)) : null;
+    const baseBytes = baseShared ? statSize(path6.join(depsRoot, baseShared)) : null;
+    const slimBytes = slimShared ? statSize(path6.join(depsRoot, slimShared)) : null;
     const savedBytes = baseBytes !== null && slimBytes !== null && baseBytes > 0 && slimBytes > 0 ? baseBytes - slimBytes : null;
     const label = file.replace(/^vendor-pack\./, "").replace(/\.json$/, "");
     slimGroups.push({ label, baseSharedBytes: baseBytes, slimSharedBytes: slimBytes, savedBytes });
@@ -9091,7 +10522,7 @@ function buildRouteFirstRouteBytes(projectRoot, routeAssets, depsSelection) {
     if (asset.kind === "dep") {
       const fileName = getDepFileNameFromUrl(asset.url);
       if (fileName && depsSelection) {
-        bytes = statSize(path8.join(depsSelection.depsRoot, fileName));
+        bytes = statSize(path6.join(depsSelection.depsRoot, fileName));
       }
     } else {
       const filePath = resolveRouteSourceAssetPath(projectRoot, asset.url);
@@ -9179,7 +10610,7 @@ function buildRoutePackCoverage(options) {
     uncoveredDepAssets += 1;
     const manifestEntry = depsManifestIndex.get(asset.fileName);
     const usageEntry = depUsageIndex?.get(asset.fileName);
-    const bytes = manifestEntry?.sizeBytes ?? statSize(path8.join(depsSelection.depsRoot, asset.fileName));
+    const bytes = manifestEntry?.sizeBytes ?? statSize(path6.join(depsSelection.depsRoot, asset.fileName));
     const packageLabel = manifestEntry?.packageLabel ?? (usageEntry ? `${usageEntry.packageName}@${usageEntry.packageVersion}` : null);
     uncoveredHotDeps.push({
       url: asset.url,
@@ -9276,7 +10707,7 @@ function buildRoutePolicyVisibility(options) {
   };
 }
 function summarizeRoutes(routeHintStatePath, limit, options) {
-  if (!fs9.existsSync(routeHintStatePath)) return null;
+  if (!fs8.existsSync(routeHintStatePath)) return null;
   const raw = readJson(routeHintStatePath);
   if (!raw || raw.version !== 1 || !raw.routes || typeof raw.routes !== "object") return null;
   const index = new RouteHintIndex(routeHintStatePath);
@@ -9337,7 +10768,7 @@ function summarizeRoutes(routeHintStatePath, limit, options) {
     depsSelection: options?.depsSelection,
     limit
   });
-  const startupPolicyStatePath = path8.join(path8.dirname(routeHintStatePath), "startup-policy.v1.json");
+  const startupPolicyStatePath = path6.join(path6.dirname(routeHintStatePath), "startup-policy.v1.json");
   const startupPolicySnapshot = loadStartupPolicySnapshot(startupPolicyStatePath);
   const startupPolicyRoute = normalizedPrimaryRouteKey ? startupPolicySnapshot?.routes?.[normalizedPrimaryRouteKey] ?? null : null;
   const startupPolicy = startupPolicyRoute && normalizedPrimaryRouteKey ? {
@@ -9389,18 +10820,18 @@ function parsePackageLabel(label) {
 }
 var packageVersionCache = /* @__PURE__ */ new Map();
 function readPackageVersion(packageRoot) {
-  const normalizedRoot = path8.resolve(packageRoot);
+  const normalizedRoot = path6.resolve(packageRoot);
   if (packageVersionCache.has(normalizedRoot)) {
     return packageVersionCache.get(normalizedRoot) ?? null;
   }
-  const manifest = readJson(path8.join(normalizedRoot, "package.json"));
+  const manifest = readJson(path6.join(normalizedRoot, "package.json"));
   const version = typeof manifest?.version === "string" && manifest.version.length > 0 ? manifest.version : null;
   packageVersionCache.set(normalizedRoot, version);
   return version;
 }
 function extractPackageIdentityFromModuleId(moduleId) {
   const fsPath = moduleId.startsWith("ws://") ? moduleId.slice("ws://".length) : moduleId;
-  const marker = `${path8.sep}node_modules${path8.sep}`;
+  const marker = `${path6.sep}node_modules${path6.sep}`;
   const idx = fsPath.lastIndexOf(marker);
   if (idx < 0) return null;
   const packageRootBase = fsPath.slice(0, idx + marker.length);
@@ -9409,7 +10840,7 @@ function extractPackageIdentityFromModuleId(moduleId) {
   if (parts.length === 0) return null;
   const packageName = parts[0].startsWith("@") && parts.length >= 2 ? `${parts[0]}/${parts[1]}` : parts[0];
   if (!packageName) return null;
-  const pnpmMarker = `${path8.sep}.pnpm${path8.sep}`;
+  const pnpmMarker = `${path6.sep}.pnpm${path6.sep}`;
   const pnpmIdx = fsPath.indexOf(pnpmMarker);
   if (pnpmIdx >= 0) {
     const segment = fsPath.slice(pnpmIdx + pnpmMarker.length).split(/[\\/]/, 1)[0] ?? "";
@@ -9419,13 +10850,13 @@ function extractPackageIdentityFromModuleId(moduleId) {
       if (version2) return { packageName, packageVersion: version2 };
     }
   }
-  const packageRoot = parts[0].startsWith("@") && parts.length >= 2 ? path8.join(packageRootBase, parts[0], parts[1]) : path8.join(packageRootBase, parts[0]);
+  const packageRoot = parts[0].startsWith("@") && parts.length >= 2 ? path6.join(packageRootBase, parts[0], parts[1]) : path6.join(packageRootBase, parts[0]);
   const version = readPackageVersion(packageRoot);
   return version ? { packageName, packageVersion: version } : null;
 }
 function loadDepUsageIndex(depsRoot, depsHash) {
-  const depUsagePath = path8.join(depsRoot, "deps-usage.v2.json");
-  const legacyPath = path8.join(depsRoot, "deps-usage.v1.json");
+  const depUsagePath = path6.join(depsRoot, "deps-usage.v2.json");
+  const legacyPath = path6.join(depsRoot, "deps-usage.v1.json");
   const raw = readJson(depUsagePath) ?? readJson(legacyPath);
   if (!raw || raw.version !== 1 && raw.version !== 2 || raw.depsHash !== depsHash) return null;
   const entries = raw.deps && typeof raw.deps === "object" ? raw.deps : {};
@@ -9449,8 +10880,12 @@ function loadDepUsageIndex(depsRoot, depsHash) {
   return out;
 }
 function loadDepsManifestIndex2(depsRoot) {
-  const manifestPath = path8.join(depsRoot, "manifest.json");
-  const raw = readJson(manifestPath);
+  const manifestPath = path6.join(depsRoot, "manifest.json");
+  let raw = null;
+  try {
+    raw = parseDepsManifest(fs8.readFileSync(manifestPath, "utf8"));
+  } catch {
+  }
   const entries = raw?.entries && typeof raw.entries === "object" ? raw.entries : {};
   const out = /* @__PURE__ */ new Map();
   for (const [entryPath, value] of Object.entries(entries)) {
@@ -9479,7 +10914,7 @@ function loadDepsManifestIndex2(depsRoot) {
   return out;
 }
 function loadVendorPackRouting(depsRoot, depsHash) {
-  const raw = readJson(path8.join(depsRoot, "vendor-pack.v2.index.json"));
+  const raw = readJson(path6.join(depsRoot, "vendor-pack.v2.index.json"));
   if (!raw || raw.version !== 1 || raw.depsHash !== depsHash) return /* @__PURE__ */ new Map();
   const routing = raw.fileNameToPackFile && typeof raw.fileNameToPackFile === "object" ? raw.fileNameToPackFile : {};
   return new Map(
@@ -9561,8 +10996,8 @@ function summarizeDuplicateFindings(graphNodes, depUsageIndex, depsManifestIndex
   ).slice(0, Math.max(1, limit));
 }
 function summarizeChunkBloatFindings(outDir, limit) {
-  const manifest = readJson(path8.join(path8.resolve(outDir), ROUTING_MANIFEST_FILE));
-  const stats = readJson(path8.join(path8.resolve(outDir), "build.stats.json"));
+  const manifest = readJson(path6.join(path6.resolve(outDir), ROUTING_MANIFEST_FILE));
+  const stats = readJson(path6.join(path6.resolve(outDir), "build.stats.json"));
   const chunks = Array.isArray(manifest?.chunks) ? manifest.chunks : [];
   if (!chunks.length || !stats) return [];
   return chunks.map((chunk) => {
@@ -9815,7 +11250,7 @@ function buildTopFindings(findings, limit) {
   ).slice(0, Math.max(1, limit));
 }
 function compactWorkspaceLabel(projectRoot) {
-  const base = path8.basename(projectRoot);
+  const base = path6.basename(projectRoot);
   return base || projectRoot;
 }
 function uniquePreservingOrder(values) {
@@ -10298,7 +11733,7 @@ async function runAnalyzeCommand(options = {}) {
     summary.packs = depsInfo ? analyzeVendorPacks(depsInfo.depsRoot, depsInfo.depsHash, depsInfo.selectionMode, limit) : null;
   }
   if (selected.includes("routes")) {
-    const routeHintStatePath = path8.join(ws.ionifyDir, "route-hints.v1.json");
+    const routeHintStatePath = path6.join(ws.ionifyDir, "route-hints.v1.json");
     summary.routes = summarizeRoutes(routeHintStatePath, limit, {
       projectRoot: ws.projectRoot,
       depsSelection: depsInfo
@@ -10364,12 +11799,14 @@ async function runAnalyzeCommand(options = {}) {
 }
 
 // src/cli/commands/publish.ts
-import fs11 from "fs";
-import path10 from "path";
+init_esm_shims();
+import fs10 from "fs";
+import path8 from "path";
 
 // src/core/production-transform-publication.ts
-import fs10 from "fs";
-import path9 from "path";
+init_esm_shims();
+import fs9 from "fs";
+import path7 from "path";
 var CSS_CAS_META_VERSION = 2;
 function metaTailwindStampForRecipe2(cssMeta) {
   const tw = cssMeta?.tailwindGraphContent;
@@ -10380,11 +11817,11 @@ async function preparePublicationCssDemand(rootDir, casRoot, configHash, moduleM
   if (cssMetas.length === 0) return null;
   registerCssDemandStylesheets(
     rootDir,
-    cssMetas.filter((meta) => !meta.fsPath.includes(`${path9.sep}.ionify${path9.sep}`)).map((meta) => meta.fsPath)
+    cssMetas.filter((meta) => !meta.fsPath.includes(`${path7.sep}.ionify${path7.sep}`)).map((meta) => meta.fsPath)
   );
   const facts = cssMetas.map((meta) => {
     if (!meta.hash) return null;
-    const cssMeta = readJsonFile4(path9.join(getCasArtifactPath(casRoot, configHash, meta.hash), "meta.json"));
+    const cssMeta = readJsonFile4(path7.join(getCasArtifactPath(casRoot, configHash, meta.hash), "meta.json"));
     if (!cssMeta || cssMeta.version !== CSS_CAS_META_VERSION || cssMeta.baseHash !== meta.hash || !cssMeta.tailwindGraphContent) {
       return null;
     }
@@ -10395,18 +11832,18 @@ async function preparePublicationCssDemand(rootDir, casRoot, configHash, moduleM
   const planScriptFiles = required && !contentSet ? Array.from(moduleMetaById.values()).filter((meta) => {
     if (meta.kind !== "js") return false;
     if (meta.fsPath.includes("node_modules") || meta.fsPath.includes("/.ionify/")) return false;
-    const clean = meta.fsPath.split("?")[0].split("#")[0].toLowerCase();
-    return clean.endsWith(".js") || clean.endsWith(".jsx") || clean.endsWith(".ts") || clean.endsWith(".tsx") || clean.endsWith(".mdx");
+    const clean2 = meta.fsPath.split("?")[0].split("#")[0].toLowerCase();
+    return clean2.endsWith(".js") || clean2.endsWith(".jsx") || clean2.endsWith(".ts") || clean2.endsWith(".tsx") || clean2.endsWith(".mdx");
   }).map((meta) => meta.fsPath) : [];
   const registered = contentSet ?? registerCssDemandGraphSourceFiles(rootDir, planScriptFiles);
   await extractCssDemandSourceFactsParallel(rootDir, registered);
-  const stamp = computeCssDemandGraphContentStamp(rootDir, { persist: false })?.stamp ?? null;
+  const stamp = computeCssDemandGraphContentStamp(rootDir, { persist: false, prepared: true })?.stamp ?? null;
   let narrowed = null;
   return { stamp, contentFiles: () => narrowed ??= cssDemandBearingFiles(rootDir, registered).files };
 }
 function describeDplUnproven(modules, casRoot, configHash, repairStatus) {
   const first = modules[0];
-  const slot = path9.join(getCasArtifactPath(casRoot, configHash, first.loadedHash || first.contentHash), "transformed.js");
+  const slot = path7.join(getCasArtifactPath(casRoot, configHash, first.loadedHash || first.contentHash), "transformed.js");
   return `[publish] dpl-slot-unproven: DPL module '${first.id}'${modules.length > 1 ? ` (and ${modules.length - 1} more)` : ""}: the slot its chunk loads (${slot}) holds ${textFileHashState(slot)}, expected DPL content hash ${first.contentHash || "none"}, after DPL's bounded repair (${repairStatus}) and one retry. Production Publishing refused it: it neither transforms a DPL module nor replaces a DPL slot, and published nothing.`;
 }
 async function publishProductionTransformCas(options) {
@@ -10418,57 +11855,64 @@ async function publishProductionTransformCas(options) {
   const defineHash = defineSignature ? getCacheKey(defineSignature) : "";
   const defineRecipe = defineHash ? buildDefineRecipe(options.defineConfig) : null;
   const moduleDefineMemo = /* @__PURE__ */ new Map();
-  const getArtifactHash = (baseHash, kind, dh) => {
-    if (kind !== "js") return baseHash;
-    if (dh !== void 0) return moduleDefineArtifactHash(baseLoc(baseHash), dh);
-    const resolved = moduleDefineOf(baseHash);
-    return resolved === null ? getCacheKey(`${baseLoc(baseHash)}|define-unresolved:${defineHash}`) : moduleDefineArtifactHash(baseLoc(baseHash), resolved);
+  const sourceOfLoc = /* @__PURE__ */ new Map();
+  const locOf = (sourceHash, meta) => {
+    if (meta.kind !== "js" || meta.proofKind === "DplContentHash") return sourceHash;
+    const loc = jsTransformLocation(sourceHash, meta.fsPath);
+    sourceOfLoc.set(loc, sourceHash);
+    return loc;
   };
-  const foldedSourceHashes = sourceTypeFoldedHashes(moduleMetaById.values());
-  const baseLoc = (baseHash) => transformLocationSourceHash(baseHash, foldedSourceHashes.has(baseHash));
-  const jsProofExpectation = (baseHash, artifactHash) => {
-    const moduleDefine = moduleDefineOf(baseHash) ?? defineHash;
+  const sourceOf = (loc) => sourceOfLoc.get(loc) ?? loc;
+  const getArtifactHash = (loc, kind, dh) => {
+    if (kind !== "js") return loc;
+    if (dh !== void 0) return moduleDefineArtifactHash(loc, dh);
+    const resolved = moduleDefineOf(loc);
+    return resolved === null ? unresolvedDefineArtifactHash(loc, defineHash) : moduleDefineArtifactHash(loc, resolved);
+  };
+  const recomputeFor = (loc) => (sh, kind, dh) => sh === sourceOf(loc) ? getArtifactHash(loc, kind === "css" ? "css" : "js", dh) : `source-mismatch:${sh}`;
+  const jsProofExpectation = (loc, artifactHash) => {
+    const moduleDefine = moduleDefineOf(loc) ?? defineHash;
     return {
-      sourceHash: baseHash,
+      sourceHash: sourceOf(loc),
       recipeConfigHash: options.configHash,
       defineHash: moduleDefine,
       artifactKind: "js",
       variant: moduleDefine ? "define" : "base",
       artifactHash,
-      recomputeArtifactHash: (sh, kind, dh) => getArtifactHash(sh, kind === "css" ? "css" : "js", dh)
+      recomputeArtifactHash: recomputeFor(loc)
     };
   };
-  const jsBaseProofExpectation = (baseHash) => ({
-    sourceHash: baseHash,
+  const jsBaseProofExpectation = (loc) => ({
+    sourceHash: sourceOf(loc),
     recipeConfigHash: options.configHash,
     defineHash: "",
     artifactKind: "js",
     variant: "base",
-    artifactHash: baseLoc(baseHash),
-    recomputeArtifactHash: (sh, kind, dh) => getArtifactHash(sh, kind === "css" ? "css" : "js", dh)
+    artifactHash: loc,
+    recomputeArtifactHash: recomputeFor(loc)
   });
-  const moduleDefineOf = (baseHash, baseCode) => {
+  const moduleDefineOf = (loc, baseCode) => {
     if (!defineHash || !defineRecipe) return "";
-    const known = moduleDefineMemo.get(baseHash);
+    const known = moduleDefineMemo.get(loc);
     if (known !== void 0) return known;
     let code = baseCode;
     if (code === void 0) {
-      const baseDir = getCasArtifactPath(options.casRoot, options.configHash, baseLoc(baseHash));
-      if (!admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHash)).admissible) return null;
+      const baseDir = getCasArtifactPath(options.casRoot, options.configHash, loc);
+      if (!admitTransformArtifact(baseDir, jsBaseProofExpectation(loc)).admissible) return null;
       try {
-        code = fs10.readFileSync(path9.join(baseDir, "transformed.js"), "utf8");
+        code = fs9.readFileSync(path7.join(baseDir, "transformed.js"), "utf8");
       } catch {
         return null;
       }
     }
     const moduleDefine = moduleDefineHash(applyDefineTransformation(code, options.defineConfig).fired);
-    moduleDefineMemo.set(baseHash, moduleDefine);
+    moduleDefineMemo.set(loc, moduleDefine);
     return moduleDefine;
   };
   let publicationCssConfigEffect = null;
   const cssConfigEffect2 = () => publicationCssConfigEffect ??= cssConfigEffect(
     projectRoot,
-    process.env.IONIFY_STATE_DIR || path9.dirname(options.casRoot)
+    process.env.IONIFY_STATE_DIR || path7.dirname(options.casRoot)
   );
   let hits = 0;
   let defineDerived = 0;
@@ -10481,11 +11925,12 @@ async function publishProductionTransformCas(options) {
   const declaredPostcssConfig = () => declaredPostcssConfigMemo === void 0 ? declaredPostcssConfigMemo = postcssConfigDiscovery(projectRoot).selected : declaredPostcssConfigMemo;
   for (const [id, meta] of moduleMetaById.entries()) {
     const baseHashFromPlan = meta.hash;
+    const baseLocFromPlan = baseHashFromPlan ? locOf(baseHashFromPlan, meta) : null;
     const cssNeedsJsWrapper = meta.kind === "css" && (isCssModuleLikePath(meta.fsPath) || cssImportMode(id) === "module");
-    let artifactHashFromPlan = baseHashFromPlan && meta.kind !== "css" ? getArtifactHash(baseHashFromPlan, meta.kind) : null;
+    let artifactHashFromPlan = baseLocFromPlan && meta.kind !== "css" ? getArtifactHash(baseLocFromPlan, meta.kind) : null;
     if (meta.kind === "css" && baseHashFromPlan) {
       const baseDir = getCasArtifactPath(options.casRoot, options.configHash, baseHashFromPlan);
-      const cssMeta = readJsonFile4(path9.join(baseDir, "meta.json"));
+      const cssMeta = readJsonFile4(path7.join(baseDir, "meta.json"));
       const tailwindGraphMeta = cssMeta?.tailwindGraphContent?.enabled === true && Number(cssMeta.tailwindGraphContent.files ?? 0) > 0;
       const recipeStamp = tailwindGraphMeta ? cssDemand?.stamp ?? null : "none";
       if (cssMeta && cssMeta.version === CSS_CAS_META_VERSION && cssMeta.baseHash === baseHashFromPlan && typeof cssMeta.pipelineHash === "string" && cssMeta.pipelineHash.length > 0 && cssDepProofIsCurrent(cssMeta.depsProof) && recipeStamp !== null && // R3: a stored compile that did not load the declared PostCSS config is not reused (Build's rule).
@@ -10497,7 +11942,12 @@ async function publishProductionTransformCas(options) {
             )
           )
         );
-        const depsStampHash = computeDepsContentStampHash(depsAbs, moduleMetaById, options.workspaceRoot);
+        const depsStampHash = computeDepsContentStampHash(
+          depsAbs,
+          moduleMetaById,
+          options.workspaceRoot,
+          readTailwind4DemandRecord(cssMeta.tailwind4Demand)
+        );
         artifactHashFromPlan = cssArtifactRecipeHash({
           id,
           baseHash: baseHashFromPlan,
@@ -10511,21 +11961,21 @@ async function publishProductionTransformCas(options) {
       }
     }
     const casDir = artifactHashFromPlan ? getCasArtifactPath(options.casRoot, options.configHash, artifactHashFromPlan) : null;
-    const casJsFile = casDir ? path9.join(casDir, "transformed.js") : null;
-    const casCssFile = casDir ? path9.join(casDir, "transformed.css") : null;
+    const casJsFile = casDir ? path7.join(casDir, "transformed.js") : null;
+    const casCssFile = casDir ? path7.join(casDir, "transformed.css") : null;
     if (artifactHashFromPlan) {
       artifactHashById.set(id, artifactHashFromPlan);
     }
     if (meta.kind === "js" && meta.proofKind === "DplContentHash") {
       const dplArtifactHash = artifactHashFromPlan ?? baseHashFromPlan;
       if (baseHashFromPlan && dplArtifactHash) {
-        const dplFile = path9.join(getCasArtifactPath(options.casRoot, options.configHash, baseHashFromPlan), "transformed.js");
-        const slotFile = path9.join(getCasArtifactPath(options.casRoot, options.configHash, dplArtifactHash), "transformed.js");
+        const dplFile = path7.join(getCasArtifactPath(options.casRoot, options.configHash, baseHashFromPlan), "transformed.js");
+        const slotFile = path7.join(getCasArtifactPath(options.casRoot, options.configHash, dplArtifactHash), "transformed.js");
         if (dplCasSlotHoldsContentHash(slotFile, baseHashFromPlan)) {
           hits++;
           continue;
         }
-        if (slotFile !== dplFile && !fs10.existsSync(slotFile)) {
+        if (slotFile !== dplFile && !fs9.existsSync(slotFile)) {
           const proven = [dplFile, meta.fsPath].find((file) => dplCasSlotHoldsContentHash(file, baseHashFromPlan));
           if (proven) createDplDerivedArtifactSlotExclusive({ sourceFile: proven, contentHash: baseHashFromPlan, derivedFile: slotFile });
         }
@@ -10547,30 +11997,30 @@ async function publishProductionTransformCas(options) {
         `[publish] Non-self-describing plan: JS consumable '${id}' (${meta.fsPath}) carries no proofKind; Production Publishing does not classify it as Transform. \`ionify build\` re-stamps the plan.`
       );
     }
-    if (meta.kind === "js" && casDir && casJsFile && baseHashFromPlan && artifactHashFromPlan && fs10.existsSync(casJsFile)) {
-      const admission = admitTransformArtifact(casDir, jsProofExpectation(baseHashFromPlan, artifactHashFromPlan));
+    if (meta.kind === "js" && casDir && casJsFile && baseHashFromPlan && artifactHashFromPlan && fs9.existsSync(casJsFile)) {
+      const admission = admitTransformArtifact(casDir, jsProofExpectation(baseLocFromPlan, artifactHashFromPlan));
       if (admission.admissible) {
         admittedOutputHashById.set(id, admission.proof.outputHash);
         hits++;
         continue;
       }
     }
-    if (meta.kind === "css" && casCssFile && fs10.existsSync(casCssFile) && !storedCssFileHoldsCompilerDirective(casCssFile, meta.fsPath)) {
+    if (meta.kind === "css" && casCssFile && fs9.existsSync(casCssFile) && !storedCssFileHoldsCompilerDirective(casCssFile, meta.fsPath)) {
       hits++;
-      if (cssNeedsJsWrapper && casJsFile && !fs10.existsSync(casJsFile)) {
-        const tokens = readJsonFile4(path9.join(casDir, "tokens.json"));
-        if (tokens) writeTextFile(path9.join(casDir, "transformed.js"), renderCssTokensModule(tokens));
+      if (cssNeedsJsWrapper && casJsFile && !fs9.existsSync(casJsFile)) {
+        const tokens = readJsonFile4(path7.join(casDir, "tokens.json"));
+        if (tokens) writeTextFile(path7.join(casDir, "transformed.js"), renderCssTokensModule(tokens));
       }
       continue;
     }
-    if (meta.kind === "js" && baseHashFromPlan && defineHash) {
-      const baseDir = getCasArtifactPath(options.casRoot, options.configHash, baseLoc(baseHashFromPlan));
-      const baseFile = path9.join(baseDir, "transformed.js");
-      const baseAdmission = fs10.existsSync(baseFile) ? admitTransformArtifact(baseDir, jsBaseProofExpectation(baseHashFromPlan)) : null;
+    if (meta.kind === "js" && baseHashFromPlan && baseLocFromPlan && defineHash) {
+      const baseDir = getCasArtifactPath(options.casRoot, options.configHash, baseLocFromPlan);
+      const baseFile = path7.join(baseDir, "transformed.js");
+      const baseAdmission = fs9.existsSync(baseFile) ? admitTransformArtifact(baseDir, jsBaseProofExpectation(baseLocFromPlan)) : null;
       if (baseAdmission?.admissible) {
-        const baseCode = fs10.readFileSync(baseFile, "utf8");
-        const moduleDefine = moduleDefineOf(baseHashFromPlan, baseCode);
-        const artifactHash = moduleDefineArtifactHash(baseLoc(baseHashFromPlan), moduleDefine);
+        const baseCode = fs9.readFileSync(baseFile, "utf8");
+        const moduleDefine = moduleDefineOf(baseLocFromPlan, baseCode);
+        const artifactHash = moduleDefineArtifactHash(baseLocFromPlan, moduleDefine);
         artifactHashById.set(id, artifactHash);
         if (!moduleDefine) {
           admittedOutputHashById.set(id, baseAdmission.proof.outputHash);
@@ -10593,20 +12043,21 @@ async function publishProductionTransformCas(options) {
         continue;
       }
     }
-    if (!fs10.existsSync(meta.fsPath)) {
+    if (!fs9.existsSync(meta.fsPath)) {
       throw new Error(`Module missing on disk: ${meta.fsPath}`);
     }
-    const code = fs10.readFileSync(meta.fsPath, "utf8");
+    const code = fs9.readFileSync(meta.fsPath, "utf8");
     const baseHash = baseHashFromPlan ?? getCacheKey(code);
-    if (meta.kind === "js" && isOxcDeclarationMisread(meta.fsPath)) foldedSourceHashes.add(baseHash);
+    const baseLoc = locOf(baseHash, meta);
     jobs.push({
       id,
       filePath: meta.fsPath,
-      ext: path9.extname(meta.fsPath),
+      ext: path7.extname(meta.fsPath),
       code,
       kind: meta.kind,
       baseHash,
-      artifactHash: meta.kind === "js" ? getArtifactHash(baseHash, "js") : baseHash,
+      baseLoc,
+      artifactHash: meta.kind === "js" ? getArtifactHash(baseLoc, "js") : baseHash,
       cssNeedsJsWrapper
     });
   }
@@ -10631,7 +12082,7 @@ async function publishProductionTransformCas(options) {
       const isJs = (result.type ?? "js") === "js";
       if (isJs) {
         const baseProof = writeTransformArtifact({
-          dir: getCasArtifactPath(options.casRoot, options.configHash, baseLoc(job.baseHash)),
+          dir: getCasArtifactPath(options.casRoot, options.configHash, job.baseLoc),
           bytes: result.code,
           map: result.map ?? null,
           identity: {
@@ -10646,9 +12097,9 @@ async function publishProductionTransformCas(options) {
         const defined = applyDefineTransformation(result.code, options.defineConfig);
         const finalCode = defined.code;
         const moduleDefine = defineHash && defineRecipe ? moduleDefineHash(defined.fired) : "";
-        moduleDefineMemo.set(job.baseHash, moduleDefine);
-        job.artifactHash = moduleDefineArtifactHash(baseLoc(job.baseHash), moduleDefine);
-        if (job.artifactHash !== baseLoc(job.baseHash)) {
+        moduleDefineMemo.set(job.baseLoc, moduleDefine);
+        job.artifactHash = moduleDefineArtifactHash(job.baseLoc, moduleDefine);
+        if (job.artifactHash !== job.baseLoc) {
           consumedOutputHash = writeTransformArtifact({
             dir: getCasArtifactPath(options.casRoot, options.configHash, job.artifactHash),
             bytes: finalCode,
@@ -10672,7 +12123,22 @@ async function publishProductionTransformCas(options) {
       const configEffect = cssConfigEffect2();
       const tailwindGraphContent = result.tailwindGraphContent && typeof result.tailwindGraphContent === "object" ? result.tailwindGraphContent : null;
       const depsAbs = cssArtifactProofDeps([...deps, ...urlDeps], configEffect.inputs);
-      const depsStampHash = computeDepsContentStampHash(depsAbs, moduleMetaById, options.workspaceRoot);
+      const tailwind4Demand = await buildTailwind4DemandRecord({
+        // The compiler the stylesheet loaded resolves from its PostCSS config (else the project root).
+        rootDir: typeof result.postcssConfigFile === "string" ? path7.dirname(result.postcssConfigFile) : projectRoot,
+        stylesheet: job.filePath,
+        deps: depsAbs,
+        scanDeps: Array.isArray(result.tailwind4ScanDeps) ? result.tailwind4ScanDeps : null,
+        compilerInput: result.tailwind4Input,
+        moduleMetaById,
+        workspaceRoot: options.workspaceRoot,
+        // The previous compile's record of this stylesheet (same base hash): its unchanged entries are reused.
+        prior: readTailwind4DemandRecord(
+          readJsonFile4(path7.join(getCasArtifactPath(options.casRoot, options.configHash, job.baseHash), "meta.json"))?.tailwind4Demand
+        ),
+        facts: result.tailwind4Facts ?? null
+      });
+      const depsStampHash = computeDepsContentStampHash(depsAbs, moduleMetaById, options.workspaceRoot, tailwind4Demand);
       const tailwindStamp = metaTailwindStampForRecipe2({
         tailwindGraphContent: tailwindGraphContent ? {
           enabled: tailwindGraphContent.enabled === true,
@@ -10687,11 +12153,11 @@ async function publishProductionTransformCas(options) {
         depsStampHash,
         modules: job.cssNeedsJsWrapper === true,
         tailwindStamp,
-        configEffect: cssConfigEffectIdentity(configEffect, cssMetaTailwindCompiled(tailwindGraphContent))
+        configEffect: cssConfigEffectIdentity(configEffect, cssMetaTailwindCompiled(tailwindGraphContent), result.configEnvironment)
       });
       artifactHashById.set(job.id, artifactHash);
       const baseDir = getCasArtifactPath(options.casRoot, options.configHash, job.baseHash);
-      if (metaRecipeHashById.get(job.id) !== artifactHash) writeJsonFile4(path9.join(baseDir, "meta.json"), {
+      if (metaRecipeHashById.get(job.id) !== artifactHash) writeJsonFile4(path7.join(baseDir, "meta.json"), {
         version: CSS_CAS_META_VERSION,
         baseHash: job.baseHash,
         artifactHash,
@@ -10699,16 +12165,18 @@ async function publishProductionTransformCas(options) {
         ...result.postcssConfigFile !== void 0 ? { postcssConfig: postcssConfigRecordId(projectRoot, result.postcssConfigFile) } : {},
         depsStampHash,
         deps: depsAbs.sort(),
-        urlDeps: Array.from(new Set(urlDeps.map((p) => path9.resolve(p)))).sort(),
+        urlDeps: Array.from(new Set(urlDeps.map((p) => path7.resolve(p)))).sort(),
         depsProof: buildCssCasDepProof(
           depsAbs,
           moduleMetaById,
           options.workspaceRoot,
           Array.isArray(result.dirDeps) ? result.dirDeps : null
         ),
-        configEffect: cssConfigEffectIdentity(configEffect, cssMetaTailwindCompiled(tailwindGraphContent)),
+        stylesheetDepsProof: buildCssStylesheetDepProof(depsAbs, moduleMetaById, options.workspaceRoot),
+        configEffect: cssConfigEffectIdentity(configEffect, cssMetaTailwindCompiled(tailwindGraphContent), result.configEnvironment),
         modules: job.cssNeedsJsWrapper === true,
         generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        ...tailwind4Demand ? { tailwind4Demand } : {},
         // Whether the Tailwind compiler produced this stylesheet: Build hydrating this
         // meta then binds (and re-proves) the compiler's config effect the same way.
         tailwindGraphContent: tailwindGraphContent ? {
@@ -10719,11 +12187,11 @@ async function publishProductionTransformCas(options) {
         } : null
       });
       const artifactDir = getCasArtifactPath(options.casRoot, options.configHash, artifactHash);
-      writeTextFile(path9.join(artifactDir, "transformed.css"), result.code);
+      writeTextFile(path7.join(artifactDir, "transformed.css"), result.code);
       if (job.cssNeedsJsWrapper) {
         const tokens = result.tokens && typeof result.tokens === "object" ? result.tokens : {};
-        writeTextFile(path9.join(artifactDir, "transformed.js"), renderCssTokensModule(tokens));
-        writeJsonFile4(path9.join(artifactDir, "tokens.json"), tokens);
+        writeTextFile(path7.join(artifactDir, "transformed.js"), renderCssTokensModule(tokens));
+        writeJsonFile4(path7.join(artifactDir, "tokens.json"), tokens);
       }
     }
   }
@@ -10760,7 +12228,7 @@ function collectModuleMeta(plan, workspaceRoot) {
       if (!fsPath && typeof mod.id === "string" && mod.id.startsWith(WS_MODULE_PREFIX)) {
         fsPath = fromWsModuleId(mod.id, workspaceRoot);
       }
-      if (!fsPath || !path9.isAbsolute(fsPath)) continue;
+      if (!fsPath || !path7.isAbsolute(fsPath)) continue;
       if (out.has(mod.id)) continue;
       out.set(mod.id, {
         fsPath,
@@ -10843,31 +12311,32 @@ async function runTransformJobs(jobs, parserMode, cssOptions, projectRoot, cssDe
   return resultsById;
 }
 function readJsonFile4(filePath) {
-  if (!fs10.existsSync(filePath)) return null;
+  if (!fs9.existsSync(filePath)) return null;
   try {
-    return JSON.parse(fs10.readFileSync(filePath, "utf8"));
+    return JSON.parse(fs9.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 function writeJsonFile4(filePath, data) {
-  fs10.mkdirSync(path9.dirname(filePath), { recursive: true });
-  fs10.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}
+  fs9.mkdirSync(path7.dirname(filePath), { recursive: true });
+  fs9.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}
 `, "utf8");
 }
 function textFileHashState(filePath) {
   try {
-    return getCacheKey(fs10.readFileSync(filePath, "utf8"));
+    return getCacheKey(fs9.readFileSync(filePath, "utf8"));
   } catch {
     return "absent";
   }
 }
 function writeTextFile(filePath, contents) {
-  fs10.mkdirSync(path9.dirname(filePath), { recursive: true });
-  fs10.writeFileSync(filePath, contents, "utf8");
+  fs9.mkdirSync(path7.dirname(filePath), { recursive: true });
+  fs9.writeFileSync(filePath, contents, "utf8");
 }
 
 // src/core/production-chunk-publication.ts
+init_esm_shims();
 function publishProductionChunkCas(options) {
   if (!native?.buildChunks) {
     throw new Error("Production Artifacts publication requires the native buildChunks binding to publish chunk artifacts.");
@@ -10912,6 +12381,7 @@ async function runPublishCommand(options = {}) {
     throw new Error("Unsupported Production Publishing target. Use `ionify publish --contracts` or `ionify publish --artifacts`.");
   }
   const targetLabel = phase === "B" ? "Production Artifacts" : "Production Contracts";
+  holdTerminationDuringAttempts();
   const previousNodeEnv = process.env.NODE_ENV;
   const previousMode = process.env.MODE;
   const previousIonifyMode = process.env.IONIFY_MODE;
@@ -10924,7 +12394,7 @@ async function runPublishCommand(options = {}) {
     process.env.MODE = mode;
     process.env.IONIFY_MODE = mode;
     const config = await loadIonifyConfig(process.cwd(), mode);
-    const projectRootOverride = config?.root ? path10.resolve(config.root) : null;
+    const projectRootOverride = config?.root ? path8.resolve(config.root) : null;
     const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), {
       projectRootOverride
     });
@@ -11002,8 +12472,8 @@ async function runPublishCommand(options = {}) {
       // OB-42: same projection as build (read after the IONIFY_VENDOR_MAX_CHUNK_BYTES export above).
       plannerChunkPolicy: readPlannerChunkPolicyIdentity()
     };
-    const depsRoot = path10.join(ionifyDir, "deps", depsHash);
-    const casRoot = path10.join(ionifyDir, "cas");
+    const depsRoot = path8.join(ionifyDir, "deps", depsHash);
+    const casRoot = path8.join(ionifyDir, "cas");
     const priorPublicationState = readProductionPublicationState(ionifyDir);
     const priorPublishedPlan = publicationPlannedUnderDefine(priorPublicationState, plannedDefineHash) ? readProductionPublicationPlan(ionifyDir, identity, priorPublicationState) : null;
     const recordOnDisk = priorPublishedPlan ? readProductionReadinessRecord(ionifyDir) : null;
@@ -11064,6 +12534,7 @@ async function runPublishCommand(options = {}) {
     let plan;
     let readinessPlanForIdentity;
     let serializedPlanHash = null;
+    let commitResolutionProof;
     const federationExposeEntries = collectFederationExposeEntryPaths(config, rootDir);
     if (reusableContractsPlan && priorPublishedPlan) {
       readinessPlanForIdentity = JSON.parse(JSON.stringify(priorPublishedPlan));
@@ -11081,6 +12552,7 @@ async function runPublishCommand(options = {}) {
         mode,
         publicationContracts: true
       });
+      commitResolutionProof = dependencyPreparation?.commitResolutionProof;
       if (dependencyPreparation?.depsHash !== depsHash) {
         throw new Error(
           `[publish] Dependency preparation admitted depsHash=${dependencyPreparation?.depsHash ?? "none"}, but this Production Publishing identity names depsHash=${depsHash}; refusing to publish`
@@ -11171,6 +12643,7 @@ async function runPublishCommand(options = {}) {
     let transformResult = await publishTransforms();
     if (transformResult.dplUnproven && transformResult.dplUnproven.length > 0) {
       const unproven2 = transformResult.dplUnproven;
+      const releaseTermination = holdTermination(depsRoot);
       const repair = await repairDplGenerationForPublication(
         {
           ionifyDir,
@@ -11185,7 +12658,7 @@ async function runPublishCommand(options = {}) {
           modules: unproven2
         },
         dplGenerationAdmissionAuthority
-      );
+      ).finally(releaseTermination);
       logInfo(
         `[publish] DPL repair for Production Publishing: ${repair.status}` + (repair.status === "failed" ? ` (${repair.reason}: ${repair.detail})` : ` (modules=${unproven2.length}, republished=${repair.republished}, groups=${repair.groups}, mirrors=${repair.mirrors}, admitted=${repair.admitted ? 1 : 0})`)
       );
@@ -11242,10 +12715,12 @@ async function runPublishCommand(options = {}) {
       tier4ChunkManifestHash = chunkResult.artifactManifestHash;
       state.timingsMs.chunks = chunkResult.ms;
     }
+    recordPublishedPlanDepsBinding(readinessPlanForIdentity, depsRoot, workspace.workspaceRoot);
     state.state = "published";
     state.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     state.plannedDefineHash = plannedDefineHash;
     const committedPublication = writeProductionPublicationState(ionifyDir, state);
+    if (committedPublication) commitResolutionProof?.(committedPublication.planHash, readinessPlanForIdentity);
     clearProductionPublicationProgress(ionifyDir);
     try {
       const readinessWrite = writeProductionPublicationReadinessRecord(
@@ -11278,6 +12753,16 @@ async function runPublishCommand(options = {}) {
       }
     } catch (err) {
       logWarn(`[PRA] Skipped partial deploy-ready.v1 emit during publish: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (committedPublication) {
+      try {
+        retireUnreferencedPublicationPlans(ionifyDir, [
+          priorPublicationState?.planHash,
+          readOutputBaseClaim(readProductionReadinessRecord(ionifyDir))?.publication.planHash
+        ]);
+      } catch (err) {
+        logWarn(`[PAP] Skipped superseded plan envelope removal: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     logInfo(
       `[publish] Published ${targetLabel} (${planSummary.entries} entries, ${planSummary.chunks} chunks, ${planSummary.modules} modules, transform artifacts=${transformResult.transformed}, hits=${transformResult.hits}${phase === "B" ? ", chunk artifacts=yes" : ""}); no build output written.`
@@ -11317,7 +12802,7 @@ function normalizePublicationPhase(phase) {
 }
 function countManifestEntries(depsRoot) {
   try {
-    const manifest = JSON.parse(fs11.readFileSync(path10.join(depsRoot, "manifest.json"), "utf8"));
+    const manifest = JSON.parse(fs10.readFileSync(path8.join(depsRoot, "manifest.json"), "utf8"));
     return Object.keys(manifest?.entries ?? {}).length;
   } catch {
     return 0;
@@ -11325,10 +12810,12 @@ function countManifestEntries(depsRoot) {
 }
 
 // src/cli/commands/add.ts
-import fs12 from "fs";
-import path11 from "path";
+init_esm_shims();
+import fs11 from "fs";
+import path9 from "path";
 
 // src/cli/components/registry.ts
+init_esm_shims();
 function normalizeNewlines(value) {
   return value.replace(/\r\n/g, "\n");
 }
@@ -11559,21 +13046,21 @@ var IONIFY_COMPONENTS = {
 
 // src/cli/commands/add.ts
 function findProjectRoot(startDir) {
-  let dir = path11.resolve(startDir);
+  let dir = path9.resolve(startDir);
   for (let i = 0; i < 15; i++) {
-    const pkg = path11.join(dir, "package.json");
-    if (fs12.existsSync(pkg) && fs12.statSync(pkg).isFile()) return dir;
-    const parent = path11.dirname(dir);
+    const pkg = path9.join(dir, "package.json");
+    if (fs11.existsSync(pkg) && fs11.statSync(pkg).isFile()) return dir;
+    const parent = path9.dirname(dir);
     if (!parent || parent === dir) break;
     dir = parent;
   }
   return null;
 }
 function isTypeScriptProject(projectRoot) {
-  const tsconfig = path11.join(projectRoot, "tsconfig.json");
-  if (fs12.existsSync(tsconfig) && fs12.statSync(tsconfig).isFile()) return true;
+  const tsconfig = path9.join(projectRoot, "tsconfig.json");
+  if (fs11.existsSync(tsconfig) && fs11.statSync(tsconfig).isFile()) return true;
   try {
-    const pkg = JSON.parse(fs12.readFileSync(path11.join(projectRoot, "package.json"), "utf8"));
+    const pkg = JSON.parse(fs11.readFileSync(path9.join(projectRoot, "package.json"), "utf8"));
     const deps = { ...pkg?.dependencies ?? {}, ...pkg?.devDependencies ?? {} };
     return typeof deps.typescript === "string";
   } catch {
@@ -11606,31 +13093,33 @@ async function runAddCommand(componentName, options = {}) {
     return;
   }
   const ts = isTypeScriptProject(projectRoot);
-  const targetDir = path11.resolve(projectRoot, options.dir ?? "src/components/ui");
+  const targetDir = path9.resolve(projectRoot, options.dir ?? "src/components/ui");
   const ext = ts ? "tsx" : "jsx";
-  const outFile = path11.join(targetDir, `${template.fileBase}.${ext}`);
-  fs12.mkdirSync(targetDir, { recursive: true });
-  if (fs12.existsSync(outFile) && !force) {
+  const outFile = path9.join(targetDir, `${template.fileBase}.${ext}`);
+  fs11.mkdirSync(targetDir, { recursive: true });
+  if (fs11.existsSync(outFile) && !force) {
     logError(`File already exists: ${outFile} (use --force to overwrite)`);
     process.exitCode = 1;
     return;
   }
   const code = ts ? template.tsx : template.jsx;
-  fs12.writeFileSync(outFile, code, "utf8");
-  logInfo(`Added ${template.name} \u2192 ${path11.relative(projectRoot, outFile)}`);
+  fs11.writeFileSync(outFile, code, "utf8");
+  logInfo(`Added ${template.name} \u2192 ${path9.relative(projectRoot, outFile)}`);
 }
 
 // src/cli/commands/push.ts
-import fs15 from "fs";
+init_esm_shims();
+import fs14 from "fs";
 import path14 from "path";
 
 // src/cli/utils/cloud-binding.ts
+init_esm_shims();
 import childProcess from "child_process";
 import crypto3 from "crypto";
-import fs13 from "fs";
+import fs12 from "fs";
 import os2 from "os";
-import path12 from "path";
-var BINDINGS_FILE = path12.join(os2.homedir(), ".ionify", "bindings.json");
+import path10 from "path";
+var BINDINGS_FILE = path10.join(os2.homedir(), ".ionify", "bindings.json");
 function normalizeProjectSlug(input) {
   const cleaned = input.trim().replace(/^@/, "").replace(/\//g, "-").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-");
   return cleaned || "ionify-project";
@@ -11671,7 +13160,7 @@ function resolveBindingContext(workspace, opts = {}) {
   const git = readGitRepositoryInfo(workspace.projectRoot);
   const projectSlug = normalizeProjectSlug(opts.projectSlug ?? inferProjectSlug(workspace.projectRoot));
   const workspaceRelPath = normalizeWorkspaceRelPath(
-    git?.repositoryRoot ? path12.relative(git.repositoryRoot, workspace.projectRoot) : workspace.projectRelPath
+    git?.repositoryRoot ? path10.relative(git.repositoryRoot, workspace.projectRoot) : workspace.projectRelPath
   );
   const normalizedRemote = git?.normalizedRemote ?? null;
   const fingerprint = normalizedRemote ? computeFingerprintV1({ normalizedRemote, workspaceRelPath, projectSlug }) : null;
@@ -11765,8 +13254,8 @@ function bindingWarning(resolved) {
   return null;
 }
 function writeProjectBinding(binding) {
-  const dir = path12.dirname(BINDINGS_FILE);
-  fs13.mkdirSync(dir, { recursive: true });
+  const dir = path10.dirname(BINDINGS_FILE);
+  fs12.mkdirSync(dir, { recursive: true });
   const existing = readBindingsFile()?.bindings ?? [];
   const next = existing.filter((entry) => {
     if (binding.bindingType === "git_verified" && entry.fingerprint === binding.fingerprint) return false;
@@ -11774,16 +13263,16 @@ function writeProjectBinding(binding) {
     return true;
   });
   next.push(binding);
-  fs13.writeFileSync(
+  fs12.writeFileSync(
     BINDINGS_FILE,
     JSON.stringify({ bindings: next }, null, 2) + "\n",
     { encoding: "utf8", mode: 384 }
   );
 }
 function readBindingsFile() {
-  if (!fs13.existsSync(BINDINGS_FILE)) return null;
+  if (!fs12.existsSync(BINDINGS_FILE)) return null;
   try {
-    const raw = fs13.readFileSync(BINDINGS_FILE, "utf8");
+    const raw = fs12.readFileSync(BINDINGS_FILE, "utf8");
     return JSON.parse(raw);
   } catch {
     return null;
@@ -11794,7 +13283,7 @@ function readGitRepositoryInfo(startDir) {
   if (!repositoryRoot) return null;
   const remote = execGit(repositoryRoot, ["config", "--get", "remote.origin.url"]);
   return {
-    repositoryRoot: path12.resolve(repositoryRoot),
+    repositoryRoot: path10.resolve(repositoryRoot),
     normalizedRemote: remote ? normalizeGitRemoteUrl(remote) : null
   };
 }
@@ -11810,20 +13299,20 @@ function execGit(cwd, args) {
   }
 }
 function inferProjectSlug(projectRoot) {
-  const pkgPath = path12.join(projectRoot, "package.json");
+  const pkgPath = path10.join(projectRoot, "package.json");
   try {
-    const pkg = JSON.parse(fs13.readFileSync(pkgPath, "utf8"));
+    const pkg = JSON.parse(fs12.readFileSync(pkgPath, "utf8"));
     if (typeof pkg.name === "string" && pkg.name.trim()) return pkg.name;
   } catch {
   }
-  return path12.basename(projectRoot);
+  return path10.basename(projectRoot);
 }
 function normalizeWorkspaceRelPath(input) {
-  const normalized = input.split(path12.sep).join("/").replace(/^\.\/?$/, "");
+  const normalized = input.split(path10.sep).join("/").replace(/^\.\/?$/, "");
   return normalized && normalized !== "." ? normalized : "root";
 }
 function computeLocalPathHash(projectRoot) {
-  return crypto3.createHash("sha256").update(`ionify:local-binding:v1:${path12.resolve(projectRoot)}`).digest("hex");
+  return crypto3.createHash("sha256").update(`ionify:local-binding:v1:${path10.resolve(projectRoot)}`).digest("hex");
 }
 function stacklessError(message) {
   const error = new Error(message);
@@ -11832,9 +13321,19 @@ function stacklessError(message) {
 }
 
 // src/cli/utils/cloud-client.ts
+init_esm_shims();
 import { createRequire as createRequire2 } from "module";
 import { URL as URL2 } from "url";
 import crypto4 from "crypto";
+var DEFAULT_LIMITS = {
+  idleTimeoutMs: 3e4,
+  attemptTimeoutMs: 10 * 6e4,
+  retryBaseDelayMs: 250
+};
+var MAX_TRANSIENT_ATTEMPTS = 4;
+var MAX_TIMEOUT_ATTEMPTS = 2;
+var TRANSIENT_STATUS = /* @__PURE__ */ new Set([408, 423, 429, 503]);
+var TRANSIENT_CONNECTION_CODES = /* @__PURE__ */ new Set(["ECONNRESET", "EPIPE", "ECONNABORTED"]);
 var CloudApiError = class extends Error {
   constructor(statusCode, body, message, parsedBody = parseCloudApiErrorBody(body)) {
     super(message);
@@ -11872,18 +13371,32 @@ var CloudUnreachableError = class extends Error {
     if (cause instanceof Error) this.cause = cause;
   }
 };
+var CloudIntegrityError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "CloudIntegrityError";
+  }
+};
+var CloudTimeoutError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "CloudTimeoutError";
+  }
+};
 var CloudClient = class {
   baseUrl;
   token;
   projectId;
   binding;
   intent;
+  limits;
   constructor(opts) {
     this.baseUrl = opts.apiUrl.replace(/\/$/, "");
     this.token = opts.token;
     this.projectId = opts.projectId;
     this.binding = opts.binding ?? null;
     this.intent = opts.intent ?? "read";
+    this.limits = { ...DEFAULT_LIMITS, ...opts.limits };
   }
   // ── CDC (Tier-2) ─────────────────────────────────────────────────────────
   async createSession(depsHash, optimizerVersion, nodeEnv) {
@@ -11905,7 +13418,7 @@ var CloudClient = class {
     const encodedKey = encodeURIComponent(cacheKey);
     const res = await this._request(
       "PUT",
-      `/v1/deps-cache/sessions/${sessionId}/artifacts/${artifactType}/${encodedKey}?project_id=${this.projectId}`,
+      `/v1/deps-cache/sessions/${encodeURIComponent(sessionId)}/artifacts/${artifactType}/${encodedKey}?project_id=${this.projectId}`,
       bytes,
       {
         "Content-Type": "application/octet-stream",
@@ -11918,7 +13431,7 @@ var CloudClient = class {
     const encodedKey = encodeURIComponent(cacheKey);
     const res = await this._request(
       "POST",
-      `/v1/deps-cache/sessions/${sessionId}/artifact-links/${artifactType}/${encodedKey}?project_id=${this.projectId}`,
+      `/v1/deps-cache/sessions/${encodeURIComponent(sessionId)}/artifact-links/${artifactType}/${encodedKey}?project_id=${this.projectId}`,
       JSON.stringify({ content_hash: contentHash }),
       { "Content-Type": "application/json" }
     );
@@ -11927,7 +13440,7 @@ var CloudClient = class {
   async completeSession(sessionId) {
     const res = await this._request(
       "POST",
-      `/v1/deps-cache/sessions/${sessionId}/complete?project_id=${this.projectId}`,
+      `/v1/deps-cache/sessions/${encodeURIComponent(sessionId)}/complete?project_id=${this.projectId}`,
       "",
       {}
     );
@@ -11957,14 +13470,23 @@ var CloudClient = class {
       throw err;
     }
   }
-  async downloadArtifact(sessionId, artifactType, cacheKey) {
+  /**
+   * Download one artifact. The bytes are returned only when their SHA-256 equals the `x-content-hash` of the
+   * answer (no header: refused) and, when the lookup named one, `expectedHash`.
+   */
+  async downloadArtifact(sessionId, artifactType, cacheKey, expectedHash) {
     const encodedKey = encodeURIComponent(cacheKey);
     const res = await this._request(
       "GET",
-      `/v1/deps-cache/sessions/${sessionId}/artifacts/${artifactType}/${encodedKey}?project_id=${this.projectId}`,
+      `/v1/deps-cache/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactType)}/${encodedKey}?project_id=${this.projectId}`,
       null,
       {}
     );
+    const header = res.headers?.["x-content-hash"];
+    const declared = Array.isArray(header) ? header[0] : header;
+    if (!declared) throw new CloudIntegrityError(`${cacheKey}: the answer has no x-content-hash; the bytes were refused.`);
+    assertContentHash(cacheKey, res.raw, declared);
+    if (expectedHash !== void 0) assertContentHash(cacheKey, res.raw, expectedHash);
     return res.raw;
   }
   async putBlob(bytes) {
@@ -12007,13 +13529,16 @@ var CloudClient = class {
     const raw = res.json;
     return { version: raw.version, etag: raw.etag, current_manifest_hash: raw.current_manifest_hash };
   }
+  /** Download one blob; `hash` is the SHA-256 of its bytes, and only those bytes are returned. */
   async getBlobBytes(hash) {
+    if (!isContentHash(hash)) throw new CloudIntegrityError("The blob hash is not a SHA-256 value; nothing was requested.");
     const res = await this._request(
       "GET",
       `/v1/blobs/${hash}/bytes?project_id=${this.projectId}`,
       null,
       {}
     );
+    assertContentHash(`blob ${hash.slice(0, 12)}`, res.raw, hash);
     return res.raw;
   }
   async publishManifest(req) {
@@ -12081,36 +13606,26 @@ var CloudClient = class {
     }
     const maxAttempts = 8;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const chunks = [];
-      let statusCode = 0;
-      await new Promise((resolve, reject) => {
-        const builtinRequire = createRequire2(import.meta.url);
-        const transport = fullUrl.protocol === "https:" ? builtinRequire("https") : builtinRequire("http");
-        const req = transport.request(
-          {
-            hostname: fullUrl.hostname,
-            port: fullUrl.port || (fullUrl.protocol === "https:" ? 443 : 80),
-            path: fullUrl.pathname + fullUrl.search,
-            method,
-            headers
-          },
-          (res) => {
-            statusCode = res.statusCode ?? 0;
-            res.on("data", (chunk) => chunks.push(chunk));
-            res.on("end", resolve);
-            res.on("error", reject);
-          }
-        );
-        req.on("error", (err) => reject(new CloudUnreachableError(err)));
-        if (bodyBuf !== null) req.write(bodyBuf);
-        req.end();
-      });
-      const raw = Buffer.concat(chunks);
+      let answer;
+      try {
+        answer = await this.sendOnce(method, fullUrl, headers, bodyBuf);
+      } catch (err) {
+        const limit = err instanceof CloudTimeoutError ? MAX_TIMEOUT_ATTEMPTS : TRANSIENT_CONNECTION_CODES.has(String(err?.code)) ? MAX_TRANSIENT_ATTEMPTS : 1;
+        if (attempt >= limit) throw new CloudUnreachableError(err);
+        await sleep(this.limits.retryBaseDelayMs * 2 ** (attempt - 1));
+        continue;
+      }
+      const { statusCode, raw } = answer;
       const text = raw.toString("utf8");
-      if (statusCode >= 400) {
+      if (statusCode < 200 || statusCode >= 300) {
         const parsedBody = parseCloudApiErrorBody(text);
         if (shouldRetryCloudRateLimit(statusCode, parsedBody, attempt, maxAttempts)) {
           await sleep((parsedBody.retry_after_secs ?? 1) * 1e3);
+          continue;
+        }
+        const delay = transientRetryDelayMs(answer, parsedBody, attempt, this.limits.retryBaseDelayMs);
+        if (delay !== null) {
+          await sleep(delay);
           continue;
         }
         const cloudMessage = parsedBody.message ?? text.slice(0, 200);
@@ -12126,15 +13641,85 @@ var CloudClient = class {
         if (text.trim().length > 0) json = JSON.parse(text);
       } catch {
       }
-      return { json, raw };
+      return { json, raw, headers: answer.headers };
     }
     throw new CloudUnreachableError(new Error(`Cloud API ${method} ${urlPath} exhausted retry attempts`));
+  }
+  /** One attempt: a whole answer, or an error (a cut-off answer is an error, never shorter bytes). */
+  sendOnce(method, url2, headers, body) {
+    return new Promise((resolve, reject) => {
+      const builtinRequire = createRequire2(import.meta.url);
+      const transport = url2.protocol === "https:" ? builtinRequire("https") : builtinRequire("http");
+      const chunks = [];
+      let settled = false;
+      const settle = (action) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        action();
+      };
+      const req = transport.request(
+        {
+          hostname: url2.hostname,
+          port: url2.port || (url2.protocol === "https:" ? 443 : 80),
+          path: url2.pathname + url2.search,
+          method,
+          headers
+        },
+        (res) => {
+          const cutOff = () => {
+            const err = new Error("the answer was cut off");
+            err.code = "ECONNRESET";
+            settle(() => reject(err));
+          };
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () => {
+            if (!res.complete) return cutOff();
+            settle(() => resolve({ statusCode: res.statusCode ?? 0, headers: res.headers, raw: Buffer.concat(chunks) }));
+          });
+          res.on("aborted", cutOff);
+          res.on("error", (err) => settle(() => reject(err)));
+        }
+      );
+      const expire = (message) => {
+        const err = new CloudTimeoutError(message);
+        settle(() => reject(err));
+        req.destroy(err);
+      };
+      const { idleTimeoutMs, attemptTimeoutMs } = this.limits;
+      const deadline = setTimeout(() => expire(`no complete answer within ${attemptTimeoutMs} ms`), attemptTimeoutMs);
+      req.setTimeout(idleTimeoutMs, () => expire(`no answer within ${idleTimeoutMs} ms`));
+      req.on("error", (err) => settle(() => reject(err)));
+      if (body !== null) req.write(body);
+      req.end();
+    });
   }
   writeProbeHeaders() {
     if (this.intent !== "write") return {};
     return { "x-ionify-quota-intent": "write-probe" };
   }
 };
+function isContentHash(value) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+function assertContentHash(what, bytes, expected) {
+  if (!isContentHash(expected)) throw new CloudIntegrityError(`${what}: the declared hash is not a SHA-256 value.`);
+  const actual = computeContentHash(bytes);
+  if (actual !== expected) {
+    throw new CloudIntegrityError(
+      `${what}: the bytes do not match their hash (expected ${expected.slice(0, 12)}, received ${actual.slice(0, 12)}).`
+    );
+  }
+}
+function transientRetryDelayMs(answer, body, attempt, baseDelayMs) {
+  if (!TRANSIENT_STATUS.has(answer.statusCode) || attempt >= MAX_TRANSIENT_ATTEMPTS) return null;
+  if (body.retryable === false) return null;
+  if (answer.statusCode === 429 && body.retryable !== true) return null;
+  const header = Number(answer.headers["retry-after"]);
+  const seconds = body.retry_after_secs ?? (Number.isFinite(header) && header > 0 ? header : void 0);
+  if (seconds === void 0) return baseDelayMs * 2 ** (attempt - 1);
+  return seconds <= 30 ? Math.max(0, seconds) * 1e3 : null;
+}
 function computeContentHash(bytes) {
   return crypto4.createHash("sha256").update(bytes).digest("hex");
 }
@@ -12145,7 +13730,249 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// src/cli/utils/cloud-endpoint.ts
+init_esm_shims();
+var DEFAULT_CLOUD_API_URL = "https://api.ionify.cloud";
+function resolveCloudApiUrl(command, sources) {
+  const chosen = clean(sources.explicit) ?? clean(sources.binding) ?? clean(sources.profile);
+  if (chosen) return chosen;
+  const repository = clean(sources.repository);
+  if (repository && repository !== DEFAULT_CLOUD_API_URL) {
+    const error = new Error(
+      `${command}: this project's config names its own Cloud address (${repository}), and you have not approved it.
+  Your Cloud token was not sent.
+  If you trust this address, run \`ionify login --api ${repository}\` and retry.
+  Otherwise remove cloud.apiUrl from the project's config.`
+    );
+    error.stack = error.message;
+    throw error;
+  }
+  return DEFAULT_CLOUD_API_URL;
+}
+function clean(value) {
+  const trimmed = value?.trim().replace(/\/+$/, "");
+  return trimmed ? trimmed : null;
+}
+
+// src/cli/utils/cloud-snapshot.ts
+init_esm_shims();
+import fs13 from "fs";
+import path11 from "path";
+import { randomBytes as randomBytes2 } from "crypto";
+var DEPS_MANIFEST_FILE = "manifest.json";
+var PACK_INDEX_FILE = "vendor-pack.v2.index.json";
+function classifyArtifact(filename) {
+  if (filename === DEPS_MANIFEST_FILE) return "manifest";
+  if (filename === PACK_INDEX_FILE) return "pack_index";
+  if (!filename.endsWith(".js")) return null;
+  if (filename.startsWith("shared.") || filename.startsWith("vendor-core.")) return "shared_chunk";
+  if (filename.startsWith("vendor-pack.")) return "vendor_pack";
+  return "dep_wrapper";
+}
+function isSafeFileName(name) {
+  return name.length > 0 && Buffer.byteLength(name, "utf8") <= 255 && !name.startsWith(".") && // eslint-disable-next-line no-control-regex
+  !/[\u0000-\u001f\u007f/\\:*?"<>|]/.test(name);
+}
+function localFileNameOfCacheKey(cacheKey, expected) {
+  const prefix = `${expected.depsHash}:${expected.optimizerVersion}:${expected.artifactType}:`;
+  if (!cacheKey.startsWith(prefix)) throw new Error(`cache key ${JSON.stringify(cacheKey)} is not of this snapshot`);
+  const name = cacheKey.slice(prefix.length);
+  if (!isSafeFileName(name)) throw new Error(`cache key ${JSON.stringify(cacheKey)} does not name one safe file`);
+  if (classifyArtifact(name) !== expected.artifactType) {
+    throw new Error(`file ${JSON.stringify(name)} is not a ${expected.artifactType}`);
+  }
+  return name;
+}
+function filesRequiredByGeneration(root) {
+  const required = /* @__PURE__ */ new Set([DEPS_MANIFEST_FILE]);
+  const add = (name) => {
+    if (typeof name !== "string" || !name.endsWith(".js")) return;
+    if (!isSafeFileName(name)) throw new Error(`the manifest names ${JSON.stringify(name)}, which is not one safe file name`);
+    required.add(name);
+  };
+  const manifest = parseDepsManifest(fs13.readFileSync(path11.join(root, DEPS_MANIFEST_FILE), "utf8"));
+  const seenLists = /* @__PURE__ */ new Set();
+  for (const entry of Object.values(manifest?.entries ?? {})) {
+    add(entry?.outFile ?? entry?.out_file);
+    for (const list of [entry?.sharedImports, entry?.chunkFiles]) {
+      if (!Array.isArray(list) || seenLists.has(list)) continue;
+      seenLists.add(list);
+      for (const name of list) add(name);
+    }
+  }
+  const packIndexPath = path11.join(root, PACK_INDEX_FILE);
+  if (fs13.existsSync(packIndexPath)) {
+    required.add(PACK_INDEX_FILE);
+    const index = JSON.parse(fs13.readFileSync(packIndexPath, "utf8"));
+    for (const [pack, shared] of Object.entries(index?.packFileToSharedFile ?? {})) {
+      add(pack);
+      add(shared);
+    }
+    for (const chunks of Object.values(index?.packFileToChunkFiles ?? {})) {
+      if (Array.isArray(chunks)) for (const name of chunks) add(name);
+    }
+  }
+  return required;
+}
+function missingGenerationFiles(root, required) {
+  return [...required].filter((name) => !isRegularFile(path11.join(root, name))).sort();
+}
+function generationIsVerified(depsRoot) {
+  if (!fs13.existsSync(path11.join(depsRoot, ".verified"))) return false;
+  try {
+    return native?.depsVerifiedGenerationCurrent?.(depsRoot) === true;
+  } catch {
+    return false;
+  }
+}
+function createStagingRoot(depsRoot) {
+  const parent = path11.join(path11.dirname(path11.dirname(depsRoot)), "cloud-staging");
+  fs13.mkdirSync(parent, { recursive: true });
+  const oldest = Date.now() - 24 * 60 * 60 * 1e3;
+  for (const name of fs13.readdirSync(parent)) {
+    const left = path11.join(parent, name);
+    try {
+      if (fs13.statSync(left).mtimeMs < oldest) fs13.rmSync(left, { recursive: true, force: true });
+    } catch {
+    }
+  }
+  const staging = path11.join(parent, `${path11.basename(depsRoot)}-${process.pid}-${randomBytes2(6).toString("hex")}`);
+  fs13.mkdirSync(staging);
+  return staging;
+}
+function stageFile(staging, name, bytes) {
+  const target = path11.join(staging, name);
+  if (!isSafeFileName(name) || path11.dirname(target) !== path11.resolve(staging)) {
+    throw new Error(`refusing to write ${JSON.stringify(name)} outside the download folder`);
+  }
+  fs13.writeFileSync(target, bytes, { flag: "wx" });
+}
+function generationIsOfProject(root, project) {
+  const manifest = parseDepsManifest(fs13.readFileSync(path11.join(root, DEPS_MANIFEST_FILE), "utf8"));
+  const real = (dir) => fs13.existsSync(dir) ? fs13.realpathSync(dir) : path11.resolve(dir);
+  const workspaceRoot = real(project.workspaceRoot);
+  const projectRoot = real(project.projectRoot);
+  const holds = (dir, file) => file === dir || file.startsWith(dir + path11.sep);
+  let named = 0;
+  let resolved = 0;
+  for (const [key, entry] of Object.entries(manifest?.entries ?? {})) {
+    const file = typeof entry?.entryPath === "string" ? entry.entryPath : key;
+    if (!path11.isAbsolute(file) || path11.resolve(file) !== file || !holds(workspaceRoot, file)) return false;
+    named++;
+    const at = file.indexOf(`${path11.sep}node_modules${path11.sep}`);
+    if (at >= 0 && holds(file.slice(0, at), projectRoot)) resolved++;
+  }
+  return named === 0 || resolved > 0;
+}
+function publishStagedGeneration(staging, depsRoot, project) {
+  const required = filesRequiredByGeneration(staging);
+  const missing = missingGenerationFiles(staging, required);
+  if (missing.length > 0) {
+    throw new Error(`the snapshot lacks ${missing.length} file(s) its manifest names (first: ${missing[0]})`);
+  }
+  if (!generationIsOfProject(staging, project)) {
+    throw new Error(
+      "it was made in a folder with another path. A dependency snapshot can be used only where the project has the same path as where it was pushed"
+    );
+  }
+  const names = [];
+  let ignored = 0;
+  for (const name of fs13.readdirSync(staging).sort()) {
+    if (required.has(name)) {
+      names.push(name);
+      continue;
+    }
+    fs13.rmSync(path11.join(staging, name), { recursive: true });
+    ignored++;
+  }
+  fs13.mkdirSync(path11.dirname(depsRoot), { recursive: true });
+  if (!fs13.existsSync(depsRoot)) {
+    try {
+      fs13.renameSync(staging, depsRoot);
+      return { added: names.length, kept: 0, ignored };
+    } catch (err) {
+      if (!["EEXIST", "ENOTEMPTY", "EXDEV", "EPERM"].includes(String(err.code))) throw err;
+    }
+  }
+  const created = !fs13.existsSync(depsRoot);
+  if (created) fs13.mkdirSync(depsRoot);
+  const fresh = [];
+  let kept = 0;
+  for (const name of names) {
+    const target = path11.join(depsRoot, name);
+    if (!fs13.existsSync(target)) fresh.push(name);
+    else if (sameFile(path11.join(staging, name), target)) kept++;
+    else throw new Error(`local file ${name} differs from the snapshot; the local files were kept`);
+  }
+  fresh.sort((a, b) => Number(a === DEPS_MANIFEST_FILE) - Number(b === DEPS_MANIFEST_FILE));
+  const added = [];
+  try {
+    for (const name of fresh) {
+      addWithoutReplacing(path11.join(staging, name), path11.join(depsRoot, name));
+      added.push(name);
+    }
+  } catch (err) {
+    for (const name of added) fs13.rmSync(path11.join(depsRoot, name), { force: true });
+    if (created) {
+      try {
+        fs13.rmdirSync(depsRoot);
+      } catch {
+      }
+    }
+    throw err;
+  }
+  return { added: added.length, kept, ignored };
+}
+function addWithoutReplacing(from, to) {
+  try {
+    fs13.linkSync(from, to);
+  } catch (err) {
+    if (err.code === "EEXIST") throw err;
+    fs13.copyFileSync(from, to, fs13.constants.COPYFILE_EXCL);
+  }
+}
+function sameFile(a, b) {
+  if (!isRegularFile(b) || fs13.statSync(a).size !== fs13.statSync(b).size) return false;
+  return computeContentHash(fs13.readFileSync(a)) === computeContentHash(fs13.readFileSync(b));
+}
+function isRegularFile(file) {
+  try {
+    return fs13.lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// src/cli/utils/cloud-tier1.ts
+init_esm_shims();
+import path12 from "path";
+function tier1ArtifactFileName(moduleId) {
+  if (!isCssLikePath(moduleId)) return "transformed.js";
+  return isCssModuleLikePath(moduleId) || cssImportMode(moduleId) === "module" ? null : "transformed.css";
+}
+async function resolveTier1Namespace(args) {
+  if (args.explicitNamespace) return { name: args.explicitNamespace, source: "option" };
+  if (args.fixedConfigNamespace) return { name: args.fixedConfigNamespace, source: "config" };
+  const branch = await resolveGitBranch();
+  if (branch) return { name: branch, source: "branch" };
+  const folder = path12.basename(args.rootDir).trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return folder ? { name: folder, source: "folder" } : null;
+}
+async function resolveGitBranch() {
+  try {
+    const { execSync } = await import("child_process");
+    const branch = execSync("git rev-parse --abbrev-ref HEAD", {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    }).trim();
+    return !branch || branch === "HEAD" ? null : branch;
+  } catch {
+    return null;
+  }
+}
+
 // src/cli/utils/cloud-errors.ts
+init_esm_shims();
 function isCloudQuotaError(error) {
   return error instanceof CloudApiError && error.statusCode === 429;
 }
@@ -12218,6 +14045,7 @@ function extractRetryHint(message) {
 }
 
 // src/cli/utils/cloud-env.ts
+init_esm_shims();
 var NODE_ENV_TAGS = ["development", "production"];
 function readNodeEnv() {
   const raw = process.env.NODE_ENV;
@@ -12226,7 +14054,7 @@ function readNodeEnv() {
 }
 
 // src/cli/utils/deps-identity.ts
-import fs14 from "fs";
+init_esm_shims();
 import path13 from "path";
 var DEPS_OPTIMIZER_OUTPUT_VERSION3 = getDepsOptimizerOutputVersion();
 async function computeStandaloneDepsIdentity(config, workspace, rootDir, nodeEnv) {
@@ -12259,17 +14087,7 @@ async function computeStandaloneDepsIdentity(config, workspace, rootDir, nodeEnv
   };
 }
 function readCanonicalLockfile(workspace, rootDir) {
-  const lockfileOrder = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb"];
-  const roots = [...new Set([workspace.workspaceRoot, rootDir].map((root) => path13.resolve(root)))];
-  for (const root of roots) {
-    for (const name of lockfileOrder) {
-      const filePath = path13.join(root, name);
-      if (fs14.existsSync(filePath)) {
-        return { contents: fs14.readFileSync(filePath) };
-      }
-    }
-  }
-  return null;
+  return readLockfile(workspace.workspaceRoot, rootDir);
 }
 function resolveConfiguredEntries(config, rootDir) {
   if (!config?.entry) return void 0;
@@ -12286,6 +14104,7 @@ function normalizeSharedChunksMode(sharedChunks) {
 }
 
 // src/cli/utils/push-target-state.ts
+init_esm_shims();
 function selectPreparedPushTargets(probes) {
   const out = [];
   for (const probe of probes) {
@@ -12323,7 +14142,11 @@ function hasLocalSnapshotEvidence(probes) {
   return probes.some((probe) => probe.hasVerified || probe.hasDevStable);
 }
 
+// src/core/cloud/dev-tier1-manifest.ts
+init_esm_shims();
+
 // src/core/cloud/tier1-publish-source.ts
+init_esm_shims();
 function inferTier1ModuleKind(moduleId) {
   const normalized = moduleId.startsWith("ws://") ? moduleId.slice("ws://".length) : moduleId;
   const lower = normalized.toLowerCase();
@@ -12367,17 +14190,6 @@ function enumerateTier1ModulesFromGraph(options) {
 import chalk2 from "chalk";
 var DEPS_OPTIMIZER_OUTPUT_VERSION4 = getDepsOptimizerOutputVersion();
 var EMPTY_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
-function classifyArtifact(filename) {
-  if (filename === ".verified") return null;
-  if (filename === "manifest.json") return "manifest";
-  if (filename === "vendor-pack.v2.index.json") return "pack_index";
-  if (filename.endsWith(".json")) return null;
-  if (filename.startsWith("shared.") && filename.endsWith(".js")) return "shared_chunk";
-  if (filename.startsWith("vendor-core.") && filename.endsWith(".js")) return "shared_chunk";
-  if (filename.startsWith("vendor-pack.") && filename.endsWith(".js")) return "vendor_pack";
-  if (filename.endsWith(".js")) return "dep_wrapper";
-  return null;
-}
 function createConcurrencyLimiter(limit) {
   let running = 0;
   const queue = [];
@@ -12410,7 +14222,6 @@ async function runPushCommand(options = {}) {
   const doTier2 = doBoth || !!options.tier2;
   const config = await loadIonifyConfig();
   const cloud = config?.cloud;
-  const profile = resolveCloudProfile();
   const cwd = process.cwd();
   const rootDir = config?.root ? path14.resolve(cwd, config.root) : cwd;
   const workspace = resolveWorkspace(rootDir, { projectRootOverride: rootDir });
@@ -12428,7 +14239,6 @@ async function runPushCommand(options = {}) {
   const bindingWarn = resolvedBinding ? bindingWarning(resolvedBinding) : null;
   if (bindingWarn) logWarn(bindingWarn);
   const projectId = binding.projectId;
-  const apiUrl = binding.apiUrl ?? profile?.apiUrl ?? cloud?.apiUrl ?? "https://api.ionify.cloud";
   if (!projectId) {
     logError(
       "push: cloud project is not configured.\n  Run `ionify bind --project <project-id>` from the project root."
@@ -12460,7 +14270,7 @@ async function runPushCommand(options = {}) {
         logInfo(chalk2.dim("[push] Cancelled \u2014 no token."));
         return;
       }
-      const { runLoginCommand: runLoginCommand2 } = await import("../login-BSPQELJH.js");
+      const { runLoginCommand: runLoginCommand2 } = await import("../login-J2KTVX5Z.js");
       await runLoginCommand2();
       logInfo(chalk2.dim("[push] Login complete. Re-run `ionify bind --project <project-id>` if this folder is not bound yet."));
       token = resolveCloudToken();
@@ -12476,6 +14286,11 @@ async function runPushCommand(options = {}) {
     }
   }
   const concurrency = options.concurrency ?? cloud?.uploadConcurrency ?? 8;
+  const apiUrl = resolveCloudApiUrl("push", {
+    binding: binding.apiUrl,
+    profile: resolveCloudProfile()?.apiUrl,
+    repository: cloud?.apiUrl
+  });
   const client = new CloudClient({ apiUrl, token, projectId, binding, intent: "write" });
   const ionifyDir = workspace.ionifyDir;
   const loadTargetProbes = () => resolvePushTargetProbes(
@@ -12531,7 +14346,7 @@ async function runPushCommand(options = {}) {
             return;
           }
           if (followup === "optimize-all") {
-            const { runOptimizeAllCommand } = await import("../optimize-all-5IW7EFVB.js");
+            const { runOptimizeAllCommand } = await import("../optimize-all-WQ6BQQOY.js");
             await runOptimizeAllCommand({ env: options.env });
             targetProbes = await loadTargetProbes();
             targets = selectPreparedPushTargets(targetProbes);
@@ -12552,7 +14367,7 @@ async function runPushCommand(options = {}) {
           }
         }
       } else if (choice === "optimize-all") {
-        const { runOptimizeAllCommand } = await import("../optimize-all-5IW7EFVB.js");
+        const { runOptimizeAllCommand } = await import("../optimize-all-WQ6BQQOY.js");
         await runOptimizeAllCommand({ env: options.env });
         targetProbes = await loadTargetProbes();
         targets = selectPreparedPushTargets(targetProbes);
@@ -12570,7 +14385,7 @@ async function runPushCommand(options = {}) {
         return;
       }
       if (choice === "optimize-all") {
-        const { runOptimizeAllCommand } = await import("../optimize-all-5IW7EFVB.js");
+        const { runOptimizeAllCommand } = await import("../optimize-all-WQ6BQQOY.js");
         await runOptimizeAllCommand({ env: options.env });
         targetProbes = await loadTargetProbes();
         targets = selectPreparedPushTargets(targetProbes);
@@ -12641,6 +14456,9 @@ async function runPushCommand(options = {}) {
       );
       process.exit(1);
     }
+    if (namespace.source === "folder") {
+      logInfo(`[push:tier1] No named git branch found. Using workspace namespace "${namespace.name}".`);
+    }
     const tier1ConfigHash = targets.length > 0 ? targets[0].configHash : await computeStandaloneConfigHash(config, workspace, rootDir, options.env);
     for (const t of targets) {
       if (t.configHash !== tier1ConfigHash) {
@@ -12658,7 +14476,7 @@ async function runPushCommand(options = {}) {
       ionifyDir,
       configHash: tier1ConfigHash,
       outDir,
-      namespace,
+      namespace: namespace.name,
       concurrency,
       rootDir,
       workspaceRoot: workspace.workspaceRoot,
@@ -12667,6 +14485,7 @@ async function runPushCommand(options = {}) {
     });
   }
   logPushSummary(tier1Result, tier2Results, { doTier1, doTier2 });
+  if (tier1Result?.status === "occ-conflict") process.exit(1);
 }
 async function resolvePushTargetProbes(config, workspace, rootDir, envFilter, client, projectId) {
   const envDepsHash = process.env.IONIFY_DEPS_HASH;
@@ -12674,7 +14493,7 @@ async function resolvePushTargetProbes(config, workspace, rootDir, envFilter, cl
   const envNodeEnv = process.env.IONIFY_NODE_ENV;
   if (envDepsHash && envConfigHash && (envNodeEnv === "development" || envNodeEnv === "production")) {
     const depsRoot = process.env.IONIFY_DEPS_ROOT ?? path14.join(workspace.ionifyDir, "deps", envDepsHash);
-    if (!fs15.existsSync(path14.join(depsRoot, ".verified"))) {
+    if (!generationIsVerified(depsRoot)) {
       logError(
         `push: deps at ${depsRoot} are not verified (env=${envNodeEnv}).
   The build that invoked --push did not complete the deps optimizer.`
@@ -12707,8 +14526,8 @@ async function resolvePushTargetProbes(config, workspace, rootDir, envFilter, cl
       nodeEnv
     );
     const depsRoot = path14.join(workspace.ionifyDir, "deps", depsHash);
-    const hasVerified = fs15.existsSync(path14.join(depsRoot, ".verified"));
-    const hasDevStable = fs15.existsSync(path14.join(depsRoot, ".dev-stable"));
+    const hasVerified = generationIsVerified(depsRoot);
+    const hasDevStable = fs14.existsSync(path14.join(depsRoot, ".dev-stable"));
     let hasCommittedCloudSession = false;
     let committedCloudSessionId = null;
     let committedCloudArtifactCount = null;
@@ -12747,7 +14566,26 @@ function extractPartialTargets(probes) {
 }
 async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, projectId) {
   const optimizerVersion = String(DEPS_OPTIMIZER_OUTPUT_VERSION4);
-  logInfo(`[push:tier2] Local verified dependency snapshot found for env=${nodeEnv}.`);
+  let files;
+  try {
+    const required = filesRequiredByGeneration(depsRoot);
+    const missing = missingGenerationFiles(depsRoot, required);
+    if (missing.length > 0) {
+      throw new Error(`it lacks ${missing.length} file(s) its manifest names (first: ${missing[0]})`);
+    }
+    files = [...required];
+    const brokenPack = files.find(
+      (file) => classifyArtifact(file) === "vendor_pack" && !validatePackHeader(path14.join(depsRoot, file))
+    );
+    if (brokenPack) throw new Error(`${brokenPack} has no valid vendor-pack-v2 header`);
+  } catch (err) {
+    logError(
+      `push: the dependency snapshot at ${depsRoot} is not complete: ${err instanceof Error ? err.message : String(err)}.
+  Nothing was uploaded. Run \`ionify build\` or \`ionify optimize-all\`, then push again.`
+    );
+    process.exit(1);
+  }
+  logInfo(`[push:tier2] Local dependency snapshot for env=${nodeEnv}: ${files.length} file(s).`);
   logInfo("[push:tier2] Checking cloud for reusable artifact bytes\u2026");
   const existing = await client.lookupSession(depsHash, optimizerVersion, nodeEnv).catch((err) => throwPushCloudError(err, "lookup CDC session"));
   if (existing && existing.status === "committed") {
@@ -12767,62 +14605,27 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
     };
   }
   logInfo(`[push:tier2] Creating snapshot session (env=${nodeEnv})\u2026`);
-  const session = await client.createSession(depsHash, optimizerVersion, nodeEnv).catch((err) => throwPushCloudError(err, "create CDC session"));
+  const session = await client.createSession(depsHash, optimizerVersion, nodeEnv).catch((err) => {
+    if (err instanceof CloudApiError && err.statusCode === 409) {
+      logError(
+        `push: Cloud did not open a session for this dependency snapshot: ${err.message}
+  An earlier session for the same snapshot failed, and pushing again does not reopen it.`
+      );
+      process.exit(1);
+    }
+    return throwPushCloudError(err, "create CDC session");
+  });
   logInfo(`[push:tier2] Session ${session.session_id} (${session.status})`);
-  const manifestPath = path14.join(depsRoot, "manifest.json");
-  let manifestRaw;
-  try {
-    manifestRaw = JSON.parse(fs15.readFileSync(manifestPath, "utf8"));
-  } catch {
-    logError(`[push:tier2] Failed to parse manifest.json at ${manifestPath}`);
+  if (session.status !== "uploading") {
+    logError(
+      `push: the Cloud session for this dependency snapshot is "${session.status}" and takes no files. Nothing was uploaded.`
+    );
     process.exit(1);
   }
-  const manifestEntries = manifestRaw?.entries ?? {};
-  const authorizedFiles = /* @__PURE__ */ new Set();
-  authorizedFiles.add("manifest.json");
-  for (const entry of Object.values(manifestEntries)) {
-    const outFile = entry?.outFile ?? entry?.out_file;
-    if (typeof outFile === "string" && outFile.endsWith(".js") && fs15.existsSync(path14.join(depsRoot, outFile))) {
-      authorizedFiles.add(outFile);
-    }
-    const sharedImports = Array.isArray(entry?.sharedImports) ? entry.sharedImports : [];
-    for (const shared of sharedImports) {
-      if (typeof shared === "string" && shared.endsWith(".js") && fs15.existsSync(path14.join(depsRoot, shared))) {
-        authorizedFiles.add(shared);
-      }
-    }
-  }
-  const packIndexPath = path14.join(depsRoot, "vendor-pack.v2.index.json");
-  if (fs15.existsSync(packIndexPath)) {
-    authorizedFiles.add("vendor-pack.v2.index.json");
-    try {
-      const packIndex = JSON.parse(fs15.readFileSync(packIndexPath, "utf8"));
-      const packToShared = packIndex?.packFileToSharedFile ?? {};
-      const packToChunks = packIndex?.packFileToChunkFiles ?? {};
-      for (const [packFile, sharedFile] of Object.entries(packToShared)) {
-        if (typeof packFile === "string" && packFile.endsWith(".js") && fs15.existsSync(path14.join(depsRoot, packFile))) {
-          authorizedFiles.add(packFile);
-        }
-        if (typeof sharedFile === "string" && sharedFile.endsWith(".js") && fs15.existsSync(path14.join(depsRoot, sharedFile))) {
-          authorizedFiles.add(sharedFile);
-        }
-      }
-      for (const chunkFiles of Object.values(packToChunks)) {
-        if (!Array.isArray(chunkFiles)) continue;
-        for (const chunkFile of chunkFiles) {
-          if (typeof chunkFile === "string" && chunkFile.endsWith(".js") && fs15.existsSync(path14.join(depsRoot, chunkFile))) {
-            authorizedFiles.add(chunkFile);
-          }
-        }
-      }
-    } catch {
-      logWarn("[push:tier2] Failed to parse vendor-pack.v2.index.json; pack files collected from manifest only.");
-    }
-  }
-  const packIndexFiles = [...authorizedFiles].filter((f) => classifyArtifact(f) === "pack_index");
-  const uploadFirstFiles = [...authorizedFiles].filter((f) => classifyArtifact(f) !== "pack_index");
+  const packIndexFiles = files.filter((f) => classifyArtifact(f) === "pack_index");
+  const uploadFirstFiles = files.filter((f) => classifyArtifact(f) !== "pack_index");
   logInfo(
-    `[push:tier2] Syncing ${authorizedFiles.size} authorized artifacts (attach-or-upload, concurrency=${concurrency})\u2026`
+    `[push:tier2] Syncing ${files.length} authorized artifacts (attach-or-upload, concurrency=${concurrency})\u2026`
   );
   const limit = createConcurrencyLimiter(concurrency);
   let completed = 0;
@@ -12831,17 +14634,13 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
   let linked = 0;
   let linkedBytes = 0;
   let failed = 0;
+  const sentHashes = /* @__PURE__ */ new Map();
   const uploadFile = (filename) => limit(async () => {
     const artifactType = classifyArtifact(filename);
     const filePath = path14.join(depsRoot, filename);
-    if (artifactType === "vendor_pack") {
-      if (!validatePackHeader(filePath)) {
-        logWarn(`[push:tier2] Skipping ${filename}: missing or invalid vendor-pack-v2 header (corrupt or partial file)`);
-        return;
-      }
-    }
-    const bytes = fs15.readFileSync(filePath);
+    const bytes = fs14.readFileSync(filePath);
     const contentHash = computeContentHash(bytes);
+    sentHashes.set(`${depsHash}:${optimizerVersion}:${artifactType}:${filename}`, contentHash);
     try {
       const linkedArtifact = await client.attachArtifact(session.session_id, artifactType, filename, contentHash);
       linked++;
@@ -12849,7 +14648,7 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
       completed++;
       if (completed % 50 === 0) {
         logInfo(
-          `[push:tier2] ${completed}/${authorizedFiles.size} synced\u2026 (${linked} linked, ${uploaded} uploaded)`
+          `[push:tier2] ${completed}/${files.length} synced\u2026 (${linked} linked, ${uploaded} uploaded)`
         );
       }
     } catch (err) {
@@ -12861,14 +14660,12 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
           completed++;
           if (completed % 50 === 0) {
             logInfo(
-              `[push:tier2] ${completed}/${authorizedFiles.size} synced\u2026 (${linked} linked, ${uploaded} uploaded)`
+              `[push:tier2] ${completed}/${files.length} synced\u2026 (${linked} linked, ${uploaded} uploaded)`
             );
           }
         } catch (uploadErr) {
           if (uploadErr instanceof CloudApiError && (uploadErr.statusCode === 403 || uploadErr.statusCode === 429)) {
             throwPushCloudError(uploadErr, `upload CDC artifact ${filename}`);
-          } else if (uploadErr instanceof CloudApiError && uploadErr.statusCode === 409) {
-            completed++;
           } else {
             failed++;
             logWarn(
@@ -12880,10 +14677,6 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
       }
       if (err instanceof CloudApiError && (err.statusCode === 403 || err.statusCode === 429)) {
         throwPushCloudError(err, `attach CDC artifact ${filename}`);
-      }
-      if (err instanceof CloudApiError && err.statusCode === 409) {
-        completed++;
-        return;
       }
       failed++;
       logWarn(`[push:tier2] Failed to link ${filename}: ${err instanceof Error ? err.message : String(err)}`);
@@ -12904,7 +14697,21 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
   logInfo(
     `[push:tier2] Completing session (${completed} artifacts: ${linked} linked, ${uploaded} uploaded)\u2026`
   );
-  const completedSession = await client.completeSession(session.session_id).catch((err) => throwPushCloudError(err, "complete CDC session"));
+  const completedSession = await client.completeSession(session.session_id).catch(async (err) => {
+    if (err instanceof CloudApiError && err.statusCode === 409) {
+      const current = await client.lookupSession(depsHash, optimizerVersion, nodeEnv).catch((lookupErr) => throwPushCloudError(lookupErr, "look up the CDC session"));
+      if (current?.status === "committed" && holdsExactly(current, sentHashes)) {
+        return {
+          session_id: current.session_id,
+          artifact_count: current.artifact_count,
+          total_bytes: current.artifacts.reduce((sum, artifact) => sum + artifact.size_bytes, 0)
+        };
+      }
+      logError(`push: Cloud did not complete the dependency snapshot: ${err.message}`);
+      process.exit(1);
+    }
+    return throwPushCloudError(err, "complete CDC session");
+  });
   logInfo(
     `[push:tier2] Session committed. artifacts=${completedSession.artifact_count} total_bytes=${completedSession.total_bytes}`
   );
@@ -12921,12 +14728,15 @@ async function pushTier2(client, depsRoot, depsHash, nodeEnv, concurrency, proje
     uploadedBytes
   };
 }
+function holdsExactly(session, sent) {
+  return session.artifacts.length === sent.size && session.artifacts.every((a) => a.content_hash !== void 0 && sent.get(a.cache_key) === a.content_hash);
+}
 function validatePackHeader(filePath) {
   try {
-    const fd = fs15.openSync(filePath, "r");
+    const fd = fs14.openSync(filePath, "r");
     const buf = Buffer.alloc(256);
-    const n = fs15.readSync(fd, buf, 0, 256, 0);
-    fs15.closeSync(fd);
+    const n = fs14.readSync(fd, buf, 0, 256, 0);
+    fs14.closeSync(fd);
     const firstLine = buf.subarray(0, n).toString("utf8").split("\n")[0];
     return /^\/\/ ionify:vendor-pack-v2 [0-9a-fA-F]{32,}$/.test(firstLine);
   } catch {
@@ -12974,7 +14784,7 @@ async function pushTier1(options) {
     });
   }
   if (modules.length === 0) {
-    if (!fs15.existsSync(casVersionDir)) {
+    if (!fs14.existsSync(casVersionDir)) {
       logWarn(
         `[push:tier1] No CAS found at ${casVersionDir}.
   Run \`ionify dev\` or \`ionify build\` to populate the CAS first.`
@@ -12987,7 +14797,7 @@ async function pushTier1(options) {
         manifestHash: null
       };
     }
-    const artifactDirs = fs15.readdirSync(casVersionDir).filter((d) => fs15.statSync(path14.join(casVersionDir, d)).isDirectory());
+    const artifactDirs = fs14.readdirSync(casVersionDir).filter((d) => fs14.statSync(path14.join(casVersionDir, d)).isDirectory());
     if (artifactDirs.length === 0) {
       logWarn("[push:tier1] CAS directory is empty. Nothing to push.");
       return {
@@ -13009,12 +14819,12 @@ async function pushTier1(options) {
         (artifactHash) => limiter(async () => {
           const jsPath = path14.join(casVersionDir, artifactHash, "transformed.js");
           const cssPath = path14.join(casVersionDir, artifactHash, "transformed.css");
-          const blobPath = fs15.existsSync(jsPath) ? jsPath : fs15.existsSync(cssPath) ? cssPath : null;
+          const blobPath = fs14.existsSync(jsPath) ? jsPath : fs14.existsSync(cssPath) ? cssPath : null;
           if (!blobPath) {
             skipped++;
             return;
           }
-          await client.putBlob(fs15.readFileSync(blobPath)).catch((err) => throwPushCloudError(err, "upload source blob"));
+          await client.putBlob(fs14.readFileSync(blobPath)).catch((err) => throwPushCloudError(err, "upload source blob"));
           uploaded++;
         })
       )
@@ -13030,13 +14840,17 @@ async function pushTier1(options) {
   }
   const results = [];
   let cassMisses = 0;
+  let cssModules = 0;
   await Promise.all(
     modules.map(
       (mod) => limiter(async () => {
-        const casDir = path14.join(casVersionDir, mod.artifactHash);
-        const jsPath = path14.join(casDir, "transformed.js");
-        const cssPath = path14.join(casDir, "transformed.css");
-        const blobPath = fs15.existsSync(jsPath) ? jsPath : fs15.existsSync(cssPath) ? cssPath : null;
+        const fileName = tier1ArtifactFileName(mod.moduleId);
+        if (fileName === null) {
+          cssModules++;
+          return;
+        }
+        const casFile = path14.join(casVersionDir, mod.artifactHash, fileName);
+        const blobPath = fs14.existsSync(casFile) ? casFile : null;
         if (!blobPath) {
           logWarn(
             `[push:tier1] CAS miss: ${mod.moduleId} (${mod.artifactHash.slice(0, 8)}) \u2014 skipped.`
@@ -13044,11 +14858,18 @@ async function pushTier1(options) {
           cassMisses++;
           return;
         }
-        const { blob_hash } = await client.putBlob(fs15.readFileSync(blobPath)).catch((err) => throwPushCloudError(err, "upload source blob"));
+        const bytes = fs14.readFileSync(blobPath);
+        const { blob_hash } = await client.putBlob(bytes).catch((err) => throwPushCloudError(err, "upload source blob"));
+        if (blob_hash !== computeContentHash(bytes)) {
+          throw new Error(`Cloud stored ${mod.moduleId} under a hash that is not its content's; no manifest was published`);
+        }
         results.push({ moduleId: mod.moduleId, artifactHash: mod.artifactHash, kind: mod.kind, blobHash: blob_hash });
       })
     )
   );
+  if (cssModules > 0) {
+    logInfo(`[push:tier1] ${cssModules} CSS module(s) left out: one blob cannot hold a stylesheet and its class names.`);
+  }
   if (cassMisses > 0) {
     logWarn(`[push:tier1] ${cassMisses} module(s) had CAS misses and were excluded from the manifest.`);
   }
@@ -13098,7 +14919,10 @@ async function pushTier1(options) {
       name: namespace,
       expected_namespace_version: expectedNamespaceVersion,
       entries
-    }).catch((publishErr) => throwPushCloudError(publishErr, "publish manifest"));
+    }).catch(async (publishErr) => {
+      const held = publishErr instanceof CloudApiError && publishErr.statusCode === 409 ? await publishedManifestWithEntries(client, namespace, entries) : null;
+      return held ?? throwPushCloudError(publishErr, "publish manifest");
+    });
     const noChanges = currentManifestHashBeforePublish !== null && currentManifestHashBeforePublish === result.manifest_hash;
     if (noChanges) {
       logInfo("[push:tier1] No new artifacts to publish.");
@@ -13131,13 +14955,34 @@ async function pushTier1(options) {
     throw err;
   }
 }
+async function publishedManifestWithEntries(client, namespace, entries) {
+  const keyOf = (entry) => JSON.stringify([
+    entry.module_id,
+    entry.artifact_hash,
+    entry.artifact_type,
+    entry.blob_hash,
+    entry.config_hash,
+    entry.resolver_version,
+    entry.env_signature
+  ]);
+  try {
+    const current = await client.getNamespace("branch", namespace);
+    if (!current.current_manifest_hash) return null;
+    const manifest = await client.getManifest(current.current_manifest_hash);
+    const held = new Set(manifest.entries.map(keyOf));
+    if (held.size !== entries.length || !entries.every((entry) => held.has(keyOf(entry)))) return null;
+    return { manifest_hash: manifest.manifest_hash, namespace_version: current.version, version: manifest.version };
+  } catch {
+    return null;
+  }
+}
 async function refreshTier1SourceTransforms(options) {
   const planModules = options.modules.map((mod) => {
     const fsPath = resolveTier1ModuleFsPath(mod.moduleId, options.workspaceRoot);
-    if (!fsPath || !fs15.existsSync(fsPath)) return null;
+    if (!fsPath || !fs14.existsSync(fsPath)) return null;
     const kind = normalizeTier1ModuleKind(mod.kind);
     if (kind !== "js" && kind !== "css") return null;
-    const sourceHash = getCacheKey(fs15.readFileSync(fsPath, "utf8"));
+    const sourceHash = getCacheKey(fs14.readFileSync(fsPath, "utf8"));
     return {
       id: mod.moduleId,
       fsPath,
@@ -13165,6 +15010,14 @@ async function refreshTier1SourceTransforms(options) {
       }
     ]
   };
+  stampWorkspaceTransformProofKinds(plan, options.workspaceRoot);
+  const unclassified = new Set(
+    planModules.filter((mod) => mod.kind === "js" && mod.proofKind !== "TransformArtifactProof").map((mod) => mod.id)
+  );
+  if (unclassified.size > 0) {
+    plan.chunks[0].modules = planModules.filter((mod) => !unclassified.has(mod.id));
+    logInfo(`[push:tier1] ${unclassified.size} dependency script(s) left out: they are not source transforms.`);
+  }
   const result = await publishProductionTransformCas({
     plan,
     casRoot: options.casRoot,
@@ -13188,7 +15041,7 @@ async function refreshTier1SourceTransforms(options) {
       kind: mod.kind
     });
   }
-  return options.modules.map((mod) => refreshedById.get(mod.moduleId) ?? mod);
+  return options.modules.filter((mod) => !unclassified.has(mod.moduleId)).map((mod) => refreshedById.get(mod.moduleId) ?? mod);
 }
 function resolveTier1ModuleFsPath(moduleId, workspaceRoot) {
   if (!moduleId.startsWith(WS_MODULE_PREFIX)) return null;
@@ -13202,7 +15055,7 @@ function normalizeTier1ModuleKind(kind) {
 }
 function configurePushTransformEnvironment(options) {
   const ionifyDir = path14.dirname(options.casRoot);
-  fs15.mkdirSync(ionifyDir, { recursive: true });
+  fs14.mkdirSync(ionifyDir, { recursive: true });
   process.env.IONIFY_PROJECT_ROOT = options.rootDir;
   process.env.IONIFY_WORKSPACE_ROOT = options.workspaceRoot;
   process.env.IONIFY_STATE_DIR = ionifyDir;
@@ -13240,24 +15093,6 @@ async function computeStandaloneConfigHash(config, workspace, rootDir, envFilter
   );
   return configHash;
 }
-async function resolveTier1Namespace(args) {
-  if (args.explicitNamespace) return args.explicitNamespace;
-  if (args.fixedConfigNamespace) return args.fixedConfigNamespace;
-  const gitBranch = await resolveGitBranch();
-  if (gitBranch) return gitBranch;
-  const fallback = sanitizeNamespace(path14.basename(args.rootDir));
-  if (fallback) {
-    logInfo(
-      `[push:tier1] No named git branch found. Using workspace namespace "${fallback}".`
-    );
-    return fallback;
-  }
-  return null;
-}
-function sanitizeNamespace(value) {
-  const normalized = value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  return normalized.length > 0 ? normalized : null;
-}
 function formatBytes2(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB"];
@@ -13271,7 +15106,8 @@ function formatBytes2(bytes) {
   return `${value.toFixed(digits)} ${units[unitIndex]}`;
 }
 function logPushSummary(tier1Result, tier2Results, options) {
-  logInfo("Push complete");
+  if (tier1Result?.status === "occ-conflict") logWarn("Push incomplete: the source-transform manifest was not published");
+  else logInfo("Push complete");
   if (options.doTier1) {
     if (!tier1Result) {
       logInfo("  Tier-1: skipped");
@@ -13315,19 +15151,6 @@ function logPushSummary(tier1Result, tier2Results, options) {
         logInfo(`  Tier-2 uploaded artifact bytes: ${formatBytes2(uploadedBytes)}`);
       }
     }
-  }
-}
-async function resolveGitBranch() {
-  try {
-    const { execSync } = await import("child_process");
-    const branch = execSync("git rev-parse --abbrev-ref HEAD", {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    if (!branch || branch === "HEAD") return null;
-    return branch;
-  } catch {
-    return null;
   }
 }
 function throwUnreachable(err) {
@@ -13425,14 +15248,14 @@ function logPartialPushBanner() {
   );
 }
 function detectPackageManager(cwd) {
-  if (fs15.existsSync(path14.join(cwd, "pnpm-lock.yaml"))) return "pnpm";
-  if (fs15.existsSync(path14.join(cwd, "yarn.lock"))) return "yarn";
-  if (fs15.existsSync(path14.join(cwd, "bun.lockb"))) return "bun";
+  if (fs14.existsSync(path14.join(cwd, "pnpm-lock.yaml"))) return "pnpm";
+  if (fs14.existsSync(path14.join(cwd, "yarn.lock"))) return "yarn";
+  if (fs14.existsSync(path14.join(cwd, "bun.lockb"))) return "bun";
   return "npm";
 }
 function readPackageScripts(rootDir) {
   try {
-    const raw = fs15.readFileSync(path14.join(rootDir, "package.json"), "utf8");
+    const raw = fs14.readFileSync(path14.join(rootDir, "package.json"), "utf8");
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" && parsed.scripts && typeof parsed.scripts === "object" ? parsed.scripts : {};
   } catch {
@@ -13489,7 +15312,8 @@ async function runDevInteractiveAndWait(rootDir) {
 }
 
 // src/cli/commands/hydrate.ts
-import fs16 from "fs";
+init_esm_shims();
+import fs15 from "fs";
 import path15 from "path";
 var DEPS_OPTIMIZER_OUTPUT_VERSION5 = getDepsOptimizerOutputVersion();
 var EMPTY_PROJECT_ID2 = "00000000-0000-0000-0000-000000000000";
@@ -13536,20 +15360,22 @@ async function runHydrateCommand(options = {}) {
   const bindingWarn = resolvedBinding ? bindingWarning(resolvedBinding) : null;
   if (bindingWarn) logWarn(bindingWarn);
   const projectId = binding.projectId;
-  const apiUrl = binding.apiUrl ?? profile?.apiUrl ?? cloud?.apiUrl ?? "https://api.ionify.cloud";
   if (!projectId) {
-    logError(
+    throw hydrateError(
       "hydrate: cloud project is not configured.\n  Run `ionify bind --project <project-id>` from the project root."
     );
-    process.exit(1);
   }
   const token = resolveCloudToken();
   if (!token) {
-    logError(
+    throw hydrateError(
       "hydrate: no cloud token found.\n  Set IONIFY_CLOUD_TOKEN env var (CI/CD) or run `ionify login` (developer machine)."
     );
-    process.exit(1);
   }
+  const apiUrl = resolveCloudApiUrl("hydrate", {
+    binding: binding.apiUrl,
+    profile: profile?.apiUrl,
+    repository: cloud?.apiUrl
+  });
   const concurrency = options.concurrency ?? cloud?.uploadConcurrency ?? 8;
   const client = new CloudClient({ apiUrl, token, projectId, binding });
   let cloudHydrationBlocked = false;
@@ -13598,10 +15424,10 @@ async function runHydrateCommand(options = {}) {
     let alreadyVerified = 0;
     let downloadedSessions = 0;
     let missingSessions = 0;
+    let failedSessions = 0;
     for (const target of targets) {
       if (cloudHydrationBlocked) break;
-      const verifiedSentinel = path15.join(target.depsRoot, ".verified");
-      if (fs16.existsSync(verifiedSentinel)) {
+      if (generationIsVerified(target.depsRoot)) {
         logInfo(
           `[hydrate] env=${target.nodeEnv}: deps already verified locally (depsHash=${target.depsHash}). Skipping Tier-2.`
         );
@@ -13611,22 +15437,27 @@ async function runHydrateCommand(options = {}) {
       const ok = await hydrateTier2ForTarget(client, target, concurrency);
       if (ok === "downloaded") downloadedSessions++;
       else if (ok === "missing") missingSessions++;
+      else failedSessions++;
     }
     if (targets.length > 1 && !cloudHydrationBlocked) {
       logInfo(
-        `[hydrate] Tier-2 summary: ${alreadyVerified} already verified, ${downloadedSessions} downloaded, ${missingSessions} no committed session.`
+        `[hydrate] Tier-2 summary: ${alreadyVerified} already verified, ${downloadedSessions} downloaded, ${missingSessions} no committed session, ${failedSessions} failed.`
       );
     }
   }
   if (doTier1 && configHashForTier1) {
     if (cloudHydrationBlocked) return;
-    const namespace = options.namespace ?? cloud?.namespace ?? await resolveGitBranchForHydrate() ?? null;
+    const namespace = await resolveTier1Namespace({
+      explicitNamespace: options.namespace,
+      fixedConfigNamespace: cloud?.namespace,
+      rootDir
+    });
     if (!namespace) {
       logWarn(
         "[hydrate:tier1] Skipping Tier-1 \u2014 no namespace available.\n  Set cloud.namespace in ionify.config.ts, use --namespace flag,\n  or ensure you are on a named git branch."
       );
     } else {
-      await hydrateTier1(client, ionifyDir, configHashForTier1, namespace, concurrency);
+      await hydrateTier1(client, ionifyDir, configHashForTier1, namespace.name, concurrency);
     }
   }
   async function hydrateTier2ForTarget(client2, target, concurrency2) {
@@ -13666,66 +15497,72 @@ async function runHydrateCommand(options = {}) {
     logInfo(
       `[hydrate] env=${target.nodeEnv}: found session ${session.session_id} with ${session.artifact_count} artifact(s). Downloading\u2026`
     );
-    fs16.mkdirSync(target.depsRoot, { recursive: true });
+    const staging = createStagingRoot(target.depsRoot);
     const limit = createConcurrencyLimiter2(concurrency2);
     let downloaded = 0;
-    let failed = 0;
-    await Promise.all(
-      session.artifacts.map(
-        (artifact) => limit(async () => {
-          const { cache_key } = artifact;
-          const localFilename = cache_key.split(":").slice(3).join(":");
-          const destPath = path15.join(target.depsRoot, localFilename);
-          if (fs16.existsSync(destPath)) {
-            downloaded++;
-            return;
-          }
-          try {
-            const bytes = await client2.downloadArtifact(
-              session.session_id,
-              artifact.artifact_type,
-              cache_key
-            );
-            const tmpPath = destPath + ".tmp";
-            fs16.writeFileSync(tmpPath, bytes);
-            fs16.renameSync(tmpPath, destPath);
-            downloaded++;
-            if (downloaded % 50 === 0) {
-              logInfo(
-                `[hydrate] env=${target.nodeEnv}: ${downloaded}/${session.artifact_count} downloaded\u2026`
+    let failure = null;
+    try {
+      await Promise.all(
+        session.artifacts.map(
+          (artifact) => limit(async () => {
+            if (failure) return;
+            const { cache_key, artifact_type } = artifact;
+            try {
+              const name = localFileNameOfCacheKey(cache_key, {
+                depsHash: target.depsHash,
+                optimizerVersion,
+                artifactType: artifact_type
+              });
+              const bytes = await client2.downloadArtifact(
+                session.session_id,
+                artifact_type,
+                cache_key,
+                artifact.content_hash
               );
+              stageFile(staging, name, bytes);
+              downloaded++;
+              if (downloaded % 50 === 0) {
+                logInfo(
+                  `[hydrate] env=${target.nodeEnv}: ${downloaded}/${session.artifact_count} downloaded\u2026`
+                );
+              }
+            } catch (error) {
+              failure ??= { cacheKey: cache_key, error };
             }
-          } catch (err) {
-            failed++;
-            if (isCloudQuotaError(err)) {
-              reportHydrateQuotaSkip("download dependency artifact", err);
-              return;
-            }
-            logWarn(
-              `[hydrate] Failed to download ${cache_key}: ${err instanceof Error ? err.message : String(err)}`
-            );
-          }
-        })
-      )
-    );
-    if (failed > 0) {
-      logWarn(
-        `[hydrate] env=${target.nodeEnv}: ${failed} artifact(s) failed. Cleaning up partial state.`
+          })
+        )
       );
-      cleanupPartialHydration(target.depsRoot);
-      logWarn(`[hydrate] env=${target.nodeEnv}: will run deps optimizer locally.`);
+      const failed = failure;
+      if (failed) {
+        if (isCloudQuotaError(failed.error)) {
+          reportHydrateQuotaSkip("download dependency artifact", failed.error);
+          return "failed";
+        }
+        throw new Error(`${failed.cacheKey}: ${errorMessage(failed.error)}`);
+      }
+      const { added, kept, ignored } = publishStagedGeneration(staging, target.depsRoot, workspace);
+      logInfo(
+        `[hydrate] env=${target.nodeEnv}: Tier-2 done. ${added} file(s) added, ${kept} already present (depsHash=${target.depsHash}). ` + (ignored > 0 ? `${ignored} downloaded file(s) its manifest does not name were not used. ` : "") + "The dependency optimizer checks them on this machine before it uses them."
+      );
+      return "downloaded";
+    } catch (err) {
+      logWarn(
+        `[hydrate] env=${target.nodeEnv}: the snapshot was not used: ${errorMessage(err)}
+  No local dependency file was changed; the dependency optimizer will run locally.`
+      );
       return "failed";
+    } finally {
+      fs15.rmSync(staging, { recursive: true, force: true });
     }
-    fs16.writeFileSync(
-      path15.join(target.depsRoot, ".verified"),
-      (/* @__PURE__ */ new Date()).toISOString() + "\n",
-      "utf8"
-    );
-    logInfo(
-      `[hydrate] env=${target.nodeEnv}: Tier-2 done. ${downloaded} artifact(s) restored (depsHash=${target.depsHash}).`
-    );
-    return "downloaded";
   }
+}
+function hydrateError(message) {
+  const error = new Error(message);
+  error.stack = message;
+  return error;
+}
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
 }
 async function computeDepsHashFromConfig(config, workspace, rootDir, nodeEnv) {
   const identity = await computeStandaloneDepsIdentity(config, workspace, rootDir, nodeEnv);
@@ -13774,29 +15611,47 @@ async function hydrateTier1(client, ionifyDir, configHash, namespace, concurrenc
     throw err;
   }
   const casRoot = path15.join(ionifyDir, "cas");
-  const entries = manifest.entries.filter((e) => e.artifact_type === "source_transform");
+  const transforms = manifest.entries.filter((e) => e.artifact_type === "source_transform");
+  const entries = transforms.filter((e) => e.config_hash === configHash);
+  if (entries.length < transforms.length) {
+    logInfo(`[hydrate:tier1] ${transforms.length - entries.length} transform(s) of another configuration ignored.`);
+  }
   logInfo(`[hydrate:tier1] ${entries.length} source transform(s) to hydrate.`);
   if (entries.length === 0) return;
   const limit = createConcurrencyLimiter2(concurrency);
   let hydrated = 0;
   let skipped = 0;
   let failed = 0;
+  let unsupported = 0;
+  let tmpSerial = 0;
   let quotaLogged = false;
   await Promise.all(
     entries.map(
       (entry) => limit(async () => {
-        const casDir = path15.join(casRoot, entry.config_hash, entry.artifact_hash);
-        const destPath = path15.join(casDir, "transformed.js");
-        if (fs16.existsSync(destPath)) {
-          skipped++;
-          return;
-        }
         try {
+          if (!/^[0-9a-f]{16}$/.test(entry.config_hash) || !isContentHash(entry.artifact_hash)) {
+            throw new Error("the manifest entry has a malformed hash");
+          }
+          const fileName = tier1ArtifactFileName(entry.module_id);
+          if (fileName === null) {
+            unsupported++;
+            return;
+          }
+          const casDir = path15.join(casRoot, entry.config_hash, entry.artifact_hash);
+          const destPath = path15.join(casDir, fileName);
+          if (fs15.existsSync(destPath)) {
+            skipped++;
+            return;
+          }
           const bytes = await client.getBlobBytes(entry.blob_hash);
-          fs16.mkdirSync(casDir, { recursive: true });
-          const tmpPath = destPath + ".tmp";
-          fs16.writeFileSync(tmpPath, bytes);
-          fs16.renameSync(tmpPath, destPath);
+          fs15.mkdirSync(casDir, { recursive: true });
+          const tmpPath = `${destPath}.${process.pid}-${++tmpSerial}.tmp`;
+          try {
+            fs15.writeFileSync(tmpPath, bytes, { flag: "wx" });
+            fs15.renameSync(tmpPath, destPath);
+          } finally {
+            fs15.rmSync(tmpPath, { force: true });
+          }
           hydrated++;
         } catch (err) {
           failed++;
@@ -13820,21 +15675,8 @@ async function hydrateTier1(client, ionifyDir, configHash, namespace, concurrenc
     );
   }
   logInfo(
-    `[hydrate:tier1] Done. ${hydrated} downloaded, ${skipped} already cached. Build will use warm CAS for these modules.`
+    `[hydrate:tier1] Done. ${hydrated} downloaded, ${skipped} already cached` + (unsupported > 0 ? `, ${unsupported} CSS module(s) not transferable` : "") + ". A production build still compiles these modules: it accepts a transform only with its proof, which is not transferred yet."
   );
-}
-async function resolveGitBranchForHydrate() {
-  try {
-    const { execSync } = await import("child_process");
-    const branch = execSync("git rev-parse --abbrev-ref HEAD", {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
-    if (!branch || branch === "HEAD") return null;
-    return branch;
-  } catch {
-    return null;
-  }
 }
 function logHydrateQuotaSkip(action, err) {
   const details = quotaDetails(err);
@@ -13843,23 +15685,15 @@ function logHydrateQuotaSkip(action, err) {
     "Hydrate skipped:"
   );
   logWarn(
-    message + "\n  Local  : no local files were changed; existing local artifacts remain usable.\n  Hydrate: skipping cloud hydration; local build/push can continue from local artifacts."
+    message + "\n  Local  : no local dependency file was changed; existing local artifacts remain usable.\n  Hydrate: skipping cloud hydration; local build/push can continue from local artifacts."
   );
   if (details.kind !== "monthly_read_ops") {
     logWarn("[hydrate] Non-read quota reached during hydration; this may indicate a cloud endpoint classification issue.");
   }
 }
-function cleanupPartialHydration(depsRoot) {
-  try {
-    const files = fs16.readdirSync(depsRoot);
-    for (const file of files) {
-      fs16.rmSync(path15.join(depsRoot, file), { force: true });
-    }
-  } catch {
-  }
-}
 
 // src/cli/commands/bind.ts
+init_esm_shims();
 import path16 from "path";
 async function runBindCommand(options = {}) {
   const projectId = options.projectId?.trim();
@@ -13870,7 +15704,11 @@ async function runBindCommand(options = {}) {
   const config = await loadIonifyConfig();
   const cloud = config?.cloud;
   const profile = resolveCloudProfile();
-  const apiUrl = options.apiUrl?.trim() || profile?.apiUrl || cloud?.apiUrl || "https://api.ionify.cloud";
+  const apiUrl = resolveCloudApiUrl("bind", {
+    explicit: options.apiUrl,
+    profile: profile?.apiUrl,
+    repository: cloud?.apiUrl
+  });
   const token = resolveCloudToken();
   if (!token) {
     logError(
@@ -13921,6 +15759,7 @@ async function verifyProjectAccess(apiUrl, token, projectId) {
 }
 
 // src/cli/commands/status.ts
+init_esm_shims();
 import path17 from "path";
 var EMPTY_PROJECT_ID3 = "00000000-0000-0000-0000-000000000000";
 async function runStatusCommand(options = {}) {
@@ -13935,7 +15774,11 @@ async function runStatusCommand(options = {}) {
   const binding = resolvedBinding?.binding ?? null;
   const bindingWarn = resolvedBinding ? bindingWarning(resolvedBinding) : null;
   const configuredProjectId = cloud?.projectId === EMPTY_PROJECT_ID3 ? void 0 : cloud?.projectId;
-  const apiUrl = binding?.apiUrl ?? profile?.apiUrl ?? cloud?.apiUrl ?? "https://api.ionify.cloud";
+  const apiUrl = resolveCloudApiUrl("status", {
+    binding: binding?.apiUrl,
+    profile: profile?.apiUrl,
+    repository: cloud?.apiUrl
+  });
   const projectId = binding?.projectId ?? configuredProjectId ?? null;
   let cloudState = "not_checked";
   let cloudMessage = null;
@@ -14026,45 +15869,10 @@ async function runStatusCommand(options = {}) {
 }
 
 // src/cli/commands/migrate.ts
-import fs18 from "fs";
-import path19 from "path";
-
-// src/core/distribution-identity.ts
-import fs17 from "fs";
+init_esm_shims();
+import fs16 from "fs";
 import path18 from "path";
-import { fileURLToPath as fileURLToPath2 } from "url";
-var IONIFY_ENGINE_PACKAGE = "@ionify/ionify";
-var RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-function readRunningDistribution(fromUrl = import.meta.url) {
-  try {
-    let dir = path18.dirname(fileURLToPath2(fromUrl));
-    for (let depth = 0; depth < 6; depth += 1) {
-      const candidate = path18.join(dir, "package.json");
-      if (fs17.existsSync(candidate)) {
-        const pkg = JSON.parse(fs17.readFileSync(candidate, "utf8"));
-        return {
-          name: typeof pkg?.name === "string" ? pkg.name : null,
-          version: typeof pkg?.version === "string" ? pkg.version : null
-        };
-      }
-      const parent = path18.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-  } catch {
-  }
-  return { name: null, version: null };
-}
-function engineDependencyRange(options = {}) {
-  if (options.upgrade) return "latest";
-  const running = options.running ?? readRunningDistribution();
-  if (running.name === IONIFY_ENGINE_PACKAGE && typeof running.version === "string" && RELEASE_VERSION.test(running.version)) {
-    return `^${running.version}`;
-  }
-  return "latest";
-}
-
-// src/cli/commands/migrate.ts
+import { createRequire as createRequire3 } from "module";
 var VITE_CONFIG_NAMES = [
   "vite.config.ts",
   "vite.config.mts",
@@ -14074,10 +15882,10 @@ var VITE_CONFIG_NAMES = [
   "vite.config.cjs"
 ];
 async function runMigrateCommand(options = {}) {
-  const cwd = options.cwd ? path19.resolve(options.cwd) : process.cwd();
+  const cwd = options.cwd ? path18.resolve(options.cwd) : process.cwd();
   const report = [];
-  const viteConfigPath = VITE_CONFIG_NAMES.map((name) => path19.join(cwd, name)).find((p) => fs18.existsSync(p)) ?? null;
-  const pkgPath = path19.join(cwd, "package.json");
+  const viteConfigPath = VITE_CONFIG_NAMES.map((name) => path18.join(cwd, name)).find((p) => fs16.existsSync(p)) ?? null;
+  const pkgPath = path18.join(cwd, "package.json");
   const pkg = readJson2(pkgPath);
   const hasViteDep = !!(pkg && (pkg.dependencies && pkg.dependencies.vite || pkg.devDependencies && pkg.devDependencies.vite));
   if (!viteConfigPath && !hasViteDep) {
@@ -14086,8 +15894,8 @@ async function runMigrateCommand(options = {}) {
     );
     process.exit(1);
   }
-  const ionifyConfigOut = path19.join(cwd, "ionify.config.ts");
-  if (fs18.existsSync(ionifyConfigOut) && !options.force) {
+  const ionifyConfigOut = path18.join(cwd, "ionify.config.ts");
+  if (fs16.existsSync(ionifyConfigOut) && !options.force) {
     logError(
       "ionify.config.ts already exists. Re-run with --force to overwrite (a .bak copy is kept)."
     );
@@ -14095,37 +15903,51 @@ async function runMigrateCommand(options = {}) {
   }
   logInfo(`Migrating Vite \u2192 Ionify in ${cwd}`);
   let viteConfig = {};
+  const viteConfigSource = viteConfigPath ? readText(viteConfigPath) : null;
   if (viteConfigPath) {
     try {
       viteConfig = await loadViteConfig(viteConfigPath);
-      logInfo(`Resolved ${path19.basename(viteConfigPath)}`);
+      logInfo(`Resolved ${path18.basename(viteConfigPath)}`);
     } catch (err) {
       logWarn(
-        `Could not execute ${path19.basename(viteConfigPath)} (${String(
+        `Could not execute ${path18.basename(viteConfigPath)} (${String(
           err?.message ?? err
         )}); using best-effort static parse.`
       );
       report.push(
-        `\u26A0 The Vite config could not be executed; values were extracted by static parse. Review the generated ionify.config.ts against ${path19.basename(viteConfigPath)}.`
+        `\u26A0 The Vite config could not be executed; values were extracted by static parse. Review the generated ionify.config.ts against ${path18.basename(viteConfigPath)}.`
       );
-      viteConfig = staticParseViteConfig(fs18.readFileSync(viteConfigPath, "utf8"));
+      viteConfig = staticParseViteConfig(viteConfigSource ?? "");
     }
   } else {
     report.push("\u26A0 No vite.config.* found \u2014 generated a minimal ionify.config.ts from package.json.");
   }
-  const { ionifyConfig, notes } = mapViteToIonify(viteConfig, cwd);
+  const { ionifyConfig, notes, pluginNames } = mapViteToIonify(viteConfig, cwd);
   report.push(...notes);
-  if (fs18.existsSync(ionifyConfigOut)) backupFile(ionifyConfigOut);
-  fs18.writeFileSync(ionifyConfigOut, serializeIonifyConfig(ionifyConfig), "utf8");
+  const tailwind = planTailwindConversion({
+    cwd,
+    pkg,
+    viteConfigName: viteConfigPath ? path18.basename(viteConfigPath) : null,
+    viteConfigSource,
+    pluginNames
+  });
+  if (tailwind.kind === "refuse") throw new MigrateTailwindConversionError(tailwind.message);
+  if (tailwind.kind === "none" && tailwind.note) report.push(tailwind.note);
+  if (fs16.existsSync(ionifyConfigOut)) {
+    const backup = backupFile(ionifyConfigOut);
+    if (backup) report.push(`\u2022 Backed up the existing ionify.config.ts \u2192 ${path18.basename(backup)}`);
+  }
+  fs16.writeFileSync(ionifyConfigOut, serializeIonifyConfig(ionifyConfig), "utf8");
   logInfo("Wrote ionify.config.ts");
   if (viteConfigPath) {
-    backupFile(viteConfigPath);
-    report.push(`\u2022 Backed up ${path19.basename(viteConfigPath)} \u2192 ${path19.basename(viteConfigPath)}.bak`);
+    const backup = backupFile(viteConfigPath);
+    if (backup) report.push(`\u2022 Backed up ${path18.basename(viteConfigPath)} \u2192 ${path18.basename(backup)}`);
   }
+  if (tailwind.kind === "convert") report.push(...applyTailwindConversion(tailwind, pkg));
   if (pkg) {
-    backupFile(pkgPath);
+    const backup = backupFile(pkgPath);
     const engineRange = engineDependencyRange({ upgrade: options.upgrade, running: options.running });
-    report.push(...updatePackageJson(pkg, pkgPath, engineRange));
+    report.push(...updatePackageJson(pkg, pkgPath, engineRange, backup));
     logInfo(`Updated package.json scripts + ensured the \`${IONIFY_ENGINE_PACKAGE}\` devDependency (vite left installed)`);
   }
   writeReport(cwd, viteConfigPath, ionifyConfig, report);
@@ -14219,16 +16041,144 @@ function mapViteToIonify(vite, cwd) {
   if (typeof vite.publicDir === "string") out.publicDir = toRootRelative(vite.publicDir, cwd);
   else if (vite.publicDir === false) out.publicDir = false;
   const plugins = Array.isArray(vite.plugins) ? vite.plugins.flat(Infinity) : [];
+  const pluginNames = [];
   for (const p of plugins) {
     const name = pluginName(p);
     if (!name) continue;
+    pluginNames.push(name);
+    if (isTailwindVitePlugin(name)) continue;
     if (/(^|[^a-z])react([^a-z]|$)/i.test(name)) {
       notes.push(`\u2022 Plugin "${name}" \u2192 Ionify has built-in React + Fast Refresh; no plugin needed.`);
     } else {
       notes.push(`\u26A0 Plugin "${name}" is not auto-mapped \u2014 check whether Ionify covers it natively.`);
     }
   }
-  return { ionifyConfig: out, notes };
+  return { ionifyConfig: out, notes, pluginNames };
+}
+var MIGRATE_TAILWIND_POSTCSS = "IONIFY_MIGRATE_TAILWIND_POSTCSS";
+var TAILWIND_VITE_PLUGIN = "@tailwindcss/vite";
+var TAILWIND_POSTCSS_CONFIG = `export default {
+  plugins: {
+    "${TAILWIND4_POSTCSS_PLUGIN}": {},
+  },
+};
+`;
+var DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+var MigrateTailwindConversionError = class extends Error {
+  code = MIGRATE_TAILWIND_POSTCSS;
+  constructor(message) {
+    super(message);
+    this.name = "MigrateTailwindConversionError";
+  }
+};
+function isTailwindVitePlugin(name) {
+  return name === TAILWIND_VITE_PLUGIN || name.startsWith(`${TAILWIND_VITE_PLUGIN}:`);
+}
+function declaredIn(pkg, name) {
+  if (!pkg) return null;
+  return DEPENDENCY_SECTIONS.find(
+    (section) => pkg[section] && typeof pkg[section] === "object" && typeof pkg[section][name] === "string"
+  ) ?? null;
+}
+function installedVersion(cwd, name) {
+  try {
+    const req = createRequire3(path18.join(cwd, "package.json"));
+    const manifest = JSON.parse(fs16.readFileSync(req.resolve(`${name}/package.json`), "utf8"));
+    return typeof manifest?.version === "string" ? manifest.version : null;
+  } catch {
+    return null;
+  }
+}
+function postcssConfigDeclaresPlugin(file) {
+  const text = readText(file) ?? "";
+  if (path18.basename(file) === "package.json") {
+    try {
+      const postcss = JSON.parse(text)?.postcss;
+      const plugins = postcss?.plugins;
+      if (Array.isArray(plugins)) return plugins.some((p) => p === TAILWIND4_POSTCSS_PLUGIN || Array.isArray(p) && p[0] === TAILWIND4_POSTCSS_PLUGIN);
+      return !!plugins && typeof plugins === "object" && TAILWIND4_POSTCSS_PLUGIN in plugins;
+    } catch {
+      return false;
+    }
+  }
+  return text.includes(TAILWIND4_POSTCSS_PLUGIN);
+}
+function planTailwindConversion(input) {
+  const { cwd, pkg } = input;
+  const usedByConfig = input.pluginNames.some(isTailwindVitePlugin) || input.viteConfigSource !== null && /["']@tailwindcss\/vite["']/.test(input.viteConfigSource);
+  if (!usedByConfig || !input.viteConfigName) {
+    const declared = declaredIn(pkg, TAILWIND_VITE_PLUGIN);
+    return {
+      kind: "none",
+      note: declared ? `\u2022 ${declared} declares \`${TAILWIND_VITE_PLUGIN}\` and the Vite config does not use it; nothing was converted. Ionify compiles Tailwind 4 through \`${TAILWIND4_POSTCSS_PLUGIN}\` in a PostCSS config.` : null
+    };
+  }
+  const subject = `${input.viteConfigName} uses ${TAILWIND_VITE_PLUGIN}, a Vite plugin Ionify does not run`;
+  const refuse = (reason, fix) => ({
+    kind: "refuse",
+    message: [
+      `[migrate] ${MIGRATE_TAILWIND_POSTCSS}: ${subject}, and the conversion to ${TAILWIND4_POSTCSS_PLUGIN} cannot be made safely: ${reason}`,
+      "Nothing was changed.",
+      ...fix.map((step) => `fix: ${step}`),
+      "Then run `ionify migrate` again."
+    ].join("\n")
+  });
+  let writeConfig = null;
+  let keptConfigShown = null;
+  const selected = postcssConfigDiscovery(cwd).selected;
+  if (selected) {
+    const shown = path18.relative(cwd, selected).replace(/\\/g, "/") || selected;
+    if (!postcssConfigDeclaresPlugin(selected)) {
+      return refuse(
+        `${shown} is the PostCSS config that applies to this project and it does not declare ${TAILWIND4_POSTCSS_PLUGIN}. Ionify does not edit a PostCSS config the project declares` + (path18.dirname(selected) === cwd ? "." : ", and a new one here would replace it for this project."),
+        [`add "${TAILWIND4_POSTCSS_PLUGIN}": {} to the plugins of ${shown}.`]
+      );
+    }
+    keptConfigShown = shown;
+  } else {
+    writeConfig = path18.join(cwd, "postcss.config.mjs");
+  }
+  let addRange = null;
+  const keptIn = declaredIn(pkg, TAILWIND4_POSTCSS_PLUGIN);
+  if (!keptIn) {
+    const viteIn = declaredIn(pkg, TAILWIND_VITE_PLUGIN);
+    const installed = installedVersion(cwd, "tailwindcss");
+    addRange = installed ? `^${installed}` : viteIn ? String(pkg[viteIn][TAILWIND_VITE_PLUGIN]) : null;
+    if (!pkg) {
+      return refuse("the project has no readable package.json to declare it in.", [
+        `add ${TAILWIND4_POSTCSS_PLUGIN} to the project's devDependencies.`
+      ]);
+    }
+    if (!addRange) {
+      return refuse(
+        `the project declares no ${TAILWIND_VITE_PLUGIN} range and no tailwindcss is installed, so the ${TAILWIND4_POSTCSS_PLUGIN} version is unknown.`,
+        [`add ${TAILWIND4_POSTCSS_PLUGIN} at your tailwindcss version to the project's devDependencies.`]
+      );
+    }
+  }
+  return { kind: "convert", viteConfigName: input.viteConfigName, writeConfig, keptConfigShown, addRange, keptIn };
+}
+function applyTailwindConversion(plan, pkg) {
+  const notes = [
+    `\u2022 ${plan.viteConfigName} uses \`${TAILWIND_VITE_PLUGIN}\`, a Vite plugin Ionify does not run. Converted to \`${TAILWIND4_POSTCSS_PLUGIN}\`, the supported Tailwind 4 integration:`
+  ];
+  if (plan.writeConfig) {
+    fs16.writeFileSync(plan.writeConfig, TAILWIND_POSTCSS_CONFIG, { encoding: "utf8", flag: "wx" });
+    notes.push(`  \u2022 Wrote ${path18.basename(plan.writeConfig)} declaring \`${TAILWIND4_POSTCSS_PLUGIN}\`.`);
+  } else if (plan.keptConfigShown) {
+    notes.push(`  \u2022 Kept ${plan.keptConfigShown}: it already declares \`${TAILWIND4_POSTCSS_PLUGIN}\`.`);
+  }
+  if (plan.addRange && pkg) {
+    pkg.devDependencies = pkg.devDependencies || {};
+    pkg.devDependencies[TAILWIND4_POSTCSS_PLUGIN] = plan.addRange;
+    notes.push(`  \u2022 Added \`${TAILWIND4_POSTCSS_PLUGIN}@${plan.addRange}\` to devDependencies \u2014 run your package manager's install.`);
+  } else if (plan.keptIn) {
+    notes.push(`  \u2022 Kept the existing \`${TAILWIND4_POSTCSS_PLUGIN}\` declaration in ${plan.keptIn}.`);
+  }
+  notes.push(
+    `  \u2022 \`${TAILWIND_VITE_PLUGIN}\` is left installed and ${plan.viteConfigName} is left as it was (backed up), so you can revert. The generated ionify.config.ts carries no Vite plugins.`
+  );
+  return notes;
 }
 function pluginName(plugin) {
   if (!plugin) return null;
@@ -14245,14 +16195,14 @@ function pluginName(plugin) {
   return null;
 }
 function toRootRelative(p, cwd) {
-  if (!path19.isAbsolute(p)) {
+  if (!path18.isAbsolute(p)) {
     return "/" + p.replace(/^\.\//, "").replace(/^\/+/, "");
   }
-  const rel = path19.relative(cwd, p);
+  const rel = path18.relative(cwd, p);
   if (rel.startsWith("..")) return p;
-  return "/" + rel.split(path19.sep).join("/");
+  return "/" + rel.split(path18.sep).join("/");
 }
-function updatePackageJson(pkg, pkgPath, engineRange) {
+function updatePackageJson(pkg, pkgPath, engineRange, backup) {
   const notes = [];
   pkg.scripts = pkg.scripts || {};
   for (const [name, raw] of Object.entries(pkg.scripts)) {
@@ -14267,12 +16217,12 @@ function updatePackageJson(pkg, pkgPath, engineRange) {
     if (next !== raw) pkg.scripts[name] = next;
   }
   const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
-  const declaredIn = sections.find(
+  const declaredIn2 = sections.find(
     (section) => pkg[section] && typeof pkg[section] === "object" && IONIFY_ENGINE_PACKAGE in pkg[section]
   );
-  if (declaredIn) {
+  if (declaredIn2) {
     notes.push(
-      `\u2022 Kept the existing \`${IONIFY_ENGINE_PACKAGE}\` declaration in ${declaredIn} (${String(pkg[declaredIn][IONIFY_ENGINE_PACKAGE])}).`
+      `\u2022 Kept the existing \`${IONIFY_ENGINE_PACKAGE}\` declaration in ${declaredIn2} (${String(pkg[declaredIn2][IONIFY_ENGINE_PACKAGE])}).`
     );
   } else {
     pkg.devDependencies = pkg.devDependencies || {};
@@ -14289,8 +16239,10 @@ function updatePackageJson(pkg, pkgPath, engineRange) {
       `\u2022 ${unscopedIn} declares the unscoped package \`ionify\`. That is not the Ionify engine (the engine is \`${IONIFY_ENGINE_PACKAGE}\`). If an earlier \`ionify migrate\` added it, remove it and reinstall; it was left untouched here.`
     );
   }
-  fs18.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
-  notes.push("\u2022 package.json scripts rewritten (vite \u2192 ionify); original saved as package.json.bak.");
+  fs16.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+  notes.push(
+    `\u2022 package.json scripts rewritten (vite \u2192 ionify)` + (backup ? `; the previous package.json saved as ${path18.basename(backup)}.` : "; it could not be backed up.")
+  );
   return notes;
 }
 function serializeIonifyConfig(config) {
@@ -14304,7 +16256,7 @@ export default defineConfig(${body});
 function writeReport(cwd, viteConfigPath, ionifyConfig, notes) {
   const lines = [];
   lines.push("# Ionify Migration Report", "");
-  lines.push(`Migrated from: \`${viteConfigPath ? path19.basename(viteConfigPath) : "(no vite.config)"}\``);
+  lines.push(`Migrated from: \`${viteConfigPath ? path18.basename(viteConfigPath) : "(no vite.config)"}\``);
   lines.push("Generated: `ionify.config.ts` + updated `package.json` scripts", "");
   lines.push("## Mapped configuration", "");
   lines.push("```ts");
@@ -14314,34 +16266,50 @@ function writeReport(cwd, viteConfigPath, ionifyConfig, notes) {
   if (notes.length === 0) {
     lines.push("- Nothing flagged \u2014 a clean, fully-mapped migration. \u{1F389}");
   } else {
-    for (const n of notes) lines.push(`- ${n.replace(/^[•\s]+/, "")}`);
+    for (const n of notes) lines.push(`${/^\s+•/.test(n) ? "  " : ""}- ${n.replace(/^[•\s]+/, "")}`);
   }
   lines.push("", "## Runtime compatibility (already handled by Ionify)", "");
   lines.push("- `.env` files load in Vite order; `%VITE_*%` placeholders in `index.html` are substituted.");
   lines.push("- `index.html` is the entry document as in Vite \u2014 no change needed.");
   lines.push("- `vite` is left installed so you can revert via the `.bak` files if needed.");
-  fs18.writeFileSync(path19.join(cwd, "MIGRATION_REPORT.md"), lines.join("\n") + "\n", "utf8");
+  fs16.writeFileSync(path18.join(cwd, "MIGRATION_REPORT.md"), lines.join("\n") + "\n", "utf8");
 }
 function backupFile(filePath) {
+  for (let n = 0; n < 1e3; n++) {
+    const target = n === 0 ? `${filePath}.bak` : `${filePath}.bak.${n}`;
+    try {
+      fs16.copyFileSync(filePath, target, fs16.constants.COPYFILE_EXCL);
+      return target;
+    } catch (err) {
+      if (err?.code === "EEXIST") continue;
+      return null;
+    }
+  }
+  return null;
+}
+function readText(filePath) {
   try {
-    fs18.copyFileSync(filePath, `${filePath}.bak`);
+    return fs16.readFileSync(filePath, "utf8");
   } catch {
+    return null;
   }
 }
 function readJson2(filePath) {
   try {
-    return JSON.parse(fs18.readFileSync(filePath, "utf8"));
+    return JSON.parse(fs16.readFileSync(filePath, "utf8"));
   } catch {
     return null;
   }
 }
 
 // src/cli/commands/purge-outputs.ts
-import path21 from "path";
+init_esm_shims();
+import path20 from "path";
 
 // src/core/output-purge.ts
-import fs19 from "fs";
-import path20 from "path";
+init_esm_shims();
+import fs17 from "fs";
+import path19 from "path";
 import crypto5 from "crypto";
 import zlib2 from "zlib";
 var PurgeOutputsError = class extends Error {
@@ -14354,7 +16322,7 @@ var PurgeOutputsError = class extends Error {
 };
 function decodeSidecar(file, suffix) {
   try {
-    const raw = fs19.readFileSync(file);
+    const raw = fs17.readFileSync(file);
     return suffix === ".br" ? zlib2.brotliDecompressSync(raw) : zlib2.gunzipSync(raw);
   } catch {
     return null;
@@ -14368,7 +16336,7 @@ function ownedSidecars(abs, hash) {
   }
   return out;
 }
-var posixRel = (outDirAbs, abs) => path20.relative(outDirAbs, abs).split(path20.sep).join("/");
+var posixRel = (outDirAbs, abs) => path19.relative(outDirAbs, abs).split(path19.sep).join("/");
 var byKey = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 function purgeCandidateLines(plan) {
   return plan.candidates.map(
@@ -14382,12 +16350,12 @@ ${anchor}
 ${purgeCandidateLines({ candidates }).join("\n")}`, "utf8").digest("hex");
 }
 function proveActiveStats(input) {
-  const outDirAbs = path20.resolve(input.outDirAbs);
+  const outDirAbs = path19.resolve(input.outDirAbs);
   const evidence = input.evidence;
   if (!evidence || typeof evidence.buildStatsHash !== "string" || !evidence.buildStatsHash) {
     throw new PurgeOutputsError("IONIFY_PURGE_UNPROVEN", "no production readiness record proves this output directory; nothing is owned, nothing is purged");
   }
-  if (evidence.outDir && path20.resolve(evidence.outDir) !== outDirAbs) {
+  if (evidence.outDir && path19.resolve(evidence.outDir) !== outDirAbs) {
     throw new PurgeOutputsError("IONIFY_PURGE_OTHER_OUTDIR", `the readiness record proves ${evidence.outDir}, not ${outDirAbs}`);
   }
   if (isInside(outDirAbs, input.ionifyDir) || isInside(input.ionifyDir, outDirAbs)) {
@@ -14395,7 +16363,7 @@ function proveActiveStats(input) {
   }
   let statsBytes;
   try {
-    statsBytes = fs19.readFileSync(path20.join(outDirAbs, "build.stats.json"));
+    statsBytes = fs17.readFileSync(path19.join(outDirAbs, "build.stats.json"));
   } catch {
     throw new PurgeOutputsError("IONIFY_PURGE_UNPROVEN", "build.stats.json is missing; nothing is owned, nothing is purged");
   }
@@ -14417,7 +16385,7 @@ function currentPaths(outDirAbs, stats) {
     "build.stats.json"
   ]);
   try {
-    const routing = JSON.parse(fs19.readFileSync(path20.join(outDirAbs, "ionify.manifest.json"), "utf8"));
+    const routing = JSON.parse(fs17.readFileSync(path19.join(outDirAbs, "ionify.manifest.json"), "utf8"));
     for (const chunk of Array.isArray(routing?.chunks) ? routing.chunks : []) {
       for (const kind of ["js", "css", "assets"]) {
         for (const file of chunk?.files?.[kind] ?? []) current.add(String(file).replace(/^\//, ""));
@@ -14512,7 +16480,7 @@ function planFromState(input, proven, state) {
       raw.push({ class: "force", rel, proof: entry.proof, recordedBytes: entry.proof.bytes, generations: entry.generations.sort(byKey) });
     }
   }
-  const publicDirAbs = input.publicDirAbs ? path20.resolve(input.publicDirAbs) : null;
+  const publicDirAbs = input.publicDirAbs ? path19.resolve(input.publicDirAbs) : null;
   const candidates = [];
   const skipped = [];
   for (const item of raw) {
@@ -14525,7 +16493,7 @@ function planFromState(input, proven, state) {
       skip("current output");
       continue;
     }
-    const abs = path20.join(outDirAbs, ...item.rel.split("/"));
+    const abs = path19.join(outDirAbs, ...item.rel.split("/"));
     if (!isInside(outDirAbs, abs) || abs === outDirAbs) {
       skip("outside the output directory");
       continue;
@@ -14540,7 +16508,7 @@ function planFromState(input, proven, state) {
     }
     let st;
     try {
-      st = fs19.lstatSync(abs);
+      st = fs17.lstatSync(abs);
     } catch (err) {
       if (err.code !== "ENOENT") {
         skip("not readable");
@@ -14567,7 +16535,7 @@ function planFromState(input, proven, state) {
     }
     let bytes;
     try {
-      bytes = fs19.readFileSync(abs);
+      bytes = fs17.readFileSync(abs);
     } catch {
       skip("not readable");
       continue;
@@ -14628,7 +16596,7 @@ async function executeOutputPurge(input) {
   const lease = await acquireOutputLease({
     ionifyDir: input.ionifyDir,
     projectRoot: input.projectRoot,
-    outDirAbs: path20.resolve(input.outDirAbs),
+    outDirAbs: path19.resolve(input.outDirAbs),
     op: "purge",
     ...input.leaseWaitMs !== void 0 ? { waitMs: input.leaseWaitMs } : {}
   });
@@ -14662,7 +16630,7 @@ async function executeOutputPurge(input) {
     });
     const outcomes = /* @__PURE__ */ new Map();
     const touched = /* @__PURE__ */ new Set();
-    const publicDirAbs = input.publicDirAbs ? path20.resolve(input.publicDirAbs) : null;
+    const publicDirAbs = input.publicDirAbs ? path19.resolve(input.publicDirAbs) : null;
     const keep = (rel, kept, reason) => {
       outcomes.set(rel, { kept });
       result.left.push({ rel, reason });
@@ -14671,21 +16639,21 @@ async function executeOutputPurge(input) {
       if (hash === "-") return;
       for (const sidecar of ownedSidecars(abs, hash)) {
         try {
-          fs19.unlinkSync(sidecar);
+          fs17.unlinkSync(sidecar);
           result.sidecars.push(posixRel(plan.outDir, sidecar));
         } catch {
         }
       }
     };
     for (const candidate of plan.candidates) {
-      const abs = path20.join(plan.outDir, ...candidate.rel.split("/"));
+      const abs = path19.join(plan.outDir, ...candidate.rel.split("/"));
       if (!isSafeOutputRel(candidate.rel) || !isInside(plan.outDir, abs) || isInside(input.ionifyDir, abs) || publicDirAbs && isInside(publicDirAbs, abs)) {
         keep(candidate.rel, "not-owned", "path guard");
         continue;
       }
       let st;
       try {
-        st = fs19.lstatSync(abs);
+        st = fs17.lstatSync(abs);
       } catch (err) {
         if (err.code !== "ENOENT") {
           keep(candidate.rel, "failed", "not readable at removal time");
@@ -14705,7 +16673,7 @@ async function executeOutputPurge(input) {
       }
       let bytes;
       try {
-        bytes = fs19.readFileSync(abs);
+        bytes = fs17.readFileSync(abs);
       } catch {
         keep(candidate.rel, "failed", "not readable at removal time");
         continue;
@@ -14716,10 +16684,10 @@ async function executeOutputPurge(input) {
       }
       removeSidecars(abs, candidate.hash);
       try {
-        fs19.unlinkSync(abs);
+        fs17.unlinkSync(abs);
         outcomes.set(candidate.rel, "removed");
         result.removed.push(candidate.rel);
-        touched.add(path20.dirname(abs));
+        touched.add(path19.dirname(abs));
       } catch (err) {
         keep(candidate.rel, "failed", `remove failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -14730,11 +16698,11 @@ async function executeOutputPurge(input) {
       let cursor = dir;
       while (cursor !== plan.outDir && isInside(plan.outDir, cursor)) {
         try {
-          fs19.rmdirSync(cursor);
+          fs17.rmdirSync(cursor);
         } catch {
           break;
         }
-        cursor = path20.dirname(cursor);
+        cursor = path19.dirname(cursor);
       }
     }
     return { plan, result };
@@ -14748,7 +16716,7 @@ function checkFromState(proven, state, hash) {
   const currentGen = generationId(listedOutputs(stats));
   const sizeOf = (rel) => {
     try {
-      const st = fs19.lstatSync(path20.join(outDirAbs, ...rel.split("/")));
+      const st = fs17.lstatSync(path19.join(outDirAbs, ...rel.split("/")));
       return st.isFile() ? st.size : null;
     } catch {
       return null;
@@ -14799,7 +16767,7 @@ function checkFromState(proven, state, hash) {
       if (size !== proof.bytes) row.changed.push(rel);
       else if (hash) {
         try {
-          if (getCacheKey(fs19.readFileSync(path20.join(outDirAbs, ...rel.split("/")))) !== proof.hash) row.changed.push(rel);
+          if (getCacheKey(fs17.readFileSync(path19.join(outDirAbs, ...rel.split("/")))) !== proof.hash) row.changed.push(rel);
         } catch {
           row.changed.push(rel);
         }
@@ -14838,7 +16806,7 @@ async function repairRetainedOutputsIndex(input) {
   const lease = await acquireOutputLease({
     ionifyDir: input.ionifyDir,
     projectRoot: input.projectRoot,
-    outDirAbs: path20.resolve(input.outDirAbs),
+    outDirAbs: path19.resolve(input.outDirAbs),
     op: "index-repair",
     ...input.leaseWaitMs !== void 0 ? { waitMs: input.leaseWaitMs } : {}
   });
@@ -14913,8 +16881,14 @@ function printCheck(report) {
 }
 async function runPurgeOutputsCommand(options = {}) {
   const config = await loadIonifyConfig(process.cwd(), options.mode ?? "production");
-  const projectRootOverride = config?.root ? path21.resolve(config.root) : null;
+  const projectRootOverride = config?.root ? path20.resolve(config.root) : null;
   const workspace = resolveWorkspace(projectRootOverride ?? process.cwd(), { projectRootOverride });
+  const stateOwner = workspaceStateApplicationConflict(workspace);
+  if (stateOwner !== null) {
+    const err = new WorkspaceApplicationConflictError(workspace.ionifyDir, stateOwner, workspace.projectRelPath);
+    logError(`[purge-outputs] ${err.message}`);
+    throw err;
+  }
   const outDirAbs = resolveBuildOutDir({
     cliOutDir: options.outDir,
     config,
@@ -15017,7 +16991,7 @@ if (!process.env.NODE_COMPILE_CACHE) {
 }
 function resolveCliVersion() {
   try {
-    const here = dirname(fileURLToPath3(import.meta.url));
+    const here = dirname(fileURLToPath2(import.meta.url));
     const pkg = JSON.parse(readFileSync(join(here, "..", "..", "package.json"), "utf8"));
     return typeof pkg?.version === "string" && pkg.version.length > 0 ? pkg.version : "0.0.0";
   } catch {
@@ -15053,16 +17027,10 @@ function logHydrateCommandError(err) {
   logError("Hydrate failed", err);
 }
 program.name("ionify").description("Ionify \u2013 Instant, Intelligent, Unified Build Engine").version(resolveCliVersion());
-program.command("dev").description("Start Ionify development server").option("-p, --port <port>", "Port to run the server on", "5173").option("-m, --mode <mode>", "Environment mode, loads .env.<mode> file (default: development)").option("--hydrate", "Hydrate deps from Ionify Cloud CDC before starting (Tier-2)").option("--hydrate-tier1", "Also hydrate Tier-1 source transforms before starting").option("--namespace <name>", "Tier-1 namespace for hydration (overrides config.cloud.namespace)").option("--concurrency <n>", "Upload/download concurrency for cloud ops", parseInt).action(async (options) => {
+program.command("dev").description("Start Ionify development server").option("-p, --port <port>", "Port to run the server on", "5173").option("-m, --mode <mode>", "Environment mode, loads .env.<mode> file (default: development)").option("--hydrate", "Not available for Dev yet: prints a notice and starts normally").option("--hydrate-tier1", "Not available for Dev yet: prints a notice and starts normally").option("--namespace <name>", "Tier-1 namespace for hydration (overrides config.cloud.namespace)").option("--concurrency <n>", "Upload/download concurrency for cloud ops", parseInt).action(async (options) => {
   try {
     if (options.hydrate || options.hydrateTier1) {
-      await runHydrateCommand({
-        tier1: !!options.hydrateTier1,
-        tier2: !options.hydrateTier1 || !!options.hydrate,
-        namespace: options.namespace,
-        concurrency: options.concurrency,
-        env: "development"
-      });
+      logWarn("Dev cannot use Ionify Cloud artifacts yet: nothing was downloaded, and dependencies are prepared locally.");
     }
     const port = parseInt(options.port, 10);
     await startDevServer({ port, mode: options.mode });
@@ -15078,23 +17046,33 @@ program.command("build").description("Create production build using Ionify bundl
       process.env.IONIFY_MODE = options.mode;
     }
     if (options.hydrate || options.hydrateTier1) {
-      await runHydrateCommand({
-        tier1: !!options.hydrateTier1,
-        tier2: !options.hydrateTier1 || !!options.hydrate,
-        namespace: options.namespace,
-        concurrency: options.concurrency,
-        env: "production"
-      });
+      try {
+        await runHydrateCommand({
+          tier1: !!options.hydrateTier1,
+          tier2: !options.hydrateTier1 || !!options.hydrate,
+          namespace: options.namespace,
+          concurrency: options.concurrency,
+          env: "production"
+        });
+      } catch (err) {
+        logHydrateCommandError(err);
+        logWarn("Building without Ionify Cloud artifacts.");
+      }
     }
-    await runBuildCommand({ outDir: options.outDir, mode: options.mode });
+    await runBuildCommand({ outDir: options.outDir, mode: options.mode, ownsProcess: true });
     if (options.push) {
-      await runPushCommand({
-        tier1: !!options.tier1,
-        tier2: !!options.tier2,
-        concurrency: options.concurrency,
-        namespace: options.namespace,
-        outDir: options.outDir
-      });
+      try {
+        await runPushCommand({
+          tier1: !!options.tier1,
+          tier2: !!options.tier2,
+          concurrency: options.concurrency,
+          namespace: options.namespace,
+          outDir: options.outDir
+        });
+      } catch (err) {
+        logPushCommandError(err);
+        process.exit(1);
+      }
     }
   } catch {
     process.exit(1);
@@ -15130,7 +17108,7 @@ program.command("push").description("Push build artifacts to Ionify Cloud (Tier-
 program.command("optimize-all").description("Fully optimize every dependency without starting dev or pushing").option("--env <env>", "Env to optimize (development|production); default: NODE_ENV or development").action(async (options) => {
   try {
     const env = options.env ? validateEnvFlag("optimize-all", options.env) : void 0;
-    const { runOptimizeAllCommand } = await import("../optimize-all-5IW7EFVB.js");
+    const { runOptimizeAllCommand } = await import("../optimize-all-WQ6BQQOY.js");
     await runOptimizeAllCommand({ env });
   } catch (err) {
     logError("optimize-all failed", err);

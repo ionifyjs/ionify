@@ -1,7 +1,22 @@
 #!/usr/bin/env node
-import "./chunk-FHXXO743.js";
+import {
+  init_esm_shims
+} from "./chunk-N7RHLGQS.js";
+
+// src/index.ts
+init_esm_shims();
+
+// src/types.ts
+init_esm_shims();
+
+// src/core/types/config.ts
+init_esm_shims();
+
+// src/core/types/plan.ts
+init_esm_shims();
 
 // src/runtime/federation.ts
+init_esm_shims();
 function runtimeCache() {
   const target = globalThis;
   if (!target.__IONIFY_FEDERATION_RUNTIME_CACHE__) {

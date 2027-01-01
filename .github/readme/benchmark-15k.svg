@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="310" viewBox="0 0 1200 310">
+  <rect width="1200" height="310" fill="#101211"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="12" fill="#f3bd68"><text x="38" y="42">01 / THE NEXT BUILD</text></g>
+  <g font-family="Menlo, Consolas, monospace" font-size="11" fill="#b5b2a8"><text x="1162" y="42" text-anchor="end">PUBLIC 15K BENCHMARK / IONIFY 0.1.41 VS VITE 8.3.8</text></g>
+  <line x1="404" y1="75" x2="404" y2="249" stroke="#3d3c32"/><line x1="797" y1="75" x2="797" y2="249" stroke="#3d3c32"/>
+  <g font-family="Helvetica, Arial, sans-serif">
+    <text x="38" y="150" font-size="67" fill="#f3bd68">41</text><text x="122" y="150" font-size="22" fill="#b5b2a8">ms</text>
+    <text x="435" y="150" font-size="67" fill="#f3bd68">163</text><text x="557" y="150" font-size="22" fill="#b5b2a8">ms</text>
+    <text x="827" y="150" font-size="67" fill="#eeeae1">4.07</text><text x="967" y="150" font-size="22" fill="#b5b2a8">s</text>
+    <g font-size="14" fill="#b5b2a8">
+      <text x="38" y="230">No changes. Vite: 2.42 s.</text>
+      <text x="435" y="230">One .ts file changed. Vite: 2.44 s.</text>
+      <text x="827" y="230">First build. Vite: 3.62 s.</text>
+    </g>
+  </g>
+  <g font-family="Menlo, Consolas, monospace" font-size="11" fill="#eeeae1">
+    <text x="38" y="196">NO CHANGES / DEPLOY-READY</text><text x="435" y="196">ONE FILE CHANGED / DEPLOY-READY</text><text x="827" y="196">FIRST BUILD / DEPLOY-READY</text>
+  </g>
+  <line x1="38" y1="261" x2="1162" y2="261" stroke="#393a32"/>
+  <text x="38" y="290" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#b5b2a8">Medians of three runs on one Mac, 27 December 2026 · Vite figures are whole commands · Full table and method below.</text>
+</svg>

@@ -29,7 +29,7 @@ describe('public Git README and immutable package boundary', () => {
 
   it('retains the unchanged strict npm policy and rejects the Git README as package bytes', () => {
     expect(assertPublicRepositorySurface(process.cwd()).status).toBe('VERIFIED');
-    expect(sha(fs.readFileSync('scripts/hybrid-release-files.json'))).toBe('511c0eaede7627e27b257f7dc675570c08ff32c94e0241f5efa9f7da88455c23');
+    expect(sha(fs.readFileSync('scripts/hybrid-release-files.json'))).toBe('aedd8d178939abe3e1d9da270562f01759bb4804a395bff99838891cec08d02a');
     expect(policy.frozenPackageSha256).toBe('05e0b15b2967a0dc0d22107a72e97f0898f7792e1a714e555ba7f00a6c1b5756');
     expect(() => assertMainSurface(process.cwd())).toThrow('unreviewed publication bytes: README.md');
   });
@@ -40,7 +40,7 @@ describe('public Git README and immutable package boundary', () => {
   });
 
   it('rejects a wrong version instead of the authorized successor', () => {
-    const changed = Buffer.from(candidate.toString().replace(policy.versionCorrection.after, policy.versionCorrection.after.replace(pkg.version, '0.1.41')));
+    const changed = Buffer.from(candidate.toString().replace(policy.versionCorrection.after, policy.versionCorrection.after.replace(pkg.version, '0.1.42')));
     expect(() => assertPublicReadmeProjection(baseline, changed, policy, baseline, pkg.version)).toThrow('only the reviewed version token correction');
   });
 
@@ -55,7 +55,7 @@ describe('public Git README and immutable package boundary', () => {
   });
 
   it('rejects an edited release summary even with a matching proposed digest', () => {
-    const changed = Buffer.from(candidate.toString().replace('Sustainable incremental builds.**', 'Sustainable incremental builds.** Unreviewed claim.'));
+    const changed = Buffer.from(candidate.toString().replace('More reliable JavaScript.**', 'More reliable JavaScript.** Unreviewed claim.'));
     expect(changed.equals(candidate)).toBe(false);
     expect(() => assertPublicReadmeProjection(baseline, changed, forge(changed), baseline, pkg.version)).toThrow('only the reviewed version token correction');
   });

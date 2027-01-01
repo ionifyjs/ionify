@@ -13,7 +13,7 @@ const IONIFY_ENGINE_PACKAGE = "@ionify/ionify";
 // `scripts/build-create-ionify.mjs` refuses to package a creator whose pin is not the engine release of
 // the tree it builds from. React is bounded to the major qualified with that release; every other
 // dependency is bounded to its major (a 0.x range to its minor). No dependency is a dist-tag such as `latest`.
-const IONIFY_ENGINE_VERSION = "0.1.40";
+const IONIFY_ENGINE_VERSION = "0.1.41";
 const REACT_RANGE = "^19.2.0";
 
 function log(line = "") {
@@ -788,7 +788,14 @@ function writeMonorepoScaffold({ targetDir, name, ts, template, tailwind, testin
     exports: { ".": `./src/index.${ts ? "ts" : "js"}` },
   });
 
-  writeJsonAbs(path.join(targetDir, "packages/ui/package.json"), pkgBase(uiName));
+  // packages/ui imports React. Under pnpm's isolated node_modules a workspace package resolves only the
+  // dependencies it declares, so React is a peer (the app's instance at run time) and a devDependency
+  // (installed next to the package, the same store entry as the app's under one range).
+  writeJsonAbs(path.join(targetDir, "packages/ui/package.json"), {
+    ...pkgBase(uiName),
+    peerDependencies: { react: REACT_RANGE },
+    devDependencies: { react: REACT_RANGE, ...(ts ? { "@types/react": "^19.2.7" } : {}) },
+  });
   writeFileAbs(
     path.join(targetDir, `packages/ui/src/index.${ts ? "ts" : "js"}`),
     `export { Button } from \"./button\";\n`,
@@ -844,7 +851,9 @@ function writeMonorepoScaffold({ targetDir, name, ts, template, tailwind, testin
     cfg.compilerOptions = cfg.compilerOptions ?? {};
     cfg.compilerOptions.baseUrl = ".";
     cfg.compilerOptions.paths = {
+      "@ui": ["../../packages/ui/src"],
       "@ui/*": ["../../packages/ui/src/*"],
+      "@utils": ["../../packages/utils/src"],
       "@utils/*": ["../../packages/utils/src/*"],
     };
     writeJsonAbs(tsconfigPath, cfg);
@@ -854,7 +863,9 @@ function writeMonorepoScaffold({ targetDir, name, ts, template, tailwind, testin
     cfg.compilerOptions = cfg.compilerOptions ?? {};
     cfg.compilerOptions.baseUrl = ".";
     cfg.compilerOptions.paths = {
+      "@ui": ["../../packages/ui/src"],
       "@ui/*": ["../../packages/ui/src/*"],
+      "@utils": ["../../packages/utils/src"],
       "@utils/*": ["../../packages/utils/src/*"],
     };
     writeJsonAbs(jsconfigPath, cfg);

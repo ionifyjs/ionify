@@ -22,47 +22,89 @@
 
 You change a component. Build. Check it. Find one more thing. Build again.
 
-**Ionify helps reduce the repeated work between your idea and checking the result.** It is a Rust-powered frontend build engine that keeps valid build knowledge across local runs, so the next build can benefit from the last—even after the process exits.
+**Ionify helps reduce the repeated work between your idea and checking the result.** It is a Rust-powered frontend build engine that keeps valid build knowledge across local runs and, with a restored cache, across CI jobs, so the next build can benefit from the last—even after the process exits.
 
 The first build establishes that knowledge. Later builds verify what still holds, reuse it, and rebuild what needs to change. Less time repeating work. More time working through your feature.
 
-[See the reported results](#01--the-next-build) · [Run it](#02--make-your-first-build) · [Try one edit](#03--make-one-change) · [Open the engine](#04--why-the-work-can-survive) · [Current limits](#05--know-the-boundaries)
+[Incremental CI](#incremental-ci--keep-the-work-between-pipeline-runs) · [See the benchmark](#01--the-next-build) · [Run it](#02--make-your-first-build) · [Try one edit](#03--make-one-change) · [Open the engine](#04--why-the-work-can-survive) · [Current limits](#05--know-the-boundaries)
 
 ---
 
-## What’s new in 0.1.40
+## What’s new in 0.1.41
 
-**Stronger correctness. Sustainable incremental builds.**
+**Incremental CI. Faster rebuilds. More reliable JavaScript.**
 
-- **Configuration correctness:** `base` is applied to the emitted output, `define` reaches dependency code, Node globals in dependencies are provided or refused by name, and aliases and tsconfig `paths` resolve the same way in dev and in builds.
-- **Sustainable incremental builds:** files kept from earlier builds are no longer re-examined as new work on every build, and a `define` change rebuilds only the dependency outputs that read it.
-- **Output lifecycle safety:** one build at a time writes an output directory, `ionify purge-outputs --check` reports kept files against the disk, and compression touches only files Ionify wrote.
-- **Developer experience:** `create-ionify` 0.1.2 and `ionify migrate` depend on `@ionify/ionify` at a pinned version, dev reloads the page when dependencies move, and errors name the file, the setting and the fix.
-- **Tailwind CSS:** a Tailwind stylesheet must be compiled by a declared PostCSS plugin. See [Use Tailwind CSS](#use-tailwind-css).
+- **Incremental CI:** save Ionify’s state at the end of a CI job, restore it in the next one, and reuse the work that still passes the engine’s validity checks. See [Incremental CI](#incremental-ci--keep-the-work-between-pipeline-runs).
+- **Dependency and lockfile changes:** more unaffected output is kept after a dependency or lockfile change. A dependency-version change can still require substantial work.
+- **Dev startup and restart:** on the public 15K benchmark, the first page load and the load after a restart are faster than Vite 8.3.8.
+- **Monorepos and linked workspaces:** linked workspace packages are served as source, as one module instance, under pnpm workspaces (also through Turborepo) and Yarn 4 workspaces with the `node-modules` linker.
+- **Live updates:** edits to `.ts`/`.tsx` modules, JSON modules, CSS Modules and linked workspace packages are applied without a page reload when the importers can keep the update.
+- **Tailwind CSS:** Tailwind 3.4.15 to 3.4.19 are supported; missing Tailwind 3 classes and Tailwind 4 `@utility` and theme references are fixed.
+- **JavaScript module correctness:** evaluation order, exports, namespaces and error handling were corrected, including cases found with targeted Test262 tests. This release does not claim complete ECMAScript or Test262 conformance.
+- **Errors and recovery:** more cases that used to build and then fail in the browser now stop the build with a message that names the cause; Dev pages recover when the file is fixed.
+- **`create-ionify` 0.1.3:** the Monorepo option’s shared UI package now declares React, so an application that uses its components builds.
+- **Opt-in import-map chunk linking:** `build.chunkLinking: "importmap"` lets a change rename fewer chunks. It is off by default.
 
-All 100 release CI jobs passed across the eight native platform targets. Some outputs change on upgrade: a project with tsconfig `paths` rebuilds fully once, and a project that sets `base` gets different emitted bytes. Read the [0.1.40 release notes](docs/releases/0.1.40.md) before upgrading.
+Release 0.1.41 passed all required CI qualification checks across eight native platform targets, with 93 successful jobs in the final run and seven previously qualified native builds preserved from the earlier run. Some behaviour changes on upgrade, and the first build after upgrading from 0.1.40 is a full build. Read the [0.1.41 release notes](docs/releases/0.1.41.md) before upgrading.
+
+## Incremental CI — keep the work between pipeline runs
+
+A new CI run should not have to repeat every step of the previous build.
+
+Ionify can restore previously saved build state, verify its validity against the current project and reuse the work that remains valid. When inputs change, the engine rebuilds the affected output rather than starting from scratch. Restored state that is incompatible or no longer valid is not trusted just because it was restored.
+
+On the public [15K-module benchmark](https://github.com/ionifyjs/ionify-benchmark-15k), the project we use for these numbers, restored CI pipelines completed with up to 23.4% less elapsed time than Vite 8.3.8.
+
+| CI workload | Vite 8.3.8 | Ionify 0.1.41 | Elapsed time saved |
+| :--- | ---: | ---: | ---: |
+| First run + cache save | 8.83 s | 10.05 s | −13.8% |
+| Restored, no changes | 8.74 s | 6.69 s | 23.4% |
+| Restored, one file changed | 8.71 s | 6.97 s | 20.0% |
+| Restored, ten files changed | 8.76 s | 7.16 s | 18.3% |
+| Restored, dependency change | 8.71 s | 8.70 s | Within measurement variation |
+
+Each time covers checkout, cache restore and the build; the first run also includes saving the cache. Both tools ran the same pipeline on one Mac as fresh CI runners; package installation and cache upload and download are outside the timed steps. Each time is the median of six runs in two qualification rounds on 27 December 2026, during 0.1.41 qualification.
+
+The first run establishes reusable state. Later runs benefit from that work, subject to verification. Dependency-change performance remains an area of active improvement.
+
+**What the pipeline keeps between runs:** the project’s `.ionify` folder, Ionify’s store in the runner’s home directory, and the build output directory. Each application needs its own `.ionify` folder.
+
+The same verified restore is the foundation for future Ionify Cloud workflows that share build state across machines and teams. Ionify Cloud is not generally available.
 
 ## 01 / The next build
 
-<img src="https://raw.githubusercontent.com/ionifyjs/ionify/main/.github/readme/reported-builds.png" width="1200" alt="Developer-reported Ionify production builds on one project: about 30 ms with no changes, about 120 ms after one file changed, and 5–6 seconds for the first build. Full comparison and limitations follow.">
+<img src="https://raw.githubusercontent.com/ionifyjs/ionify/main/.github/readme/benchmark-15k.png" width="1200" alt="Public 15K-module benchmark, Ionify 0.1.41 against Vite 8.3.8 on one Mac: output deploy-ready in 41 ms with no changes and 163 ms after one TypeScript file changed, against about 2.4 seconds for each Vite build; the first build is slower, 4.07 seconds against 3.62 seconds. Full table and method follow.">
 
-On a private project with roughly **15,000 React components** and **25,000 dependencies**, the project’s developer reported these production-build times:
+Measured on the public [15K-module benchmark](https://github.com/ionifyjs/ionify-benchmark-15k), a reproducible synthetic React and TypeScript application and the project we use for these numbers, on one Mac on mains power, against **Vite 8.3.8**. Medians of three runs, measured on 27 December 2026 during 0.1.41 qualification.
 
-| What you do | Ionify | Vite 8 |
+| What you do | Vite total | Ionify total | Ionify deploy-ready |
+| :--- | ---: | ---: | ---: |
+| Build for the first time | 3.620 s | 4.266 s | 4.069 s |
+| Change nothing and build again | 2.415 s | 97 ms | **41 ms** |
+| Change one `.ts` file | 2.438 s | 242 ms | **163 ms** |
+| Change one `.tsx` file | 2.469 s | 221 ms | **144 ms** |
+| Change 10 files | 2.442 s | 374 ms | **294 ms** |
+| Change 20 files | 2.409 s | 414 ms | **338 ms** |
+| Change 100 files | 2.439 s | 577 ms | **493 ms** |
+| Change only the lockfile | 2.440 s | 485 ms | **428 ms** |
+| Change a dependency version | 2.443 s | 2.206 s | **2.105 s** |
+
+**Total** is the whole command. **Deploy-ready** is the moment Ionify’s output is complete and safe to deploy; the rest of the command is housekeeping. Vite has no separate deploy-ready point, so its column is the whole command. **The first Ionify build is slower.** The `.ts` row is the first edit straight after the first build, which also files the previous output for cleanup once (about 25 ms).
+
+Dev, time until the page is ready, same benchmark and machine, measured on 25 December 2026:
+
+| Dev | Vite 8.3.8 | Ionify 0.1.41 |
 | :--- | ---: | ---: |
-| Build for the first time | **~5–6 s** | ~2.7 s |
-| Change nothing and build again | **~30 ms** | ~2.7 s |
-| Change one file and build again | **~120 ms** | ~2.7 s |
+| First start, nothing saved | 2.91 to 3.13 s | 2.69 to 2.78 s |
+| Restart | 1.89 to 2.01 s | 0.86 to 0.87 s |
 
-The useful result is the shorter pause before checking your next change. **The first Ionify build was slower.** These measurements describe production invocations—not HMR latency, dev-server startup or a remote-cache hit.
-
-> **Scope of this report:** developer-reported observations from one private project, not independently reproduced here. Hardware, exact tool revisions, configuration and a public reproduction harness were not supplied with the figures. The source project is not public. Treat these as a reason to try your own workflow, not a universal speed guarantee. The figures were reported with an earlier Ionify release and were not re-measured for 0.1.40.
+> **Scope:** one synthetic project on one machine. These figures describe production builds and Dev page loads—not HMR latency or a remote-cache hit. The [benchmark repository](https://github.com/ionifyjs/ionify-benchmark-15k) has the project, the scenarios and the method, so you can run them yourself. Treat them as a reason to try your own workflow, not a universal speed guarantee.
 
 [Read the full Vite comparison →](https://ionify.cloud/compare/vite-vs-ionify)
 
 ## 02 / Make your first build
 
-**Before you start:** this repository’s `0.1.40` package declares native packages for macOS (`darwin-arm64`, `darwin-x64`), Linux (arm64 and x64, GNU and musl), and Windows (arm64 and x64, MSVC). The loader selects the matching runtime. Keep optional dependencies enabled; they carry the native engine. A declared target is not itself evidence that every release-validation check has passed.
+**Before you start:** this repository’s `0.1.41` package declares native packages for macOS (`darwin-arm64`, `darwin-x64`), Linux (arm64 and x64, GNU and musl), and Windows (arm64 and x64, MSVC). The loader selects the matching runtime. Keep optional dependencies enabled; they carry the native engine. A declared target is not itself evidence that every release-validation check has passed.
 
 The package requires **Node.js 22.x or 24.x** (`^22.0.0 || ^24.0.0`). Check the version requirements of your chosen template too.
 
@@ -70,13 +112,22 @@ The package requires **Node.js 22.x or 24.x** (`^22.0.0 || ^24.0.0`). Check the 
 
 Built-in support covers React and Fast Refresh; JavaScript, TypeScript, JSX and TSX; ES modules and CommonJS dependency interop; CSS and CSS Modules; static assets; dynamic imports and code splitting; HMR; environment files and `import.meta.env`; and workspace discovery. Sass and Less require their corresponding compiler packages. PostCSS uses your project’s own configuration; Tailwind CSS is compiled by its PostCSS plugin, as described below. Validate your app’s specific integrations before switching its build command.
 
+### Monorepos and package managers
+
+- **pnpm workspaces**, including the qualified Turborepo workflow.
+- **Yarn 4 workspaces** with `nodeLinker: node-modules`.
+- **Linked workspace packages consumed as source:** an edit to a linked package updates the application, and React stays one instance.
+- **One Ionify state directory per application:** each application needs its own `.ionify` folder.
+
+Projects installed with npm, pnpm, Yarn 1, or Yarn 4 with `node_modules` are qualified. Bun and Yarn Plug’n’Play installs are not. This is not a claim of support for every monorepo layout, package manager, framework or plugin.
+
 ### Use Tailwind CSS
 
 Ionify compiles Tailwind through the PostCSS plugin your project declares and installs:
 
 | Tailwind | Declare in your PostCSS config | Incremental builds tested on |
 | :--- | :--- | :--- |
-| 3.4 | `tailwindcss` | 3.4.18, 3.4.19 |
+| 3.4 | `tailwindcss` | 3.4.15 to 3.4.19 |
 | 4 | `@tailwindcss/postcss` | 4.3.1 |
 
 Tailwind 4, as `create-ionify --tailwind 4` generates it:
@@ -105,7 +156,8 @@ module.exports = {
 - **Missing compiler:** if a stylesheet still contains `@tailwind …` or `@import "tailwindcss"` after your PostCSS plugins have run, the build and dev fail with `IONIFY_CSS_COMPILER_REQUIRED`. The message names the stylesheet, the PostCSS config, the installed compiler and the fix. A declared PostCSS config that fails to load also fails by name.
 - **No automatic compiler:** Ionify installs no Tailwind compiler and does not run the `@tailwindcss/vite` plugin.
 - **Incremental CSS:** stored CSS is reused only when its recorded inputs still match. On Tailwind 3.4.18 and 3.4.19, an edit that leaves the set of used classes unchanged skips the content rescan and the CSS compilation. On 4.3.1, the compiler still runs once per build.
-- **Scope:** only these three versions are tested incrementally. The results are not a performance guarantee for other versions or for your project.
+- **Computed class names:** an edit of a file whose class names are computed (for example ``className={`btn-${size}`}``) runs Tailwind again over all of its content files. The output is correct; that edit takes longer.
+- **Scope:** only the versions in the table are tested incrementally. The results are not a performance guarantee for other versions or for your project.
 
 
 ### Start a new app
@@ -114,7 +166,7 @@ module.exports = {
 pnpm create ionify@latest
 ```
 
-Follow the scaffolder prompts and the generated project’s instructions. Prefer npm? Use `npm create ionify@latest`.
+Follow the scaffolder prompts and the generated project’s instructions. `create-ionify` 0.1.3 offers a React application and a Monorepo option; generated projects use `@ionify/ionify` 0.1.41. Prefer npm? Use `npm create ionify@latest`.
 
 ### Bring an existing app
 
@@ -259,10 +311,13 @@ The configured hybrid transformation path tries OXC first, with SWC as a compati
 
 | Area | Current position |
 | :--- | :--- |
-| **Local warm reuse** | Validated in the project’s reported work, including local process restarts and dev-to-build consumption. Results depend on inputs and configuration. |
-| **First-build cost** | Still improving. Fast First Build is planned, not a completed capability. |
-| **Remote / cross-machine reuse** | Cloud CAS is in progress. Local timings are not evidence of equivalent CI or team-wide reuse. |
+| **Local persistent build reuse** | Measured on the public 15K benchmark, including local process restarts and dev-to-build consumption. Results depend on inputs and configuration. |
+| **Verified CI state restoration** | Supported: state saved by one CI job is restored in the next and verified before reuse. Measured on the public 15K benchmark; measure your own pipeline. |
+| **First-build cost** | Slower than Vite on the public benchmark (4.07 s deploy-ready against 3.62 s). Further improvement is possible. |
+| **Dependency changes** | Unaffected output is kept, but a dependency-version change still does substantial work; in CI it is about even with Vite. Further improvement is possible. |
+| **Ionify Cloud** | Cloud CAS is in progress and not generally available. Restoring CI state is not team-wide or cross-machine sharing. |
 | **Framework and plugin fit** | Check your app’s required behavior. Ionify is not presented as a drop-in replacement for every Vite, webpack or Next.js integration. |
+| **JavaScript semantics** | Evaluation order, exports and errors were corrected with targeted Test262 tests. Complete ECMAScript conformance is not claimed; the release notes list the known limits. |
 | **Correctness and trust** | Validity checks and conservative fallback matter. Persistent state and hashes are not a blanket guarantee of invalidation completeness or supply-chain security. |
 
 Other engines and task runners also provide incremental work and caching. Choose Ionify for the improvement you can demonstrate in your own edit–build–check loop—not a claim that other tools remember nothing.

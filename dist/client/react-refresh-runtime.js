@@ -79,11 +79,16 @@ export function setupReactRefresh(importMetaHot, moduleId) {
   };
   moduleInfo.set(stableModuleId, record);
 
+  // Components keep their state while the Hooks behind their module stay the same; the HMR client counts the changes.
+  const { pathname } = new URL(stableModuleId, "http://ionify.invalid");
+  const sign = (type) => runtime.setSignature(type, String(globalThis.__IONIFY_HOOK_REVISIONS__?.get(pathname) ?? 0));
+
   const prevReg = window.$RefreshReg$;
   const prevSig = window.$RefreshSig$;
 
   window.$RefreshReg$ = (type, id) => {
     runtime.register(type, stableModuleId + " " + id);
+    if (type) sign(type);
     if (type) {
       record.hasReactExport = true;
       if (type.prototype && type.prototype.isReactComponent) {
@@ -96,6 +101,13 @@ export function setupReactRefresh(importMetaHot, moduleId) {
   const finalize = () => {
     window.$RefreshReg$ = prevReg;
     window.$RefreshSig$ = prevSig;
+  };
+
+  /** A module-level component the module does not export; other values with a component-like name are left alone. */
+  const registerLocal = (type, name) => {
+    if (!runtime.isLikelyComponentType(type)) return;
+    runtime.register(type, `${stableModuleId} local ${name}`);
+    sign(type);
   };
 
   const dispose = () => {
@@ -115,6 +127,7 @@ export function setupReactRefresh(importMetaHot, moduleId) {
 
   return {
     finalize,
+    registerLocal,
     refresh,
     dispose,
     hasReactExports: () => record.hasReactExport,
